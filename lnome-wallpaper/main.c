@@ -171,6 +171,16 @@ static struct {
 	int st_frames, st_commits;
 	gint64 st_render_us;
 	long st_damage_px, st_screen_px;
+	// Loop cache: the first time through a short animation, keep a copy of every frame; when it
+	// wraps around, stop GStreamer and play the copies (no decoding at all from then on).
+	GPtrArray *fcache;      // GstSample *, in pts order; NULL = not capturing
+	gsize loop_bytes;
+	GstClockTime loop_last; // pts of the last captured frame
+	gboolean cached;        // playing from `loop`
+	gint64 loop_len;        // µs
+	gint64 loop_t0;         // monotonic µs when the loop (virtually) started
+	gint64 loop_hidden_at;
+	guint loop_idx;
 } W;
 
 static void schedule_reload(void);
@@ -268,6 +278,8 @@ static Output *primary(void) {
 	return best;
 }
 
+static gboolean on_tick(gpointer data);
+
 static void frame_done(void *data, struct wl_callback *cb, uint32_t t) {
 	Output *o = data;
 	wl_callback_destroy(cb);
@@ -276,6 +288,11 @@ static void frame_done(void *data, struct wl_callback *cb, uint32_t t) {
 		W.hidden = FALSE;
 		if (W.video && !W.on_battery)
 			video_set_paused(W.video, FALSE);
+		if (W.cached) { // carry on where it stopped
+			W.loop_t0 += g_get_monotonic_time() - W.loop_hidden_at;
+			if (!W.tick)
+				W.tick = g_idle_add(on_tick, NULL);
+		}
 	}
 }
 static const struct wl_callback_listener frame_listener = {frame_done};
@@ -420,7 +437,107 @@ static void mark_all_dirty(void) {
 		((Output *)l->data)->dirty = TRUE;
 }
 
+// Biggest animation kept in memory (decoded, at the size it's drawn: e.g. 100 frames of a
+// 160×45 ASCII grid = 2.9 MB). Longer or bigger ones keep streaming.
+#define LOOP_CACHE_MAX (64u << 20)
+
+static void loop_clear(void) {
+	g_clear_pointer(&W.fcache, g_ptr_array_unref);
+	W.loop_bytes = 0;
+	W.loop_last = GST_CLOCK_TIME_NONE;
+	W.cached = FALSE;
+}
+
+static void loop_start(void) {
+	loop_clear();
+	W.fcache = g_ptr_array_new_with_free_func((GDestroyNotify)gst_sample_unref);
+}
+
+// A new frame from the decoder. Returns TRUE when it wrapped around and we switched to the cache.
+static gboolean loop_capture(GstSample *s) {
+	if (!W.fcache)
+		return FALSE;
+	GstBuffer *b = gst_sample_get_buffer(s);
+	GstClockTime pts = b ? GST_BUFFER_PTS(b) : GST_CLOCK_TIME_NONE;
+	if (!GST_CLOCK_TIME_IS_VALID(pts) || (W.fcache->len == 0 && pts > GST_SECOND / 5)) {
+		loop_clear(); // no timestamps, or we didn't see the start: can't loop it ourselves
+		return FALSE;
+	}
+	if (W.fcache->len > 0 && pts <= W.loop_last) { // wrapped around: the whole loop is here
+		if (W.fcache->len < 2) {
+			loop_clear();
+			return FALSE;
+		}
+		GstClockTime avg = W.loop_last / (W.fcache->len - 1);
+		W.loop_len = (gint64)((W.loop_last + MAX(avg, GST_MSECOND)) / GST_USECOND);
+		W.cached = TRUE;
+		W.loop_t0 = g_get_monotonic_time();
+		W.loop_idx = G_MAXUINT;
+		video_free(W.video);
+		W.video = NULL;
+		malloc_trim(0);
+		if (W.debug)
+			g_printerr("lnome-wallpaper: loop cached (%u frames, %.1f s, %.1f MB), decoder stopped\n", W.fcache->len,
+				W.loop_len / 1e6, W.loop_bytes / 1048576.0);
+		return TRUE;
+	}
+	W.loop_bytes += gst_buffer_get_size(b);
+	if (W.loop_bytes > LOOP_CACHE_MAX) {
+		loop_clear();
+		return FALSE;
+	}
+	GstBuffer *copy = gst_buffer_copy_deep(b); // the decoder's own buffers go back to its pool
+	g_ptr_array_add(W.fcache, gst_sample_new(copy, gst_sample_get_caps(s), NULL, NULL));
+	gst_buffer_unref(copy);
+	W.loop_last = pts;
+	return FALSE;
+}
+
+static void show_sample(GstSample *s) {
+	if (W.last)
+		gst_sample_unref(W.last);
+	W.last = s;
+	learn_palette(s);
+	mark_all_dirty();
+}
+
+static gint64 loop_pts(guint i) {
+	return (gint64)(GST_BUFFER_PTS(gst_sample_get_buffer(g_ptr_array_index(W.fcache, i))) / GST_USECOND);
+}
+
+// Playing from the cache: show the frame for now, then sleep until the next one is due.
+static gboolean loop_tick(void) {
+	gint64 t = (g_get_monotonic_time() - W.loop_t0) % W.loop_len;
+	guint i = 0;
+	while (i + 1 < W.fcache->len && loop_pts(i + 1) <= t)
+		i++;
+	if (i != W.loop_idx) {
+		W.loop_idx = i;
+		show_sample(gst_sample_ref(g_ptr_array_index(W.fcache, i)));
+	}
+	draw_dirty();
+	gint64 next = i + 1 < W.fcache->len ? loop_pts(i + 1) : W.loop_len;
+	W.tick = g_timeout_add(MAX((guint)((next - t + 999) / 1000), 4), on_tick, NULL);
+	return G_SOURCE_REMOVE;
+}
+
 static gboolean on_tick(gpointer _) {
+	if (W.cached) {
+		W.tick = 0;
+		gboolean waiting = W.outputs != NULL;
+		gint64 now = g_get_monotonic_time();
+		for (GList *l = W.outputs; l; l = l->next) {
+			Output *o = l->data;
+			if (o->configured && (!o->frame_cb || now - o->frame_req < G_USEC_PER_SEC))
+				waiting = FALSE;
+		}
+		if (waiting) { // covered: no timer at all until niri asks for a frame again (frame_done)
+			W.hidden = TRUE;
+			W.loop_hidden_at = now;
+			return G_SOURCE_REMOVE;
+		}
+		return loop_tick();
+	}
 	if (W.video) {
 		// No frame callback for a second on every output: we're covered (or the screen is off).
 		gboolean waiting = W.outputs != NULL;
@@ -441,11 +558,14 @@ static gboolean on_tick(gpointer _) {
 			GstCaps *caps = gst_sample_get_caps(s);
 			if (caps && gst_video_info_from_caps(&vi, caps) && GST_VIDEO_INFO_WIDTH(&vi) == W.frame_w &&
 			    GST_VIDEO_INFO_HEIGHT(&vi) == W.frame_h) {
-				if (W.last)
-					gst_sample_unref(W.last);
-				W.last = s;
-				learn_palette(s);
-				mark_all_dirty();
+				if (loop_capture(s)) {
+					gst_sample_unref(s);
+					// The cache runs its own timer from here (this tick's source goes away
+					// by returning REMOVE; loop_tick sets the next one).
+					W.tick = 0;
+					return loop_tick();
+				}
+				show_sample(s);
 			} else {
 				gst_sample_unref(s);
 			}
@@ -676,6 +796,7 @@ static void stop_playback(void) {
 	W.video = NULL;
 	video_bake_cancel(W.bake);
 	W.bake = NULL;
+	loop_clear();
 	if (W.last) {
 		gst_sample_unref(W.last);
 		W.last = NULL;
@@ -795,6 +916,8 @@ static gboolean reload(gpointer _) {
 	if (!W.trim_timer)
 		W.trim_timer = g_timeout_add_seconds(3, trim_later, NULL);
 	int fps = W.cfg.fps > 0 ? W.cfg.fps : 60;
+	if (!W.media.image)
+		loop_start();
 	W.tick = g_timeout_add(MAX(1000 / fps, 4), on_tick, NULL);
 	return G_SOURCE_REMOVE;
 }
