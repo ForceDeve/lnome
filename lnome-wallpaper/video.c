@@ -100,6 +100,64 @@ static gboolean on_bus(GstBus *bus, GstMessage *msg, gpointer data) {
 	return G_SOURCE_CONTINUE;
 }
 
+// Some demuxers (FFmpeg's GIF one) give every frame timestamp 0, so the frame-rate cap and
+// appsink's sync would keep only the first frame and the animation looks like a still. Once
+// timestamps stop going forward, number the frames ourselves: each frame's own duration, else
+// the stream's frame rate, else GIF's usual 1/10 s.
+typedef struct {
+	GstClockTime next, last_in, frame;
+	gboolean active;
+} Retime;
+
+static GstPadProbeReturn on_retime(GstPad *pad, GstPadProbeInfo *info, gpointer data) {
+	Retime *r = data;
+	if (info->type & GST_PAD_PROBE_TYPE_EVENT_BOTH) {
+		GstEvent *ev = GST_PAD_PROBE_INFO_EVENT(info);
+		if (GST_EVENT_TYPE(ev) == GST_EVENT_FLUSH_STOP) {
+			r->next = 0, r->last_in = GST_CLOCK_TIME_NONE;
+		} else if (GST_EVENT_TYPE(ev) == GST_EVENT_CAPS) {
+			GstCaps *caps;
+			gst_event_parse_caps(ev, &caps);
+			int n = 0, d = 1;
+			GstStructure *s = gst_caps_get_structure(caps, 0);
+			if (s && gst_structure_get_fraction(s, "framerate", &n, &d) && n > 0)
+				r->frame = gst_util_uint64_scale(GST_SECOND, d, n);
+		}
+		return GST_PAD_PROBE_OK;
+	}
+	GstBuffer *b = GST_PAD_PROBE_INFO_BUFFER(info);
+	GstClockTime in = GST_BUFFER_PTS(b);
+	if (!r->active && GST_CLOCK_TIME_IS_VALID(r->last_in) && (!GST_CLOCK_TIME_IS_VALID(in) || in <= r->last_in))
+		r->active = TRUE;
+	r->last_in = in;
+	GstClockTime dur = GST_BUFFER_DURATION(b);
+	if (!GST_CLOCK_TIME_IS_VALID(dur) || dur == 0)
+		dur = r->frame ? r->frame : GST_SECOND / 10;
+	if (!r->active) {
+		if (GST_CLOCK_TIME_IS_VALID(in))
+			r->next = in + dur;
+		return GST_PAD_PROBE_OK;
+	}
+	b = gst_buffer_make_writable(b);
+	GST_BUFFER_PTS(b) = r->next;
+	GST_BUFFER_DTS(b) = GST_CLOCK_TIME_NONE;
+	GST_BUFFER_DURATION(b) = dur;
+	r->next += dur;
+	GST_PAD_PROBE_INFO_DATA(info) = b;
+	return GST_PAD_PROBE_OK;
+}
+
+static void add_retimer(GstElement *bin) {
+	GstPad *pad = gst_element_get_static_pad(bin, "sink");
+	if (!pad)
+		return;
+	Retime *r = g_new0(Retime, 1);
+	r->last_in = GST_CLOCK_TIME_NONE;
+	gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_EVENT_FLUSH,
+		on_retime, r, g_free);
+	gst_object_unref(pad);
+}
+
 Video *video_new(const char *uri, int w, int h, int fps) {
 	g_autofree char *rate = fps > 0 ? g_strdup_printf("videorate drop-only=true max-rate=%d ! ", fps) : g_strdup("");
 	// add-borders=false + fixed size = stretch to exactly w × h (fill/fit are done by choosing
@@ -127,8 +185,11 @@ Video *video_new(const char *uri, int w, int h, int fps) {
 	v->sink = GST_APP_SINK(gst_bin_get_by_name(GST_BIN(bin), "sink"));
 	GstAppSinkCallbacks cb = {.new_sample = on_new_sample};
 	gst_app_sink_set_callbacks(v->sink, &cb, v, NULL);
-	// flags: video only (no audio, no subtitles, no visualisations)
-	g_object_set(v->pipe, "uri", uri, "video-sink", bin, "flags", 0x1, NULL);
+	// flags: video only (no audio, no subtitles, no visualisations) + native-video: playbin must not
+	// add its own scaler, which keeps the aspect ratio with black bars (ASCII frames are not the
+	// shape of the video: cells are twice as tall as wide).
+	add_retimer(bin);
+	g_object_set(v->pipe, "uri", uri, "video-sink", bin, "flags", 0x21, NULL);
 	g_signal_connect(v->pipe, "deep-element-added", G_CALLBACK(on_element_added), NULL);
 
 	GstBus *bus = gst_element_get_bus(v->pipe);
@@ -220,7 +281,7 @@ Bake *video_bake(const char *uri, int w, int h, const char *out, BakeDone done, 
 	// Decoded the same way as playback (playbin, video only); near-lossless VP8 at this size (a
 	// few hundred kB per minute). Runs once, as fast as the CPU allows (filesink doesn't sync).
 	g_autofree char *desc = g_strdup_printf(
-		"videoconvertscale add-borders=false ! video/x-raw,width=%d,height=%d,pixel-aspect-ratio=1/1 ! videoconvert ! "
+		"videoconvertscale add-borders=false ! video/x-raw,width=%d,height=%d ! videoconvert ! "
 		"vp8enc deadline=1 cpu-used=4 end-usage=cq cq-level=4 target-bitrate=4000000 keyframe-max-dist=120 threads=2 ! "
 		"webmmux ! filesink location=\"%s\"",
 		w, h, loc);
@@ -237,7 +298,8 @@ Bake *video_bake(const char *uri, int w, int h, const char *out, BakeDone done, 
 		g_free(b);
 		return NULL;
 	}
-	g_object_set(b->pipe, "uri", uri, "video-sink", sink, "flags", 0x1, NULL);
+	add_retimer(sink);
+	g_object_set(b->pipe, "uri", uri, "video-sink", sink, "flags", 0x21, NULL);
 	GstBus *bus = gst_element_get_bus(b->pipe);
 	b->bus_watch = gst_bus_add_watch(bus, on_bake_bus, b);
 	gst_object_unref(bus);

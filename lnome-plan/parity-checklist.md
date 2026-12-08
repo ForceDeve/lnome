@@ -58,7 +58,8 @@ dock side/size, the cost view.
 - [r] **Appearance** — light/dark style, accent colour (newer GNOME), wallpaper (light + dark variants)
 - [x] **Wallpaper beyond GNOME** — `lnome-wallpaper/` (C, wayland-client + GStreamer, replaces swaybg): picture,
   animation or video; styles Normal / Dithered / ASCII (true colour); frame rate, render resolution (GPU-smooth or
-  sharp pixels), fit. Dither: Bayer 8/4, error diffusion or none; palette built from the picture (median cut, N colours,
+  sharp pixels), fit; dither pixel size, ASCII characters across. GIFs animate (frames re-timed when the demuxer
+  gives them all timestamp 0). Dither: Bayer 8/4, error diffusion or none; palette built from the picture (median cut, N colours,
   learnt from the first 2 s then frozen and remembered), a preset (PICO-8, EGA, CGA, Game Boy, sepia, greys, RGB cubes)
   or your own (editor in Settings, can start from the automatic one). ASCII is a real cheap path: decodes at one pixel
   per character, redraws only changed cells, damages only changed rows. Videos decoded small enough are pre-rendered

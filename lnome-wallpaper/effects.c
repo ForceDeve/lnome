@@ -340,6 +340,20 @@ void effect_upscale_nearest(const Image *src, Image *dst) {
 	g_free(xmap);
 }
 
+void effect_upscale_int(const Image *src, Image *dst, int k) {
+	for (int y = 0; y < dst->h; y++) {
+		uint32_t *d = (uint32_t *)(dst->data + (size_t)y * dst->stride);
+		if (y % k) { // same source row: copy the row above
+			memcpy(d, dst->data + (size_t)(y - 1) * dst->stride, (size_t)dst->w * 4);
+			continue;
+		}
+		const uint32_t *s = (const uint32_t *)(src->data + (size_t)MIN(y / k, src->h - 1) * src->stride);
+		for (int x = 0, sx = 0; x < dst->w; sx++)
+			for (int i = 0; i < k && x < dst->w; i++)
+				d[x++] = s[MIN(sx, src->w - 1)];
+	}
+}
+
 void effect_place(const Image *src, Image *dst, Fit fit) {
 	(void)fit; // centred either way: bigger (fill) gets cropped, smaller (fit) gets black bars
 	int ox = (src->w - dst->w) / 2, oy = (src->h - dst->h) / 2;

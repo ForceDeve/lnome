@@ -86,7 +86,7 @@ const Option OPTIONS[] = {
 	 "Animations and videos. 0 = the video's own rate. Every frame costs CPU here and GPU in the compositor",
 	 "fps", "Quality and cost", NULL},
 	{"wallpaper", "resolution", OPT_INT, "100", 5, 100, 5, "Render resolution",
-	 "Normal and Dithered: share of the screen's pixels that are actually drawn. At a quarter of the "
+	 "Normal style: share of the screen's pixels that are actually drawn. At a quarter of the "
 	 "video's pixels or less, a video is pre-rendered once at that size and then costs almost nothing",
 	 "%", "Quality and cost", NULL},
 	{"wallpaper", "sharp", OPT_BOOL, "false", 0, 0, 0, "Sharp pixels",
@@ -98,6 +98,9 @@ const Option OPTIONS[] = {
 	{"wallpaper", "pause-on-battery", OPT_BOOL, "false", 0, 0, 0, "Pause on battery",
 	 "Keep the current frame while unplugged", NULL, "Quality and cost", NULL},
 
+	{"wallpaper", "pixel-size", OPT_INT, "3", 1, 32, 1, "Pixel size",
+	 "How big each dithered pixel is, in screen pixels. Bigger = chunkier and cheaper (the work shrinks with the "
+	 "square of this)", "px", "Dithered style", NULL},
 	{"wallpaper", "palette-source", OPT_CHOICE, "auto", 0, 0, 0, "Colours from", NULL, NULL, "Dithered style", NULL,
 	 "auto=The picture itself (built automatically)|preset=A preset palette|custom=My palette (edit below)"},
 	{"wallpaper", "colors", OPT_INT, "16", 2, 256, 1, "Number of colours",
@@ -110,8 +113,9 @@ const Option OPTIONS[] = {
 	 "bayer8=Ordered 8×8 (steady in motion)|bayer4=Ordered 4×4 (coarser)|diffusion=Error diffusion (best "
 	 "for still pictures)|none=None (posterize)"},
 
-	{"wallpaper", "cell", OPT_INT, "14", 6, 48, 1, "Character size",
-	 "Height of a character. Bigger = fewer characters = less work", "px", "ASCII style", NULL},
+	{"wallpaper", "columns", OPT_INT, "160", 20, 400, 10, "Characters across",
+	 "How many characters fit across the screen; each is twice as tall as wide. Fewer = bigger letters and "
+	 "less work (it decodes one pixel per character)", "characters", "ASCII style", NULL},
 	{"wallpaper", "charset", OPT_CHOICE, "classic", 0, 0, 0, "Characters", NULL, NULL, "ASCII style", NULL,
 	 "classic=Classic  . : - = + * # @|detailed=Detailed (70 characters)|blocks=Shaded blocks ░ ▒ ▓ █|"
 	 "binary=Binary 0 1"},

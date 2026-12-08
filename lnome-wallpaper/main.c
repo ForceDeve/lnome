@@ -80,7 +80,8 @@ void config_load(Config *c) {
 	c->palette = kf_str(kf, "palette", "pico8");
 	c->custom_palette = kf_str(kf, "custom-palette", NULL);
 	c->dither = kf_str(kf, "dither", "bayer8");
-	c->cell = kf_int(kf, "cell", 14, 6, 64);
+	c->columns = kf_int(kf, "columns", 160, 20, 400);
+	c->pixel_size = kf_int(kf, "pixel-size", 3, 1, 32);
 	c->charset = kf_str(kf, "charset", "classic");
 	c->ascii_color = kf_str(kf, "ascii-color", "true");
 	c->ascii_bg = kf_bool(kf, "ascii-bg", FALSE);
@@ -103,7 +104,7 @@ gboolean config_equal(const Config *a, const Config *b) {
 	return !g_strcmp0(a->file, b->file) && a->fit == b->fit && a->style == b->style && a->resolution == b->resolution &&
 	       a->sharp == b->sharp && a->fps == b->fps && !g_strcmp0(a->palette, b->palette) && !g_strcmp0(a->palette_source, b->palette_source) &&
 	       a->colors == b->colors && !g_strcmp0(a->custom_palette, b->custom_palette) &&
-	       !g_strcmp0(a->dither, b->dither) && a->cell == b->cell && !g_strcmp0(a->charset, b->charset) &&
+	       !g_strcmp0(a->dither, b->dither) && a->columns == b->columns && a->pixel_size == b->pixel_size && !g_strcmp0(a->charset, b->charset) &&
 	       !g_strcmp0(a->ascii_color, b->ascii_color) && a->ascii_bg == b->ascii_bg &&
 	       a->pause_on_battery == b->pause_on_battery && a->hw_decode == b->hw_decode;
 }
@@ -312,6 +313,17 @@ static void draw_plain(Output *o) {
 	o->dirty = FALSE;
 }
 
+// Pixels actually computed for a pw × ph screen: Dithered = one per pixel-size block (rounded
+// up, the rest is cut), Normal = the resolution share.
+static void render_size(int pw, int ph, int *w, int *h) {
+	if (W.cfg.style == STYLE_DITHER) {
+		int k = MAX(W.cfg.pixel_size, 1);
+		*w = (pw + k - 1) / k, *h = (ph + k - 1) / k;
+	} else {
+		*w = MAX(1, pw * W.cfg.resolution / 100), *h = MAX(1, ph * W.cfg.resolution / 100);
+	}
+}
+
 // Draws the current frame on `o`. Returns FALSE if it has to wait (buffers busy).
 static gboolean draw_output(Output *o) {
 	if (!W.last) {
@@ -354,8 +366,9 @@ static gboolean draw_output(Output *o) {
 			W.st_damage_px += d.px;
 		}
 	} else {
-		int cw = MAX(1, pw * W.cfg.resolution / 100), chh = MAX(1, ph * W.cfg.resolution / 100);
-		gboolean upscale = W.cfg.sharp && (cw < pw || chh < ph);
+		int cw, chh, k = W.cfg.style == STYLE_DITHER ? W.cfg.pixel_size : 0;
+		render_size(pw, ph, &cw, &chh);
+		gboolean upscale = k > 1 || (k == 0 && W.cfg.sharp && (cw < pw || chh < ph));
 		Buffer *b = get_buffer(o, upscale ? pw : cw, upscale ? ph : chh);
 		if (!b) {
 			ok = FALSE;
@@ -372,7 +385,7 @@ static gboolean draw_output(Output *o) {
 		if (W.cfg.style == STYLE_DITHER)
 			effect_dither(&canvas, W.pal, W.cfg.dither);
 		if (upscale)
-			effect_upscale_nearest(&canvas, &dst);
+			k > 1 ? effect_upscale_int(&canvas, &dst, k) : effect_upscale_nearest(&canvas, &dst);
 		g_free(scratch);
 		commit(o, b, TRUE);
 		W.st_damage_px += (long)pw * ph;
@@ -733,10 +746,12 @@ static gboolean reload(gpointer _) {
 	double sw = W.media.w, sh = W.media.h;
 	int unit_w = 1, unit_h = 1, tw = pw, th = ph; // target in px, and px per decoded pixel
 	if (W.cfg.style == STYLE_ASCII) {
-		W.ascii = ascii_new(W.cfg.cell, W.cfg.charset);
+		// Characters across → character width; height is twice that.
+		int cw = MAX(2, (pw + W.cfg.columns / 2) / W.cfg.columns);
+		W.ascii = ascii_new(2 * cw, W.cfg.charset);
 		unit_w = ascii_cell_w(W.ascii), unit_h = ascii_cell_h(W.ascii);
 	} else {
-		tw = MAX(1, pw * W.cfg.resolution / 100), th = MAX(1, ph * W.cfg.resolution / 100);
+		render_size(pw, ph, &tw, &th);
 	}
 	double scale_w = tw / sw, scale_h = th / sh;
 	double s = W.cfg.fit == FIT_FILL ? MAX(scale_w, scale_h) : MIN(scale_w, scale_h);
@@ -753,7 +768,7 @@ static gboolean reload(gpointer _) {
 		g_autofree char *path = g_filename_from_uri(W.uri, NULL, NULL);
 		GStatBuf st;
 		if (path && g_stat(path, &st) == 0) {
-			g_autofree char *keytext = g_strdup_printf("%s|%lld|%lld|%dx%d", path, (long long)st.st_size,
+			g_autofree char *keytext = g_strdup_printf("v2|%s|%lld|%lld|%dx%d", path, (long long)st.st_size,
 				(long long)st.st_mtime, W.frame_w, W.frame_h);
 			g_autofree char *key = g_compute_checksum_for_string(G_CHECKSUM_SHA1, keytext, -1);
 			g_autofree char *dir = bake_dir();
@@ -769,8 +784,8 @@ static gboolean reload(gpointer _) {
 		}
 	}
 	if (W.debug)
-		g_printerr("lnome-wallpaper: %s %dx%d -> frames %dx%d (%s)%s\n", W.media.image ? "image" : "video",
-			W.media.w, W.media.h, W.frame_w, W.frame_h, play == W.uri ? "original" : "pre-rendered",
+		g_printerr("lnome-wallpaper: screen %dx%d (logical %dx%d), %s %dx%d -> frames %dx%d (%s)%s\n", pw, ph,
+			p->log_w, p->log_h, W.media.image ? "image" : "video", W.media.w, W.media.h, W.frame_w, W.frame_h, play == W.uri ? "original" : "pre-rendered",
 			W.bake ? ", pre-rendering in the background" : "");
 
 	W.video = video_new(play, W.frame_w, W.frame_h, W.media.image ? 0 : W.cfg.fps);

@@ -31,7 +31,8 @@ typedef struct {
 	char *palette;        // dither, preset: mono gray4 gameboy cga pico8 ega sepia rgb8 rgb64 rgb512
 	char *custom_palette; // dither, custom: "#rrggbb;#rrggbb;…"
 	char *dither;         // dither: bayer4 bayer8 diffusion none
-	int cell;       // ASCII: character cell height in px (width = half)
+	int columns;    // ASCII: characters across the screen (a character is twice as tall as wide)
+	int pixel_size; // dither: screen pixels per dithered pixel (always crisp)
 	char *charset;  // ASCII: classic detailed blocks binary
 	char *ascii_color; // ASCII: true green amber white
 	gboolean ascii_bg; // ASCII: tint the cell background with the colour
@@ -71,6 +72,9 @@ int hist_palette(const Hist *h, int n, uint32_t *out);
 
 // Dither `img` in place to `p`. method: bayer8 bayer4 diffusion none.
 void effect_dither(Image *img, const Palette *p, const char *method);
+
+// Each source pixel becomes a k×k block, from the top-left; whatever overflows `dst` is cut.
+void effect_upscale_int(const Image *src, Image *dst, int k);
 
 // Nearest-neighbour scale `src` to fill all of `dst`.
 void effect_upscale_nearest(const Image *src, Image *dst);
