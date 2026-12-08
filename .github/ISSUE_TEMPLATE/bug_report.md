@@ -9,7 +9,7 @@ assignees: ''
 
 <!-- Please describe the issue here at the top, then fill in the system information below. -->
 
-<!-- Attaching your full niri config can help diagnose the problem. -->
+<!-- Attaching your ~/.config/lnome/config.kdl can help diagnose the problem. -->
 <details><summary>Config</summary>
 
 ```kdl
