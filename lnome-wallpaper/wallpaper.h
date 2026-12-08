@@ -1,0 +1,99 @@
+// lnome-wallpaper: the desktop background. Plays an image, animated GIF or video in one of a few
+// looks (normal, dithered, true-colour ASCII), at a chosen frame rate and render resolution.
+//
+// How the cost stays low:
+//   - GStreamer decodes video only (never audio) and scales each frame straight to the size we
+//     draw at, so everything after the decoder works on small frames;
+//   - smooth upscaling is the compositor's GPU (wp_viewporter), not the CPU;
+//   - ASCII decodes one pixel per character cell (e.g. 160×90);
+//   - still images are decoded once, then the pipeline is torn down;
+//   - decoding pauses when niri stops asking for frames (and, optionally, on battery).
+//
+// Settings: [wallpaper] in ~/.config/lnome/settings.ini (written by lnome Settings), watched and
+// applied live. No file set = GNOME's wallpaper (org.gnome.desktop.background).
+#pragma once
+
+#include <glib.h>
+#include <stdint.h>
+
+typedef enum { FIT_FILL, FIT_FIT, FIT_STRETCH } Fit;
+typedef enum { STYLE_NORMAL, STYLE_DITHER, STYLE_ASCII } Style;
+
+typedef struct {
+	char *file; // path; NULL = GNOME's wallpaper
+	Fit fit;
+	Style style;
+	int resolution; // % of the screen's pixels (normal, dither)
+	gboolean sharp; // nearest-neighbour upscaling (pixel art) instead of smooth
+	int fps;        // 0 = the video's own rate
+	char *palette_source; // dither: auto (built from the picture), preset, custom
+	int colors;           // dither, auto: how many colours
+	char *palette;        // dither, preset: mono gray4 gameboy cga pico8 ega sepia rgb8 rgb64 rgb512
+	char *custom_palette; // dither, custom: "#rrggbb;#rrggbb;…"
+	char *dither;         // dither: bayer4 bayer8 diffusion none
+	int cell;       // ASCII: character cell height in px (width = half)
+	char *charset;  // ASCII: classic detailed blocks binary
+	char *ascii_color; // ASCII: true green amber white
+	gboolean ascii_bg; // ASCII: tint the cell background with the colour
+	gboolean pause_on_battery;
+	gboolean hw_decode; // GPU video decoders (NVDEC, VA-API): less CPU, ~80 MB more memory
+} Config;
+
+void config_load(Config *c);
+void config_clear(Config *c);
+gboolean config_equal(const Config *a, const Config *b);
+
+// A frame: 32-bit BGRx pixels (= wl_shm XRGB8888 on little-endian), `stride` bytes per row.
+typedef struct {
+	uint8_t *data;
+	int w, h, stride;
+} Image;
+
+// ---- effects.c ----
+
+// Palettes: any list of colours, with a nearest-colour lookup table (5-bit RGB), so dithering
+// costs the same for 2 colours or 256.
+#define PALETTE_MAX 512
+typedef struct Palette Palette;
+Palette *palette_new(const uint32_t *colors, int n); // 0xRRGGBB
+Palette *palette_preset(const char *name);
+Palette *palette_parse(const char *list); // "#rrggbb;#rrggbb;…", NULL if empty
+void palette_free(Palette *p);
+int palette_colors(const Palette *p, const uint32_t **colors);
+
+// Colour histogram of frames, for building a palette from the picture (median cut).
+typedef struct Hist Hist;
+Hist *hist_new(void);
+void hist_free(Hist *h);
+void hist_add(Hist *h, const Image *img);
+// Up to n colours (darkest first) into `out`; returns how many.
+int hist_palette(const Hist *h, int n, uint32_t *out);
+
+// Dither `img` in place to `p`. method: bayer8 bayer4 diffusion none.
+void effect_dither(Image *img, const Palette *p, const char *method);
+
+// Nearest-neighbour scale `src` to fill all of `dst`.
+void effect_upscale_nearest(const Image *src, Image *dst);
+
+// Copy `src` into `dst` according to fit: fill = centred crop, fit = centred with black bars,
+// stretch = same size (the decoder already stretched it).
+void effect_place(const Image *src, Image *dst, Fit fit);
+
+typedef struct Ascii Ascii;
+// Glyph atlas for cells `cell_h` px tall.
+Ascii *ascii_new(int cell_h, const char *charset);
+void ascii_free(Ascii *a);
+int ascii_cell_w(const Ascii *a);
+int ascii_cell_h(const Ascii *a);
+// Per-cell state, to redraw only what changed: one key (glyph + colour) per cell.
+#define ASCII_UNKNOWN 0xffffffffu
+typedef void (*DamageFn)(void *data, int x, int y, int w, int h);
+
+// One character per pixel of `grid` (cols × rows), drawn into `dst`. `off_x/off_y`: where the
+// grid starts in `dst` (negative = cropped, positive = centred with black around).
+// `drawn`: what `dst` currently holds (cols*rows keys, ASCII_UNKNOWN = redraw); only cells whose
+// key changed are drawn. `shown`: the frame on screen now; cells that differ from it are passed
+// to `damage` (merged into runs per row) along with cells redrawn in `dst`, and `shown` is
+// updated. Returns how many cells were damaged (0 = nothing to commit).
+int ascii_render(const Ascii *a, const Image *grid, Image *dst, int off_x, int off_y, const char *color,
+	gboolean colored_bg, uint32_t *drawn, uint32_t *shown, DamageFn damage, void *data);

@@ -25,7 +25,7 @@ mkdir -p "$BIN" "$UNITS"
 for f in niri lnome-shell; do
     install -m755 "$TARGET/debug/$f" "$BIN/.$f.new" && mv -f "$BIN/.$f.new" "$BIN/$f"
 done
-for f in lnome-session lnome-wallpaper lnome-lock lnome-shell-run; do
+for f in lnome-session lnome-lock lnome-shell-run; do
     install -m755 "$REPO/resources/$f" "$BIN/$f"
 done
 
@@ -48,6 +48,11 @@ echo "==> lnome-dialogs (C/GTK4): polkit agent, logout inhibitors, Log Out / Pow
 cmake -S "$REPO/lnome-dialogs" -B "$TARGET/lnome-dialogs" -G Ninja >/dev/null
 ninja -C "$TARGET/lnome-dialogs"
 install -m755 "$TARGET/lnome-dialogs/lnome-dialogs" "$BIN/.lnome-dialogs.new" && mv -f "$BIN/.lnome-dialogs.new" "$BIN/lnome-dialogs"
+
+echo "==> lnome-wallpaper (C): pictures, animations and videos; normal, dithered or ASCII"
+cmake -S "$REPO/lnome-wallpaper" -B "$TARGET/lnome-wallpaper" -G Ninja >/dev/null
+ninja -C "$TARGET/lnome-wallpaper"
+install -m755 "$TARGET/lnome-wallpaper/lnome-wallpaper" "$BIN/.lnome-wallpaper.new" && mv -f "$BIN/.lnome-wallpaper.new" "$BIN/lnome-wallpaper"
 
 # Do Not Disturb (quick settings) = mako's "do-not-disturb" mode. Only written if you have no mako config.
 MAKO="${XDG_CONFIG_HOME:-$HOME/.config}/mako/config"

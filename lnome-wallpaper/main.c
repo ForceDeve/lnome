@@ -1,0 +1,1089 @@
+// lnome-wallpaper: see wallpaper.h.
+//
+//   lnome-wallpaper            run (one per Wayland display; a second start exits quietly)
+//   LNOME_WALLPAPER_DEBUG=1    print what it costs, once a second
+#define _GNU_SOURCE
+#include "video.h"
+#include "wallpaper.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <gio/gio.h>
+#include <glib-unix.h>
+#include <glib/gstdio.h>
+#include <malloc.h>
+#include <math.h>
+#include <gst/video/video.h>
+#include <string.h>
+#include <sys/file.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <wayland-client.h>
+
+#include "viewporter-client-protocol.h"
+#include "wlr-layer-shell-unstable-v1-client-protocol.h"
+
+// ---- config ---------------------------------------------------------------------------------
+
+static char *ini_path(void) {
+	return g_build_filename(g_get_user_config_dir(), "lnome", "settings.ini", NULL);
+}
+
+static char *kf_str(GKeyFile *kf, const char *key, const char *def) {
+	char *v = g_key_file_get_string(kf, "wallpaper", key, NULL);
+	if (!v || !*v) {
+		g_free(v);
+		return def ? g_strdup(def) : NULL;
+	}
+	return v;
+}
+
+static int kf_int(GKeyFile *kf, const char *key, int def, int min, int max) {
+	GError *e = NULL;
+	int v = g_key_file_get_integer(kf, "wallpaper", key, &e);
+	if (e) {
+		g_error_free(e);
+		return def;
+	}
+	return CLAMP(v, min, max);
+}
+
+static gboolean kf_bool(GKeyFile *kf, const char *key, gboolean def) {
+	GError *e = NULL;
+	gboolean v = g_key_file_get_boolean(kf, "wallpaper", key, &e);
+	if (e) {
+		g_error_free(e);
+		return def;
+	}
+	return v;
+}
+
+// Defaults match lnome-settings' table.
+void config_load(Config *c) {
+	g_autoptr(GKeyFile) kf = g_key_file_new();
+	g_autofree char *path = ini_path();
+	g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, NULL);
+	c->file = kf_str(kf, "file", NULL);
+	if (c->file && g_str_has_prefix(c->file, "file://")) {
+		char *p = g_filename_from_uri(c->file, NULL, NULL);
+		g_free(c->file);
+		c->file = p;
+	}
+	g_autofree char *fit = kf_str(kf, "fit", "fill"), *style = kf_str(kf, "style", "normal");
+	c->fit = !strcmp(fit, "fit") ? FIT_FIT : !strcmp(fit, "stretch") ? FIT_STRETCH : FIT_FILL;
+	c->style = !strcmp(style, "dither") ? STYLE_DITHER : !strcmp(style, "ascii") ? STYLE_ASCII : STYLE_NORMAL;
+	c->resolution = kf_int(kf, "resolution", 100, 5, 100);
+	c->sharp = kf_bool(kf, "sharp", FALSE);
+	c->fps = kf_int(kf, "fps", 30, 0, 240);
+	c->palette_source = kf_str(kf, "palette-source", "auto");
+	c->colors = kf_int(kf, "colors", 16, 2, 256);
+	c->palette = kf_str(kf, "palette", "pico8");
+	c->custom_palette = kf_str(kf, "custom-palette", NULL);
+	c->dither = kf_str(kf, "dither", "bayer8");
+	c->cell = kf_int(kf, "cell", 14, 6, 64);
+	c->charset = kf_str(kf, "charset", "classic");
+	c->ascii_color = kf_str(kf, "ascii-color", "true");
+	c->ascii_bg = kf_bool(kf, "ascii-bg", FALSE);
+	c->pause_on_battery = kf_bool(kf, "pause-on-battery", FALSE);
+	c->hw_decode = kf_bool(kf, "hardware-decode", FALSE);
+}
+
+void config_clear(Config *c) {
+	g_free(c->file);
+	g_free(c->palette);
+	g_free(c->palette_source);
+	g_free(c->custom_palette);
+	g_free(c->dither);
+	g_free(c->charset);
+	g_free(c->ascii_color);
+	memset(c, 0, sizeof *c);
+}
+
+gboolean config_equal(const Config *a, const Config *b) {
+	return !g_strcmp0(a->file, b->file) && a->fit == b->fit && a->style == b->style && a->resolution == b->resolution &&
+	       a->sharp == b->sharp && a->fps == b->fps && !g_strcmp0(a->palette, b->palette) && !g_strcmp0(a->palette_source, b->palette_source) &&
+	       a->colors == b->colors && !g_strcmp0(a->custom_palette, b->custom_palette) &&
+	       !g_strcmp0(a->dither, b->dither) && a->cell == b->cell && !g_strcmp0(a->charset, b->charset) &&
+	       !g_strcmp0(a->ascii_color, b->ascii_color) && a->ascii_bg == b->ascii_bg &&
+	       a->pause_on_battery == b->pause_on_battery && a->hw_decode == b->hw_decode;
+}
+
+// ---- state ----------------------------------------------------------------------------------
+
+typedef struct {
+	struct wl_buffer *wl;
+	uint8_t *data;
+	size_t size;
+	int w, h, stride;
+	gboolean busy;
+	uint32_t *cells; // ASCII: what this buffer holds
+	int ncells;
+} Buffer;
+
+typedef struct {
+	uint32_t name;
+	struct wl_output *wl;
+	int mode_w, mode_h, transform, scale;
+	struct wl_surface *surface;
+	struct zwlr_layer_surface_v1 *layer;
+	struct wp_viewport *viewport;
+	int log_w, log_h;
+	gboolean configured;
+	struct wl_callback *frame_cb;
+	gint64 frame_req;
+	Buffer bufs[2];
+	uint32_t *shown; // ASCII: what's on screen
+	int nshown;
+	gboolean dirty; // has content it hasn't shown yet
+} Output;
+
+static struct {
+	GMainLoop *loop;
+	struct wl_display *dpy;
+	struct wl_compositor *compositor;
+	struct wl_shm *shm;
+	struct zwlr_layer_shell_v1 *layer_shell;
+	struct wp_viewporter *viewporter;
+	GList *outputs;
+
+	Config cfg;
+	char *uri;        // what we show (file:// of the original), NULL = plain colour
+	MediaInfo media;  // of `uri`
+	char *media_uri;  // the uri `media` belongs to
+	Video *video;
+	Bake *bake;
+	GstSample *last;  // the frame being shown
+	int frame_w, frame_h; // what the decoder delivers
+	Ascii *ascii;
+	Palette *pal;     // dither
+	Hist *hist;       // dither, auto: still learning the palette from frames
+	int hist_frames;
+	char *pal_key;    // dither, auto: where the learnt palette is remembered
+	int grid_off_x, grid_off_y; // ASCII, for the primary output
+	guint tick;
+	guint reload_idle, trim_timer;
+	gboolean on_battery, hidden;
+	GSettings *gnome_bg;
+
+	// LNOME_WALLPAPER_DEBUG
+	gboolean debug;
+	int st_frames, st_commits;
+	gint64 st_render_us;
+	long st_damage_px, st_screen_px;
+} W;
+
+static void schedule_reload(void);
+static gboolean trim_later(gpointer data);
+static void learn_palette(GstSample *s);
+
+// ---- buffers --------------------------------------------------------------------------------
+
+static void buffer_release(void *data, struct wl_buffer *b) {
+	((Buffer *)data)->busy = FALSE;
+}
+static const struct wl_buffer_listener buffer_listener = {buffer_release};
+
+static void buffer_destroy(Buffer *b) {
+	if (b->wl)
+		wl_buffer_destroy(b->wl);
+	if (b->data)
+		munmap(b->data, b->size);
+	g_free(b->cells);
+	memset(b, 0, sizeof *b);
+}
+
+static gboolean buffer_create(Buffer *b, int w, int h) {
+	int stride = w * 4;
+	size_t size = (size_t)stride * h;
+	int fd = memfd_create("lnome-wallpaper", MFD_CLOEXEC);
+	if (fd < 0 || ftruncate(fd, (off_t)size) < 0) {
+		if (fd >= 0)
+			close(fd);
+		return FALSE;
+	}
+	void *data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (data == MAP_FAILED) {
+		close(fd);
+		return FALSE;
+	}
+	struct wl_shm_pool *pool = wl_shm_create_pool(W.shm, fd, (int32_t)size);
+	b->wl = wl_shm_pool_create_buffer(pool, 0, w, h, stride, WL_SHM_FORMAT_XRGB8888);
+	wl_shm_pool_destroy(pool);
+	close(fd);
+	wl_buffer_add_listener(b->wl, &buffer_listener, b);
+	b->data = data, b->size = size, b->w = w, b->h = h, b->stride = stride, b->busy = FALSE;
+	return TRUE;
+}
+
+// A buffer of w × h that the compositor isn't using.
+static Buffer *get_buffer(Output *o, int w, int h) {
+	for (int i = 0; i < 2; i++) {
+		Buffer *b = &o->bufs[i];
+		if (b->busy)
+			continue;
+		if (b->wl && (b->w != w || b->h != h))
+			buffer_destroy(b);
+		if (!b->wl && !buffer_create(b, w, h))
+			return NULL;
+		return b;
+	}
+	return NULL;
+}
+
+static void cells_reset(uint32_t **cells, int *n, int want) {
+	if (*n != want) {
+		g_free(*cells);
+		*cells = g_new(uint32_t, MAX(want, 1));
+		*n = want;
+	}
+	memset(*cells, 0xff, sizeof(uint32_t) * MAX(want, 1));
+}
+
+// ---- outputs --------------------------------------------------------------------------------
+
+static void phys_size(const Output *o, int *w, int *h) {
+	int mw = o->mode_w, mh = o->mode_h;
+	if (o->transform & 1) { // 90° / 270°
+		int t = mw;
+		mw = mh, mh = t;
+	}
+	if (mw <= 0 || mh <= 0)
+		mw = o->log_w * MAX(o->scale, 1), mh = o->log_h * MAX(o->scale, 1);
+	*w = MAX(mw, 1), *h = MAX(mh, 1);
+}
+
+static Output *primary(void) {
+	Output *best = NULL;
+	long best_area = -1;
+	for (GList *l = W.outputs; l; l = l->next) {
+		Output *o = l->data;
+		if (!o->configured)
+			continue;
+		int w, h;
+		phys_size(o, &w, &h);
+		if ((long)w * h > best_area)
+			best = o, best_area = (long)w * h;
+	}
+	return best;
+}
+
+static void frame_done(void *data, struct wl_callback *cb, uint32_t t) {
+	Output *o = data;
+	wl_callback_destroy(cb);
+	o->frame_cb = NULL;
+	if (W.hidden) { // niri asks for frames again: we're visible
+		W.hidden = FALSE;
+		if (W.video && !W.on_battery)
+			video_set_paused(W.video, FALSE);
+	}
+}
+static const struct wl_callback_listener frame_listener = {frame_done};
+
+typedef struct {
+	Output *o;
+	long px;
+} DamageCtx;
+
+static void add_damage(void *data, int x, int y, int w, int h) {
+	DamageCtx *d = data;
+	wl_surface_damage_buffer(d->o->surface, x, y, w, h);
+	d->px += (long)w * h;
+}
+
+static void commit(Output *o, Buffer *b, gboolean full_damage) {
+	wl_surface_attach(o->surface, b->wl, 0, 0);
+	if (full_damage)
+		wl_surface_damage_buffer(o->surface, 0, 0, INT32_MAX, INT32_MAX);
+	o->frame_cb = wl_surface_frame(o->surface);
+	wl_callback_add_listener(o->frame_cb, &frame_listener, o);
+	o->frame_req = g_get_monotonic_time();
+	wl_surface_commit(o->surface);
+	b->busy = TRUE;
+	W.st_commits++;
+}
+
+// Plain colour (no picture, or it failed): a 1×1 buffer the compositor stretches.
+static void draw_plain(Output *o) {
+	Buffer *b = get_buffer(o, 1, 1);
+	if (!b)
+		return;
+	*(uint32_t *)b->data = 0xff303030;
+	commit(o, b, TRUE);
+	o->dirty = FALSE;
+}
+
+// Draws the current frame on `o`. Returns FALSE if it has to wait (buffers busy).
+static gboolean draw_output(Output *o) {
+	if (!W.last) {
+		if (!W.uri || (W.video && video_failed(W.video)))
+			draw_plain(o);
+		return TRUE;
+	}
+	GstVideoInfo vi;
+	GstCaps *caps = gst_sample_get_caps(W.last);
+	GstBuffer *gb = gst_sample_get_buffer(W.last);
+	GstMapInfo map;
+	if (!caps || !gb || !gst_video_info_from_caps(&vi, caps) || !gst_buffer_map(gb, &map, GST_MAP_READ))
+		return TRUE;
+	Image src = {map.data, GST_VIDEO_INFO_WIDTH(&vi), GST_VIDEO_INFO_HEIGHT(&vi), GST_VIDEO_INFO_PLANE_STRIDE(&vi, 0)};
+	gint64 t0 = g_get_monotonic_time();
+	gboolean ok = TRUE;
+	int pw, ph;
+	phys_size(o, &pw, &ph);
+	W.st_screen_px += (long)pw * ph;
+
+	if (W.cfg.style == STYLE_ASCII) {
+		int cw = ascii_cell_w(W.ascii), ch = ascii_cell_h(W.ascii);
+		Buffer *b = get_buffer(o, pw, ph);
+		if (!b) {
+			ok = FALSE;
+			goto out;
+		}
+		int ncells = src.w * src.h;
+		if (b->ncells != ncells)
+			cells_reset(&b->cells, &b->ncells, ncells);
+		if (o->nshown != ncells)
+			cells_reset(&o->shown, &o->nshown, ncells);
+		Image dst = {b->data, b->w, b->h, b->stride};
+		int ox = (pw - src.w * cw) / 2, oy = (ph - src.h * ch) / 2;
+		DamageCtx d = {o, 0};
+		int n = ascii_render(W.ascii, &src, &dst, ox, oy, W.cfg.ascii_color, W.cfg.ascii_bg, b->cells, o->shown,
+			add_damage, &d);
+		if (n > 0) {
+			commit(o, b, FALSE);
+			W.st_damage_px += d.px;
+		}
+	} else {
+		int cw = MAX(1, pw * W.cfg.resolution / 100), chh = MAX(1, ph * W.cfg.resolution / 100);
+		gboolean upscale = W.cfg.sharp && (cw < pw || chh < ph);
+		Buffer *b = get_buffer(o, upscale ? pw : cw, upscale ? ph : chh);
+		if (!b) {
+			ok = FALSE;
+			goto out;
+		}
+		Image dst = {b->data, b->w, b->h, b->stride};
+		Image canvas = dst;
+		uint8_t *scratch = NULL;
+		if (upscale) {
+			scratch = g_malloc((size_t)cw * chh * 4);
+			canvas = (Image){scratch, cw, chh, cw * 4};
+		}
+		effect_place(&src, &canvas, W.cfg.fit);
+		if (W.cfg.style == STYLE_DITHER)
+			effect_dither(&canvas, W.pal, W.cfg.dither);
+		if (upscale)
+			effect_upscale_nearest(&canvas, &dst);
+		g_free(scratch);
+		commit(o, b, TRUE);
+		W.st_damage_px += (long)pw * ph;
+	}
+	W.st_frames++;
+out:
+	W.st_render_us += g_get_monotonic_time() - t0;
+	gst_buffer_unmap(gb, &map);
+	if (ok)
+		o->dirty = FALSE;
+	return ok;
+}
+
+static void draw_dirty(void) {
+	for (GList *l = W.outputs; l; l = l->next) {
+		Output *o = l->data;
+		if (o->configured && o->dirty && !o->frame_cb)
+			draw_output(o);
+	}
+	wl_display_flush(W.dpy);
+}
+
+static gboolean all_drawn(void) {
+	for (GList *l = W.outputs; l; l = l->next)
+		if (((Output *)l->data)->configured && ((Output *)l->data)->dirty)
+			return FALSE;
+	return TRUE;
+}
+
+static void mark_all_dirty(void) {
+	for (GList *l = W.outputs; l; l = l->next)
+		((Output *)l->data)->dirty = TRUE;
+}
+
+static gboolean on_tick(gpointer _) {
+	if (W.video) {
+		// No frame callback for a second on every output: we're covered (or the screen is off).
+		gboolean waiting = W.outputs != NULL;
+		gint64 now = g_get_monotonic_time();
+		for (GList *l = W.outputs; l; l = l->next) {
+			Output *o = l->data;
+			if (o->configured && (!o->frame_cb || now - o->frame_req < G_USEC_PER_SEC))
+				waiting = FALSE;
+		}
+		if (waiting && !W.hidden) {
+			W.hidden = TRUE;
+			video_set_paused(W.video, TRUE);
+		}
+
+		GstSample *s = video_pull(W.video);
+		if (s) {
+			GstVideoInfo vi;
+			GstCaps *caps = gst_sample_get_caps(s);
+			if (caps && gst_video_info_from_caps(&vi, caps) && GST_VIDEO_INFO_WIDTH(&vi) == W.frame_w &&
+			    GST_VIDEO_INFO_HEIGHT(&vi) == W.frame_h) {
+				if (W.last)
+					gst_sample_unref(W.last);
+				W.last = s;
+				learn_palette(s);
+				mark_all_dirty();
+			} else {
+				gst_sample_unref(s);
+			}
+		}
+	}
+	draw_dirty();
+
+	// A still picture is on every screen: drop the decoder and the frame (nothing to redo).
+	if (W.video && video_done(W.video) && W.last && all_drawn()) {
+		video_free(W.video);
+		W.video = NULL;
+		gst_sample_unref(W.last);
+		W.last = NULL;
+		if (W.tick) {
+			g_source_remove(W.tick);
+			W.tick = 0;
+		}
+		if (W.debug)
+			g_printerr("lnome-wallpaper: still picture shown, decoder stopped\n");
+	}
+	return G_SOURCE_CONTINUE;
+}
+
+// ---- what to play, and at what size ---------------------------------------------------------
+
+static char *gnome_uri(void) {
+	if (!W.gnome_bg)
+		return NULL;
+	g_autoptr(GSettings) iface = g_settings_new("org.gnome.desktop.interface");
+	g_autofree char *scheme = g_settings_get_string(iface, "color-scheme");
+	char *uri = g_settings_get_string(W.gnome_bg, !g_strcmp0(scheme, "prefer-dark") ? "picture-uri-dark" : "picture-uri");
+	if (!uri || !*uri) {
+		g_free(uri);
+		return NULL;
+	}
+	return uri;
+}
+
+// Pre-rendered copies live here (small: a few hundred kB per minute of video).
+static char *bake_dir(void) {
+	return g_build_filename(g_get_user_state_dir(), "lnome", "wallpaper", NULL);
+}
+
+// Keep the newest few pre-rendered files.
+static void bake_prune(void) {
+	g_autofree char *dir = bake_dir();
+	GDir *d = g_dir_open(dir, 0, NULL);
+	if (!d)
+		return;
+	GPtrArray *files = g_ptr_array_new_with_free_func(g_free);
+	const char *n;
+	while ((n = g_dir_read_name(d)))
+		if (g_str_has_suffix(n, ".webm"))
+			g_ptr_array_add(files, g_build_filename(dir, n, NULL));
+	g_dir_close(d);
+	while (files->len > 6) {
+		guint oldest = 0;
+		time_t ot = G_MAXINT64;
+		for (guint i = 0; i < files->len; i++) {
+			GStatBuf st;
+			if (g_stat(files->pdata[i], &st) == 0 && st.st_mtime < ot)
+				ot = st.st_mtime, oldest = i;
+		}
+		g_unlink(files->pdata[oldest]);
+		g_ptr_array_remove_index(files, oldest);
+	}
+	g_ptr_array_free(files, TRUE);
+}
+
+// What a file is (size, still or not), remembered so a restart doesn't have to open the big
+// original with a full decoder just to find out. Key: path + size + modification time.
+static char *media_key(const char *uri) {
+	g_autofree char *path = g_filename_from_uri(uri, NULL, NULL);
+	GStatBuf st;
+	if (!path || g_stat(path, &st) != 0)
+		return NULL;
+	g_autofree char *text = g_strdup_printf("%s|%lld|%lld", path, (long long)st.st_size, (long long)st.st_mtime);
+	return g_compute_checksum_for_string(G_CHECKSUM_SHA1, text, -1);
+}
+
+static char *media_ini(void) {
+	g_autofree char *dir = bake_dir();
+	return g_build_filename(dir, "media.ini", NULL);
+}
+
+static gboolean media_cached(const char *uri, MediaInfo *mi) {
+	g_autofree char *key = media_key(uri), *path = media_ini();
+	g_autoptr(GKeyFile) kf = g_key_file_new();
+	if (!key || !g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, NULL))
+		return FALSE;
+	gsize n = 0;
+	g_autofree gint *v = g_key_file_get_integer_list(kf, "media", key, &n, NULL);
+	if (!v || n != 3 || v[0] <= 0 || v[1] <= 0)
+		return FALSE;
+	mi->w = v[0], mi->h = v[1], mi->image = v[2] != 0;
+	return TRUE;
+}
+
+static void media_remember(const char *uri, const MediaInfo *mi) {
+	g_autofree char *key = media_key(uri), *path = media_ini(), *dir = bake_dir();
+	if (!key || g_mkdir_with_parents(dir, 0700) != 0)
+		return;
+	g_autoptr(GKeyFile) kf = g_key_file_new();
+	g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, NULL);
+	gint v[3] = {mi->w, mi->h, mi->image};
+	g_key_file_set_integer_list(kf, "media", key, v, 3);
+	gsize len;
+	g_autofree char *data = g_key_file_to_data(kf, &len, NULL);
+	g_file_set_contents(path, data, (gssize)len, NULL);
+}
+
+// ---- dither palette -------------------------------------------------------------------------
+
+// The palette last built from a picture, one "#rrggbb" per line: lnome Settings offers it as the
+// starting point for "My palette".
+static void write_auto_palette(const Palette *p) {
+	const uint32_t *c;
+	int n = palette_colors(p, &c);
+	GString *s = g_string_new(NULL);
+	for (int i = 0; i < n; i++)
+		g_string_append_printf(s, "#%06x\n", c[i]);
+	g_autofree char *dir = bake_dir();
+	g_autofree char *path = g_build_filename(dir, "palette-auto.txt", NULL);
+	if (g_mkdir_with_parents(dir, 0700) == 0)
+		g_file_set_contents(path, s->str, (gssize)s->len, NULL);
+	g_string_free(s, TRUE);
+}
+
+static char *remembered_palette(const char *key) {
+	g_autofree char *path = media_ini();
+	g_autoptr(GKeyFile) kf = g_key_file_new();
+	if (!key || !g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, NULL))
+		return NULL;
+	return g_key_file_get_string(kf, "palette", key, NULL);
+}
+
+static void remember_palette(const char *key, const Palette *p) {
+	g_autofree char *path = media_ini(), *dir = bake_dir();
+	if (!key || g_mkdir_with_parents(dir, 0700) != 0)
+		return;
+	const uint32_t *c;
+	int n = palette_colors(p, &c);
+	GString *s = g_string_new(NULL);
+	for (int i = 0; i < n; i++)
+		g_string_append_printf(s, "%s#%06x", i ? ";" : "", c[i]);
+	g_autoptr(GKeyFile) kf = g_key_file_new();
+	g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, NULL);
+	g_key_file_set_string(kf, "palette", key, s->str);
+	g_string_free(s, TRUE);
+	gsize len;
+	g_autofree char *data = g_key_file_to_data(kf, &len, NULL);
+	g_file_set_contents(path, data, (gssize)len, NULL);
+}
+
+static void setup_palette(void) {
+	if (W.cfg.style != STYLE_DITHER)
+		return;
+	if (!g_strcmp0(W.cfg.palette_source, "preset")) {
+		W.pal = palette_preset(W.cfg.palette);
+		return;
+	}
+	if (!g_strcmp0(W.cfg.palette_source, "custom") && (W.pal = palette_parse(W.cfg.custom_palette)))
+		return;
+	// Built from the picture (also: "custom" with no colours yet). Remembered per file and colour
+	// count, so it's the same every time (and a restart doesn't have to learn it again).
+	g_autofree char *mk = W.uri ? media_key(W.uri) : NULL;
+	W.pal_key = mk ? g_strdup_printf("%s-%d", mk, W.cfg.colors) : NULL;
+	g_autofree char *saved = remembered_palette(W.pal_key);
+	if ((W.pal = palette_parse(saved))) {
+		write_auto_palette(W.pal);
+		return;
+	}
+	W.hist = hist_new();
+	W.hist_frames = 0;
+}
+
+// Auto palette: learn from the first frames (the first 2 seconds of a video, the picture
+// itself), rebuilding as it goes, then freeze it so it never flickers.
+static void learn_palette(GstSample *s) {
+	if (!W.hist)
+		return;
+	GstVideoInfo vi;
+	GstBuffer *gb = gst_sample_get_buffer(s);
+	GstMapInfo map;
+	if (!gb || !gst_video_info_from_caps(&vi, gst_sample_get_caps(s)) || !gst_buffer_map(gb, &map, GST_MAP_READ))
+		return;
+	Image img = {map.data, GST_VIDEO_INFO_WIDTH(&vi), GST_VIDEO_INFO_HEIGHT(&vi), GST_VIDEO_INFO_PLANE_STRIDE(&vi, 0)};
+	hist_add(W.hist, &img);
+	gst_buffer_unmap(gb, &map);
+	W.hist_frames++;
+
+	int learn = W.media.image ? 1 : 2 * (W.cfg.fps > 0 ? W.cfg.fps : 30);
+	gboolean freeze = W.hist_frames >= learn;
+	if (W.hist_frames == 1 || W.hist_frames % 10 == 0 || freeze) {
+		uint32_t c[256];
+		int n = hist_palette(W.hist, W.cfg.colors, c);
+		if (n > 0) {
+			palette_free(W.pal);
+			W.pal = palette_new(c, n);
+		}
+	}
+	if (freeze && W.pal) {
+		remember_palette(W.pal_key, W.pal);
+		write_auto_palette(W.pal);
+		hist_free(W.hist);
+		W.hist = NULL;
+		if (W.debug)
+			g_printerr("lnome-wallpaper: palette of %d colours built from %d frames\n", W.cfg.colors, W.hist_frames);
+	}
+}
+
+static void on_baked(gboolean ok, gpointer _) {
+	W.bake = NULL;
+	if (W.debug)
+		g_printerr("lnome-wallpaper: pre-render %s\n", ok ? "done, switching to it" : "failed");
+	if (ok) {
+		bake_prune();
+		schedule_reload();
+	}
+}
+
+static void stop_playback(void) {
+	if (W.tick) {
+		g_source_remove(W.tick);
+		W.tick = 0;
+	}
+	video_free(W.video);
+	W.video = NULL;
+	video_bake_cancel(W.bake);
+	W.bake = NULL;
+	if (W.last) {
+		gst_sample_unref(W.last);
+		W.last = NULL;
+	}
+	ascii_free(W.ascii);
+	palette_free(W.pal);
+	W.pal = NULL;
+	hist_free(W.hist);
+	W.hist = NULL;
+	g_clear_pointer(&W.pal_key, g_free);
+	W.ascii = NULL;
+	W.hidden = FALSE;
+}
+
+static gboolean reload(gpointer _) {
+	W.reload_idle = 0;
+	stop_playback();
+	video_set_hw_decode(W.cfg.hw_decode);
+	g_clear_pointer(&W.uri, g_free);
+
+	if (W.cfg.file) {
+		if (g_file_test(W.cfg.file, G_FILE_TEST_IS_REGULAR))
+			W.uri = g_filename_to_uri(W.cfg.file, NULL, NULL);
+		else
+			g_warning("%s: no such file", W.cfg.file);
+	}
+	if (!W.uri)
+		W.uri = gnome_uri();
+
+	Output *p = primary();
+	if (!p)
+		return G_SOURCE_REMOVE; // no screen yet: reloaded when one is configured
+	for (GList *l = W.outputs; l; l = l->next) {
+		Output *o = l->data;
+		o->dirty = TRUE;
+		for (int i = 0; i < 2; i++)
+			if (o->bufs[i].cells)
+				cells_reset(&o->bufs[i].cells, &o->bufs[i].ncells, o->bufs[i].ncells);
+		if (o->shown)
+			cells_reset(&o->shown, &o->nshown, o->nshown);
+	}
+
+	if (W.uri && g_strcmp0(W.uri, W.media_uri)) {
+		GError *err = NULL;
+		if (media_cached(W.uri, &W.media)) {
+			g_free(W.media_uri);
+			W.media_uri = g_strdup(W.uri);
+		} else if (video_probe(W.uri, &W.media, &err)) {
+			media_remember(W.uri, &W.media);
+			g_free(W.media_uri);
+			W.media_uri = g_strdup(W.uri);
+		} else {
+			g_warning("%s: %s", W.uri, err ? err->message : "can't read it");
+			g_clear_error(&err);
+			g_clear_pointer(&W.uri, g_free);
+		}
+	}
+	setup_palette();
+	if (!W.uri || W.on_battery) {
+		if (!W.uri)
+			draw_dirty();
+		return G_SOURCE_REMOVE;
+	}
+
+	// Frame size: the target in decoded pixels for the primary screen.
+	int pw, ph;
+	phys_size(p, &pw, &ph);
+	double sw = W.media.w, sh = W.media.h;
+	int unit_w = 1, unit_h = 1, tw = pw, th = ph; // target in px, and px per decoded pixel
+	if (W.cfg.style == STYLE_ASCII) {
+		W.ascii = ascii_new(W.cfg.cell, W.cfg.charset);
+		unit_w = ascii_cell_w(W.ascii), unit_h = ascii_cell_h(W.ascii);
+	} else {
+		tw = MAX(1, pw * W.cfg.resolution / 100), th = MAX(1, ph * W.cfg.resolution / 100);
+	}
+	double scale_w = tw / sw, scale_h = th / sh;
+	double s = W.cfg.fit == FIT_FILL ? MAX(scale_w, scale_h) : MIN(scale_w, scale_h);
+	double fw = W.cfg.fit == FIT_STRETCH ? tw : sw * s, fh = W.cfg.fit == FIT_STRETCH ? th : sh * s;
+	W.frame_w = MAX(1, (int)(W.cfg.fit == FIT_FILL ? ceil(fw / unit_w) : fw / unit_w + 0.5));
+	W.frame_h = MAX(1, (int)(W.cfg.fit == FIT_FILL ? ceil(fh / unit_h) : fh / unit_h + 0.5));
+
+	// Small target from a big video: play a pre-rendered copy at exactly this size (made once,
+	// in the background; until then the original plays).
+	const char *play = W.uri;
+	g_autofree char *baked_uri = NULL;
+	gboolean small = (double)W.frame_w * W.frame_h * 4 <= sw * sh;
+	if (!W.media.image && small) {
+		g_autofree char *path = g_filename_from_uri(W.uri, NULL, NULL);
+		GStatBuf st;
+		if (path && g_stat(path, &st) == 0) {
+			g_autofree char *keytext = g_strdup_printf("%s|%lld|%lld|%dx%d", path, (long long)st.st_size,
+				(long long)st.st_mtime, W.frame_w, W.frame_h);
+			g_autofree char *key = g_compute_checksum_for_string(G_CHECKSUM_SHA1, keytext, -1);
+			g_autofree char *dir = bake_dir();
+			g_autofree char *name = g_strdup_printf("%s.webm", key);
+			g_autofree char *out = g_build_filename(dir, name, NULL);
+			if (g_file_test(out, G_FILE_TEST_IS_REGULAR)) {
+				baked_uri = g_filename_to_uri(out, NULL, NULL);
+				play = baked_uri;
+				g_utime(out, NULL); // most recently used
+			} else if (g_mkdir_with_parents(dir, 0700) == 0) {
+				W.bake = video_bake(W.uri, W.frame_w, W.frame_h, out, on_baked, NULL);
+			}
+		}
+	}
+	if (W.debug)
+		g_printerr("lnome-wallpaper: %s %dx%d -> frames %dx%d (%s)%s\n", W.media.image ? "image" : "video",
+			W.media.w, W.media.h, W.frame_w, W.frame_h, play == W.uri ? "original" : "pre-rendered",
+			W.bake ? ", pre-rendering in the background" : "");
+
+	W.video = video_new(play, W.frame_w, W.frame_h, W.media.image ? 0 : W.cfg.fps);
+	// Probing (and any previous pipeline) used big decoder buffers; glibc keeps freed memory, so
+	// hand it back once the new pipeline has settled.
+	malloc_trim(0);
+	if (!W.trim_timer)
+		W.trim_timer = g_timeout_add_seconds(3, trim_later, NULL);
+	int fps = W.cfg.fps > 0 ? W.cfg.fps : 60;
+	W.tick = g_timeout_add(MAX(1000 / fps, 4), on_tick, NULL);
+	return G_SOURCE_REMOVE;
+}
+
+static gboolean trim_later(gpointer _) {
+	W.trim_timer = 0;
+	malloc_trim(0);
+	return G_SOURCE_REMOVE;
+}
+
+static void schedule_reload(void) {
+	if (!W.reload_idle)
+		W.reload_idle = g_idle_add(reload, NULL);
+}
+
+// ---- Wayland --------------------------------------------------------------------------------
+
+static void layer_configure(void *data, struct zwlr_layer_surface_v1 *l, uint32_t serial, uint32_t w, uint32_t h) {
+	Output *o = data;
+	zwlr_layer_surface_v1_ack_configure(l, serial);
+	gboolean changed = !o->configured || o->log_w != (int)w || o->log_h != (int)h;
+	o->log_w = (int)w, o->log_h = (int)h;
+	o->configured = TRUE;
+	if (changed) {
+		wp_viewport_set_destination(o->viewport, o->log_w, o->log_h);
+		struct wl_region *r = wl_compositor_create_region(W.compositor);
+		wl_region_add(r, 0, 0, o->log_w, o->log_h);
+		wl_surface_set_opaque_region(o->surface, r);
+		wl_region_destroy(r);
+		schedule_reload();
+	}
+}
+
+static void output_destroy_surface(Output *o) {
+	for (int i = 0; i < 2; i++)
+		buffer_destroy(&o->bufs[i]);
+	if (o->frame_cb)
+		wl_callback_destroy(o->frame_cb);
+	if (o->viewport)
+		wp_viewport_destroy(o->viewport);
+	if (o->layer)
+		zwlr_layer_surface_v1_destroy(o->layer);
+	if (o->surface)
+		wl_surface_destroy(o->surface);
+	g_free(o->shown);
+	o->shown = NULL, o->nshown = 0;
+	o->frame_cb = NULL, o->viewport = NULL, o->layer = NULL, o->surface = NULL, o->configured = FALSE;
+}
+
+static void layer_closed(void *data, struct zwlr_layer_surface_v1 *l) {
+	output_destroy_surface(data);
+}
+static const struct zwlr_layer_surface_v1_listener layer_listener = {layer_configure, layer_closed};
+
+static void output_create_surface(Output *o) {
+	if (o->surface || !W.compositor || !W.layer_shell || !W.viewporter)
+		return;
+	o->surface = wl_compositor_create_surface(W.compositor);
+	o->viewport = wp_viewporter_get_viewport(W.viewporter, o->surface);
+	struct wl_region *none = wl_compositor_create_region(W.compositor);
+	wl_surface_set_input_region(o->surface, none);
+	wl_region_destroy(none);
+	o->layer = zwlr_layer_shell_v1_get_layer_surface(W.layer_shell, o->surface, o->wl,
+		ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND, "wallpaper");
+	zwlr_layer_surface_v1_add_listener(o->layer, &layer_listener, o);
+	zwlr_layer_surface_v1_set_anchor(o->layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
+						       ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+	zwlr_layer_surface_v1_set_exclusive_zone(o->layer, -1);
+	zwlr_layer_surface_v1_set_keyboard_interactivity(o->layer, 0);
+	wl_surface_commit(o->surface);
+}
+
+static void output_geometry(void *data, struct wl_output *wl, int32_t x, int32_t y, int32_t pw, int32_t ph, int32_t sub,
+	const char *make, const char *model, int32_t transform) {
+	((Output *)data)->transform = transform;
+}
+static void output_mode(void *data, struct wl_output *wl, uint32_t flags, int32_t w, int32_t h, int32_t refresh) {
+	Output *o = data;
+	if (flags & WL_OUTPUT_MODE_CURRENT) {
+		gboolean changed = o->mode_w != w || o->mode_h != h;
+		o->mode_w = w, o->mode_h = h;
+		if (changed && o->configured)
+			schedule_reload();
+	}
+}
+static void output_done(void *data, struct wl_output *wl) {
+}
+static void output_scale(void *data, struct wl_output *wl, int32_t s) {
+	((Output *)data)->scale = s;
+}
+static const struct wl_output_listener output_listener = {
+	.geometry = output_geometry, .mode = output_mode, .done = output_done, .scale = output_scale};
+
+static void registry_global(void *data, struct wl_registry *r, uint32_t name, const char *iface, uint32_t version) {
+	if (!strcmp(iface, wl_compositor_interface.name)) {
+		W.compositor = wl_registry_bind(r, name, &wl_compositor_interface, MIN(version, 4));
+	} else if (!strcmp(iface, wl_shm_interface.name)) {
+		W.shm = wl_registry_bind(r, name, &wl_shm_interface, 1);
+	} else if (!strcmp(iface, zwlr_layer_shell_v1_interface.name)) {
+		W.layer_shell = wl_registry_bind(r, name, &zwlr_layer_shell_v1_interface, MIN(version, 4));
+	} else if (!strcmp(iface, wp_viewporter_interface.name)) {
+		W.viewporter = wl_registry_bind(r, name, &wp_viewporter_interface, 1);
+	} else if (!strcmp(iface, wl_output_interface.name)) {
+		Output *o = g_new0(Output, 1);
+		o->name = name;
+		o->scale = 1;
+		o->wl = wl_registry_bind(r, name, &wl_output_interface, MIN(version, 2));
+		wl_output_add_listener(o->wl, &output_listener, o);
+		W.outputs = g_list_append(W.outputs, o);
+		output_create_surface(o);
+	}
+}
+
+static void registry_remove(void *data, struct wl_registry *r, uint32_t name) {
+	for (GList *l = W.outputs; l; l = l->next) {
+		Output *o = l->data;
+		if (o->name == name) {
+			output_destroy_surface(o);
+			wl_output_destroy(o->wl);
+			W.outputs = g_list_delete_link(W.outputs, l);
+			g_free(o);
+			schedule_reload();
+			return;
+		}
+	}
+}
+static const struct wl_registry_listener registry_listener = {registry_global, registry_remove};
+
+// GLib source for the Wayland connection (the prepare_read / read_events dance).
+typedef struct {
+	GSource base;
+	GPollFD pfd;
+	gboolean reading;
+} WlSource;
+
+static gboolean wl_prepare(GSource *s, int *timeout) {
+	WlSource *ws = (WlSource *)s;
+	*timeout = -1;
+	if (ws->reading)
+		return FALSE;
+	while (wl_display_prepare_read(W.dpy) != 0)
+		wl_display_dispatch_pending(W.dpy);
+	ws->reading = TRUE;
+	wl_display_flush(W.dpy);
+	return FALSE;
+}
+
+static gboolean wl_check(GSource *s) {
+	WlSource *ws = (WlSource *)s;
+	if (!ws->reading)
+		return FALSE;
+	ws->reading = FALSE;
+	if (ws->pfd.revents & G_IO_IN) {
+		if (wl_display_read_events(W.dpy) < 0)
+			g_main_loop_quit(W.loop);
+		return TRUE;
+	}
+	wl_display_cancel_read(W.dpy);
+	if (ws->pfd.revents & (G_IO_ERR | G_IO_HUP))
+		g_main_loop_quit(W.loop);
+	return FALSE;
+}
+
+static gboolean wl_dispatch(GSource *s, GSourceFunc cb, gpointer data) {
+	if (wl_display_dispatch_pending(W.dpy) < 0)
+		g_main_loop_quit(W.loop);
+	return G_SOURCE_CONTINUE;
+}
+
+static GSourceFuncs wl_funcs = {wl_prepare, wl_check, wl_dispatch, NULL, NULL, NULL};
+
+// ---- watching settings and power ------------------------------------------------------------
+
+static void on_ini_changed(GFileMonitor *m, GFile *f, GFile *other, GFileMonitorEvent ev, gpointer _) {
+	if (ev != G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT && ev != G_FILE_MONITOR_EVENT_CREATED &&
+	    ev != G_FILE_MONITOR_EVENT_RENAMED && ev != G_FILE_MONITOR_EVENT_MOVED_IN)
+		return;
+	Config c = {0};
+	config_load(&c);
+	if (config_equal(&c, &W.cfg)) {
+		config_clear(&c);
+		return;
+	}
+	config_clear(&W.cfg);
+	W.cfg = c;
+	schedule_reload();
+}
+
+static void on_gnome_bg(GSettings *s, const char *key, gpointer _) {
+	if (!W.cfg.file)
+		schedule_reload();
+}
+
+static gboolean read_on_battery(void) {
+	GDir *d = g_dir_open("/sys/class/power_supply", 0, NULL);
+	if (!d)
+		return FALSE;
+	gboolean has_mains = FALSE, online = FALSE;
+	const char *n;
+	while ((n = g_dir_read_name(d))) {
+		g_autofree char *tp = g_build_filename("/sys/class/power_supply", n, "type", NULL);
+		g_autofree char *type = NULL;
+		if (!g_file_get_contents(tp, &type, NULL, NULL) || !g_str_has_prefix(type, "Mains"))
+			continue;
+		has_mains = TRUE;
+		g_autofree char *op = g_build_filename("/sys/class/power_supply", n, "online", NULL);
+		g_autofree char *on = NULL;
+		if (g_file_get_contents(op, &on, NULL, NULL) && on[0] == '1')
+			online = TRUE;
+	}
+	g_dir_close(d);
+	return has_mains && !online;
+}
+
+static gboolean on_power_tick(gpointer _) {
+	gboolean b = W.cfg.pause_on_battery && read_on_battery();
+	if (b != W.on_battery) {
+		W.on_battery = b;
+		if (W.debug)
+			g_printerr("lnome-wallpaper: %s\n", b ? "on battery: paused" : "on mains: playing");
+		schedule_reload(); // on battery: keeps the last picture, stops decoding
+	}
+	return G_SOURCE_CONTINUE;
+}
+
+static gboolean on_stats(gpointer _) {
+	g_printerr("lnome-wallpaper: %d frames drawn, %d commits, %.2f ms/frame, damage %.1f%% of the screen%s\n",
+		W.st_frames, W.st_commits, W.st_frames ? W.st_render_us / 1000.0 / W.st_frames : 0.0,
+		W.st_screen_px ? 100.0 * W.st_damage_px / W.st_screen_px : 0.0, W.hidden ? " (hidden: paused)" : "");
+	W.st_frames = W.st_commits = 0;
+	W.st_render_us = 0;
+	W.st_damage_px = W.st_screen_px = 0;
+	return G_SOURCE_CONTINUE;
+}
+
+static gboolean on_signal(gpointer _) {
+	g_main_loop_quit(W.loop);
+	return G_SOURCE_REMOVE;
+}
+
+int main(int argc, char **argv) {
+	gst_init(&argc, &argv);
+	W.debug = g_getenv("LNOME_WALLPAPER_DEBUG") != NULL;
+
+	W.dpy = wl_display_connect(NULL);
+	if (!W.dpy) {
+		g_printerr("lnome-wallpaper: no Wayland display\n");
+		return 1;
+	}
+
+	// One per display.
+	g_autofree char *lockname = g_strdup_printf("lnome-wallpaper-%s.lock", g_getenv("WAYLAND_DISPLAY") ?: "wayland-0");
+	g_autofree char *lockpath = g_build_filename(g_get_user_runtime_dir(), lockname, NULL);
+	int lockfd = open(lockpath, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+	if (lockfd >= 0 && flock(lockfd, LOCK_EX | LOCK_NB) != 0) {
+		if (W.debug)
+			g_printerr("lnome-wallpaper: already running\n");
+		return 0;
+	}
+
+	config_load(&W.cfg);
+	GSettingsSchema *schema = g_settings_schema_source_lookup(g_settings_schema_source_get_default(),
+		"org.gnome.desktop.background", TRUE);
+	if (schema) {
+		g_settings_schema_unref(schema);
+		W.gnome_bg = g_settings_new("org.gnome.desktop.background");
+		g_signal_connect(W.gnome_bg, "changed", G_CALLBACK(on_gnome_bg), NULL);
+	}
+
+	struct wl_registry *reg = wl_display_get_registry(W.dpy);
+	wl_registry_add_listener(reg, &registry_listener, NULL);
+	wl_display_roundtrip(W.dpy);
+	if (!W.compositor || !W.shm || !W.layer_shell || !W.viewporter) {
+		g_printerr("lnome-wallpaper: the compositor lacks wlr-layer-shell or wp_viewporter\n");
+		return 1;
+	}
+	for (GList *l = W.outputs; l; l = l->next)
+		output_create_surface(l->data);
+	wl_display_roundtrip(W.dpy);
+
+	W.loop = g_main_loop_new(NULL, FALSE);
+	GSource *src = g_source_new(&wl_funcs, sizeof(WlSource));
+	WlSource *ws = (WlSource *)src;
+	ws->pfd.fd = wl_display_get_fd(W.dpy);
+	ws->pfd.events = G_IO_IN | G_IO_ERR | G_IO_HUP;
+	g_source_add_poll(src, &ws->pfd);
+	g_source_attach(src, NULL);
+
+	g_autofree char *ini = ini_path();
+	g_autoptr(GFile) inif = g_file_new_for_path(ini);
+	g_autoptr(GFileMonitor) mon = g_file_monitor_file(inif, G_FILE_MONITOR_WATCH_MOVES, NULL, NULL);
+	if (mon)
+		g_signal_connect(mon, "changed", G_CALLBACK(on_ini_changed), NULL);
+
+	W.on_battery = W.cfg.pause_on_battery && read_on_battery();
+	g_timeout_add_seconds(10, on_power_tick, NULL);
+	if (W.debug)
+		g_timeout_add_seconds(1, on_stats, NULL);
+	g_unix_signal_add(SIGTERM, on_signal, NULL);
+	g_unix_signal_add(SIGINT, on_signal, NULL);
+
+	schedule_reload();
+	g_main_loop_run(W.loop);
+
+	stop_playback();
+	return 0;
+}

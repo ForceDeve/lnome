@@ -20,7 +20,7 @@ See section D for the items marked `[x]` that cannot simply be kept once mutter 
 *Status 2026-12-08:* **lnome Settings** v1 = `lnome-settings/` (C23 + GTK4, no Rust/Python). Source of truth
 `~/.config/lnome/settings.ini`; it generates `~/.config/lnome/settings.kdl`, which config.kdl includes **last**
 (`include optional=true "settings.kdl"`), and checks it with `niri validate` (banner on errors). One options table
-(`settings.c`) drives both the rows and the KDL. Pages: Appearance (dark style, text size, wallpaper), Windows (focus
+(`settings.c`) drives both the rows and the KDL. Pages: Appearance (dark style, text size), Wallpaper (see below), Windows (focus
 ring, border, colours, **fill behind transparent windows — off by default, fixes FHI transparency**, corner radius,
 shadows, gaps, focus-follows-mouse), Animations (on/off, speed), Dock, Top Bar, Lock & Idle (swayidle is started as
 `lnome-settings --run-idle` with these times), and links to GNOME Settings panels. lnome-shell reads the dock/top-bar
@@ -56,6 +56,14 @@ dock side/size, the cost view.
 
 ### Appearance & behaviour
 - [r] **Appearance** — light/dark style, accent colour (newer GNOME), wallpaper (light + dark variants)
+- [x] **Wallpaper beyond GNOME** — `lnome-wallpaper/` (C, wayland-client + GStreamer, replaces swaybg): picture,
+  animation or video; styles Normal / Dithered / ASCII (true colour); frame rate, render resolution (GPU-smooth or
+  sharp pixels), fit. Dither: Bayer 8/4, error diffusion or none; palette built from the picture (median cut, N colours,
+  learnt from the first 2 s then frozen and remembered), a preset (PICO-8, EGA, CGA, Game Boy, sepia, greys, RGB cubes)
+  or your own (editor in Settings, can start from the automatic one). ASCII is a real cheap path: decodes at one pixel
+  per character, redraws only changed cells, damages only changed rows. Videos decoded small enough are pre-rendered
+  once to `~/.local/state/lnome/wallpaper/` (VP8). Pauses when covered / on battery; still pictures stop the decoder.
+  Settings shows the measured CPU/memory cost. No file chosen = GNOME's wallpaper.
 - [r] **Multitasking** — hot corner, active screen edges (tiling), fixed vs dynamic workspaces + count, workspaces on primary only vs all displays, Alt+Tab current workspace only
 - [r] **Notifications** — Do Not Disturb, lock-screen notifications, per-app on/off/banners/lock-screen
 - [ ] **Search** — providers on/off and order, search locations

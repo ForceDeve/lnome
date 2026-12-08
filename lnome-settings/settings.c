@@ -75,6 +75,50 @@ const Option OPTIONS[] = {
 	 "Minutes without input; 0 = never", "min", "When idle", NULL},
 	{"idle", "lock-before-suspend", OPT_BOOL, "true", 0, 0, 0, "Lock before suspending",
 	 "So the computer wakes up locked", NULL, "When idle", NULL},
+
+	// [wallpaper]: read by lnome-wallpaper (it watches this file). "file" is set by the chooser
+	// on the Wallpaper page; no file = GNOME's wallpaper.
+	{"wallpaper", "style", OPT_CHOICE, "normal", 0, 0, 0, "Style", NULL, NULL, "Look", NULL,
+	 "normal=Normal|dither=Dithered (limited palette)|ascii=ASCII, true colour"},
+	{"wallpaper", "fit", OPT_CHOICE, "fill", 0, 0, 0, "Fit", NULL, NULL, "Look", NULL,
+	 "fill=Fill the screen (crop)|fit=Whole picture (black bars)|stretch=Stretch"},
+	{"wallpaper", "fps", OPT_INT, "30", 0, 120, 1, "Frame rate",
+	 "Animations and videos. 0 = the video's own rate. Every frame costs CPU here and GPU in the compositor",
+	 "fps", "Quality and cost", NULL},
+	{"wallpaper", "resolution", OPT_INT, "100", 5, 100, 5, "Render resolution",
+	 "Normal and Dithered: share of the screen's pixels that are actually drawn. At a quarter of the "
+	 "video's pixels or less, a video is pre-rendered once at that size and then costs almost nothing",
+	 "%", "Quality and cost", NULL},
+	{"wallpaper", "sharp", OPT_BOOL, "false", 0, 0, 0, "Sharp pixels",
+	 "Low resolutions upscaled as crisp blocks (pixel art) instead of smoothed. Smooth is free (GPU); sharp "
+	 "costs a little CPU", NULL, "Quality and cost", NULL},
+	{"wallpaper", "hardware-decode", OPT_BOOL, "false", 0, 0, 0, "Hardware video decoding",
+	 "Decode on the graphics card: less CPU for big videos, about 80 MB more memory. Pre-rendered videos "
+	 "don't need it", NULL, "Quality and cost", NULL},
+	{"wallpaper", "pause-on-battery", OPT_BOOL, "false", 0, 0, 0, "Pause on battery",
+	 "Keep the current frame while unplugged", NULL, "Quality and cost", NULL},
+
+	{"wallpaper", "palette-source", OPT_CHOICE, "auto", 0, 0, 0, "Colours from", NULL, NULL, "Dithered style", NULL,
+	 "auto=The picture itself (built automatically)|preset=A preset palette|custom=My palette (edit below)"},
+	{"wallpaper", "colors", OPT_INT, "16", 2, 256, 1, "Number of colours",
+	 "For a palette built from the picture. It's learnt from the first frames, then kept",
+	 "colours", "Dithered style", NULL},
+	{"wallpaper", "palette", OPT_CHOICE, "pico8", 0, 0, 0, "Preset", NULL, NULL, "Dithered style", NULL,
+	 "mono=1-bit black and white|gray4=4 greys|gameboy=Game Boy greens|cga=CGA (cyan, magenta)|"
+	 "pico8=PICO-8 (16)|ega=EGA (16)|sepia=Sepia (7)|rgb8=8 colours|rgb64=64 colours|rgb512=512 colours"},
+	{"wallpaper", "dither", OPT_CHOICE, "bayer8", 0, 0, 0, "Pattern", NULL, NULL, "Dithered style", NULL,
+	 "bayer8=Ordered 8×8 (steady in motion)|bayer4=Ordered 4×4 (coarser)|diffusion=Error diffusion (best "
+	 "for still pictures)|none=None (posterize)"},
+
+	{"wallpaper", "cell", OPT_INT, "14", 6, 48, 1, "Character size",
+	 "Height of a character. Bigger = fewer characters = less work", "px", "ASCII style", NULL},
+	{"wallpaper", "charset", OPT_CHOICE, "classic", 0, 0, 0, "Characters", NULL, NULL, "ASCII style", NULL,
+	 "classic=Classic  . : - = + * # @|detailed=Detailed (70 characters)|blocks=Shaded blocks ░ ▒ ▓ █|"
+	 "binary=Binary 0 1"},
+	{"wallpaper", "ascii-color", OPT_CHOICE, "true", 0, 0, 0, "Colour", NULL, NULL, "ASCII style", NULL,
+	 "true=True colour|green=Green phosphor|amber=Amber phosphor|white=White"},
+	{"wallpaper", "ascii-bg", OPT_BOOL, "false", 0, 0, 0, "Tinted background",
+	 "Fill each character's cell with a dark shade of its colour", NULL, "ASCII style", NULL},
 };
 // clang-format on
 const size_t N_OPTIONS = G_N_ELEMENTS(OPTIONS);

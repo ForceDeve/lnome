@@ -301,7 +301,7 @@ environment {
 // lnome: what gnome-shell used to provide, by small standalone programs (Debian packages
 // mako-notifier, policykit-1-gnome, swaybg, swaylock, swayidle). Each will be replaced by an
 // lnome-shell part over time; until then, comment out any you don't want.
-spawn-at-startup "lnome-wallpaper"          // GNOME's wallpaper, via swaybg
+spawn-at-startup "lnome-wallpaper"          // wallpaper: lnome Settings > Wallpaper (or GNOME's)
 spawn-at-startup "mako"                     // notifications
 // Admin password prompts (polkit agent), apps' "unsaved work" logout inhibitors and the
 // Log Out / Restart / Power Off dialog. Replaces polkit-gnome-authentication-agent-1.
