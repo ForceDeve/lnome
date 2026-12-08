@@ -62,6 +62,12 @@ pub struct Tile<W: LayoutElement> {
     /// Whether the tile should float upon unfullscreening.
     pub(super) restore_to_floating: bool,
 
+    /// lnome: minimized (hidden, unfocused). Only used in the floating layout.
+    pub(super) minimized: bool,
+
+    /// lnome: the window was tiled before being minimized; put it back on restore.
+    pub(super) unminimize_to_tiling: bool,
+
     /// The size that the window should assume when going floating.
     ///
     /// This is generally the last size the window had when it was floating. It can be unknown if
@@ -196,6 +202,8 @@ impl<W: LayoutElement> Tile<W> {
             sizing_mode,
             fullscreen_backdrop: SolidColorBuffer::new((0., 0.), [0., 0., 0., 1.]),
             restore_to_floating: false,
+            minimized: false,
+            unminimize_to_tiling: false,
             floating_window_size: None,
             floating_pos: None,
             floating_preset_width_idx: None,

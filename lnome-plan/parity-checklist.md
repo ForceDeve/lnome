@@ -186,6 +186,9 @@ dock side/size, the cost view.
 - [ ] Input methods (IBus) for CJK etc. + candidate popup
 - [d] Emoji picker (Super+. in GTK apps works on its own)
 - [x] Alt+Tab switcher, Super key behaviour, window snapping/tiling
+- [x] Minimize (titlebar button, Super+H, dock/Alt+Tab restore; a minimized tiled window comes back tiled)
+- [x] Floating ↔ tiling mode for all windows (Quick Settings › Tiling, Super+Shift+T; remembered across logins;
+  Super+V still moves one window)
 - [x] Display hotplug + per-monitor config persistence (monitors.xml equivalent)
 - [x] Night light colour temperature (compositor gamma)
 - [x] Cursor theme + size propagation to Xwayland

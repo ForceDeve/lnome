@@ -371,9 +371,9 @@ window-rule {
     default-column-width {}
 }
 
-// lnome: GNOME-style floating windows by default. Mod+V moves a window into
-// niri's scrolling layout and back. A proper per-workspace layout switch needs
-// compositor work; delete this rule to make scrolling tiling the default.
+// lnome: GNOME-style floating windows by default. Tiling mode (Quick Settings > Tiling,
+// Mod+Shift+T) switches this catch-all rule off and tiles every window; rules that match
+// specific windows (dialogs, picture-in-picture) still apply. Mod+V moves one window.
 window-rule {
     open-floating true
 }
@@ -487,7 +487,8 @@ binds {
     Mod+Down  { focus-window-down; }
     Mod+Up    { focus-window-up; }
     Mod+Right { focus-column-right; }
-    Mod+H     { focus-column-left; }
+    // lnome: Super+H hides the window like GNOME (Mod+Left still focuses the column on the left).
+    Mod+H hotkey-overlay-title="Minimize Window" { minimize-window; }
     Mod+J     { focus-window-down; }
     Mod+K     { focus-window-up; }
 
@@ -676,6 +677,8 @@ binds {
     // Move the focused window between the floating and the tiling layout.
     Mod+V       { toggle-window-floating; }
     Mod+Shift+V { switch-focus-between-floating-and-tiling; }
+    // lnome: switch every window between floating and tiling (also in Quick Settings).
+    Mod+Shift+T hotkey-overlay-title="Toggle Tiling Mode" { spawn "lnome-shell" "--toggle-tiling"; }
 
     // Toggle tabbed column display mode.
     // Windows in this column will appear as vertical tabs,

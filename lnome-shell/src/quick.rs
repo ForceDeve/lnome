@@ -62,6 +62,8 @@ pub struct QState {
     pub bt_adapter: Option<String>,
     pub bt_devices: Vec<BtDev>,
     pub dark: bool,
+    /// lnome tiling mode (windows tile instead of floating).
+    pub tiling: bool,
     pub profile: Option<String>,
     pub profiles: Vec<String>,
     pub dnd: Option<bool>,
@@ -208,9 +210,12 @@ enum Tile {
     Dark,
     Profile,
     Dnd,
+    Tiling,
 }
 
-const TILES: [Tile; 6] = [Tile::Wifi, Tile::Bluetooth, Tile::Airplane, Tile::Dark, Tile::Profile, Tile::Dnd];
+const TILES: [Tile; 7] = [Tile::Wifi, Tile::Bluetooth, Tile::Airplane, Tile::Dark, Tile::Profile, Tile::Dnd, Tile::Tiling];
+/// Tile rows (two tiles per row).
+const ROWS: usize = TILES.len().div_ceil(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Slider {
@@ -358,7 +363,7 @@ impl Quick {
 
     /// The popup's size for a status pill `pill_w` wide (fixed; the panel animates inside it).
     pub fn popup_size(&self, pill_w: f32) -> (i32, i32) {
-        let base = TOP + 2. * SLIDER_H + 8. + 3. * TILE_H + 2. * GAP + 14. + BUTTON + PAD;
+        let base = TOP + 2. * SLIDER_H + 8. + ROWS as f32 * TILE_H + (ROWS - 1) as f32 * GAP + 14. + BUTTON + PAD;
         let sub = GAP + 2. * SUB_PAD + SUB_TITLE_H + (MAX_ROWS + 2) as f32 * ROW_H;
         (WIDTH.max(pill_w).ceil() as i32, (base + sub).ceil() as i32)
     }
@@ -432,6 +437,12 @@ impl Quick {
             }
             None => self.vol_target = None,
         }
+    }
+
+    /// `lnome-shell --toggle-tiling` (keyboard shortcut).
+    pub fn toggle_tiling(&mut self) {
+        self.state.tiling = !saved_tiling();
+        set_tiling(self.state.tiling);
     }
 
     pub fn on_reply(&mut self, reply: Reply) -> bool {
@@ -897,6 +908,10 @@ impl Quick {
                 self.state.dnd = Some(on);
                 self.run("dnd", &["makoctl", "mode", if on { "-a" } else { "-r" }, "do-not-disturb"], false);
             }
+            Tile::Tiling => {
+                self.state.tiling = !self.state.tiling;
+                set_tiling(self.state.tiling);
+            }
             Tile::Profile => {}
         }
         Act::Redraw
@@ -949,6 +964,7 @@ impl Quick {
                 )
             }
             Tile::Dnd => (st.dnd == Some(true), st.dnd.is_some(), "Do Not Disturb", onoff(st.dnd).into(), "notifications-disabled-symbolic".into()),
+            Tile::Tiling => (st.tiling, true, "Tiling", if st.tiling { "On" } else { "Off" }.into(), "view-grid-symbolic".into()),
         }
     }
 
@@ -1129,7 +1145,7 @@ impl Quick {
             Some(sub) if self.sub_h >= 0.5 => self.sub_h.min(self.sub_height(sub)),
             _ => 0.,
         };
-        TOP + sliders * SLIDER_H + 8. + 3. * TILE_H + 2. * GAP + 14. + BUTTON + sub + PAD
+        TOP + sliders * SLIDER_H + 8. + ROWS as f32 * TILE_H + (ROWS - 1) as f32 * GAP + 14. + BUTTON + sub + PAD
     }
 
     fn hov(&self, h: Hit) -> f32 {
@@ -1165,9 +1181,11 @@ impl Quick {
 
         // Tiles, two per row; a tile's submenu opens below its row.
         let tw = (pw - 2. * PAD - GAP) / 2.;
-        for row in 0..3 {
+        for row in 0..ROWS {
             for col in 0..2 {
-                let tile = TILES[row * 2 + col];
+                let Some(&tile) = TILES.get(row * 2 + col) else {
+                    continue;
+                };
                 let r = rect(PAD + col as f32 * (tw + GAP), y, tw, TILE_H);
                 self.draw_tile(pm, s, r, tile);
             }
@@ -1180,7 +1198,7 @@ impl Quick {
             if let Some(sub) = below {
                 y = self.draw_sub(pm, s, pw, y, sub, sub_h);
             }
-            if row < 2 {
+            if row + 1 < ROWS {
                 y += GAP;
             }
         }
@@ -1605,8 +1623,46 @@ fn run_capture(args: &[&str]) -> Result<String, String> {
     }
 }
 
+fn tiling_path() -> std::path::PathBuf {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".local/state")))
+        .unwrap_or_else(|| "/tmp".into());
+    base.join("lnome/tiling-mode")
+}
+
+/// The saved tiling mode (off unless turned on).
+pub fn saved_tiling() -> bool {
+    std::fs::read_to_string(tiling_path()).is_ok_and(|s| s.trim() == "on")
+}
+
+/// Tell niri to switch the tiling mode (moves every window). Runs off the main thread.
+pub fn send_tiling(on: bool) {
+    std::thread::spawn(move || {
+        let v = if on { "true" } else { "false" };
+        match std::process::Command::new("niri").args(["msg", "action", "set-tiling-mode", v]).output() {
+            Ok(out) if !out.status.success() => warn!("set-tiling-mode: {}", String::from_utf8_lossy(&out.stderr).trim()),
+            Err(e) => warn!("set-tiling-mode: {e}"),
+            _ => {}
+        }
+    });
+}
+
+/// Save and apply the tiling mode.
+pub fn set_tiling(on: bool) {
+    let path = tiling_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(e) = std::fs::write(&path, if on { "on\n" } else { "off\n" }) {
+        warn!("saving tiling mode: {e}");
+    }
+    send_tiling(on);
+}
+
 fn read_state(full: bool) -> QState {
     let mut st = QState::default();
+    st.tiling = saved_tiling();
 
     // Backlight, straight from sysfs.
     if let Ok(mut dir) = std::fs::read_dir("/sys/class/backlight") {

@@ -642,7 +642,8 @@ impl<W: LayoutElement> Workspace<W> {
                 }
             }
             WorkspaceAddWindowTarget::NextTo(next_to) => {
-                let activate = activate.map_smart(|| self.active_window().unwrap().id() == next_to);
+                let activate =
+                    activate.map_smart(|| self.active_window().is_some_and(|w| w.id() == next_to));
 
                 let floating_has_window = self.floating.has_window(next_to);
 
@@ -1408,7 +1409,8 @@ impl<W: LayoutElement> Workspace<W> {
                 removed.is_full_width,
                 None,
             );
-            if target_is_active {
+            // lnome: also when floating had only this (minimized, so not active) window left.
+            if target_is_active || self.floating.is_empty() {
                 self.floating_is_active = FloatingActive::No;
             }
         } else {
@@ -1589,7 +1591,7 @@ impl<W: LayoutElement> Workspace<W> {
 
         let floating = self.floating.tiles_with_render_positions();
         let visible = self.is_floating_visible();
-        let floating = floating.map(move |(tile, pos)| (tile, pos, visible));
+        let floating = floating.map(move |(tile, pos)| (tile, pos, visible && !tile.minimized));
 
         floating.chain(scrolling)
     }
@@ -1759,6 +1761,7 @@ impl<W: LayoutElement> Workspace<W> {
             if let Some(rv) = self
                 .floating
                 .tiles_with_render_positions()
+                .filter(|(tile, _)| !tile.minimized)
                 .find_map(|(tile, tile_pos)| HitType::hit_tile(tile, tile_pos, pos))
             {
                 return Some(rv);
@@ -1829,7 +1832,46 @@ impl<W: LayoutElement> Workspace<W> {
         self.windows().any(|win| win.is_urgent())
     }
 
+    /// lnome: minimize a window. A tiled window moves to the floating layout first and goes
+    /// back to tiling when restored.
+    pub fn minimize_window(&mut self, id: &W::Id) -> bool {
+        let to_tiling = if self.floating.has_window(id) {
+            false
+        } else if self.has_window(id) {
+            self.toggle_window_floating(Some(id));
+            true
+        } else {
+            return false;
+        };
+        self.floating.minimize(id, to_tiling);
+
+        // Nothing visible left in floating: focus the tiled windows if there are any.
+        if self.floating.active_window().is_none() && !self.scrolling.is_empty() {
+            self.floating_is_active = FloatingActive::No;
+        }
+        true
+    }
+
+    pub fn is_window_minimized(&self, id: &W::Id) -> bool {
+        self.floating.is_minimized(id)
+    }
+
+    pub fn set_unminimize_to_tiling(&mut self, id: &W::Id, to_tiling: bool) {
+        self.floating.set_unminimize_to_tiling(id, to_tiling);
+    }
+
     pub fn activate_window(&mut self, window: &W::Id) -> bool {
+        // lnome: restoring a minimized window that was tiled puts it back into tiling.
+        if let Some(to_tiling) = self.floating.take_minimized(window) {
+            for id in &to_tiling {
+                self.toggle_window_floating(Some(id));
+            }
+            if to_tiling.contains(window) && self.scrolling.activate_window(window) {
+                self.floating_is_active = FloatingActive::No;
+                return true;
+            }
+        }
+
         if self.floating.activate_window(window) {
             self.floating_is_active = FloatingActive::Yes;
             true

@@ -613,6 +613,7 @@ enum Op {
         id: Option<usize>,
     },
     ExpandColumnToAvailableWidth,
+    MinimizeWindow(#[proptest(strategy = "1..=5usize")] usize),
     ToggleWindowFloating {
         #[proptest(strategy = "proptest::option::of(1..=5usize)")]
         id: Option<usize>,
@@ -1347,6 +1348,11 @@ impl Op {
                 layout.reset_window_height(id.as_ref());
             }
             Op::ExpandColumnToAvailableWidth => layout.expand_column_to_available_width(),
+            Op::MinimizeWindow(id) => {
+                if layout.has_window(&id) {
+                    layout.minimize_window(&id);
+                }
+            }
             Op::ToggleWindowFloating { id } => {
                 let id = id.filter(|id| layout.has_window(id));
                 layout.toggle_window_floating(id.as_ref());
@@ -3928,4 +3934,35 @@ proptest! {
 
         check_ops_with_options(options, ops);
     }
+}
+
+#[test]
+fn lnome_minimize_and_restore() {
+    let ops = [
+        Op::AddOutput(1),
+        Op::AddWindow {
+            params: TestWindowParams::new(0),
+        },
+        Op::AddWindow {
+            params: TestWindowParams::new(1),
+        },
+        Op::ToggleWindowFloating { id: Some(1) },
+        // Floating window: hidden, focus goes back to the tiled one.
+        Op::MinimizeWindow(1),
+        // Tiled window: moves to floating while minimized.
+        Op::MinimizeWindow(0),
+        Op::FocusWindow(0),
+        Op::FocusWindow(1),
+        Op::MinimizeWindow(1),
+        Op::MinimizeWindow(0),
+        Op::AddWindow {
+            params: TestWindowParams::new(2),
+        },
+        Op::FocusWindow(0),
+    ];
+
+    let layout = check_ops(ops);
+    assert!(!layout.is_window_minimized(&0));
+    assert!(layout.is_window_minimized(&1));
+    assert_eq!(layout.focus().map(|w| *w.id()), Some(0));
 }

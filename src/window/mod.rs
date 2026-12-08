@@ -16,6 +16,17 @@ use smithay::wayland::shell::xdg::{
 
 use crate::utils::with_toplevel_role;
 
+/// lnome: global tiling mode (set by lnome-shell through the set-tiling-mode action).
+static TILING_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn tiling_mode() -> bool {
+    TILING_MODE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_tiling_mode(on: bool) {
+    TILING_MODE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub mod mapped;
 pub use mapped::Mapped;
 
@@ -69,6 +80,10 @@ pub struct ResolvedWindowRules {
 
     /// Whether the window should open floating.
     pub open_floating: Option<bool>,
+
+    /// lnome: whether `open_floating` came from a catch-all rule (no match/exclude), which tiling
+    /// mode switches off.
+    pub open_floating_catch_all: bool,
 
     /// Whether the window should open focused.
     pub open_focused: Option<bool>,
@@ -251,6 +266,8 @@ impl ResolvedWindowRules {
 
                 if let Some(x) = rule.open_floating {
                     resolved.open_floating = Some(x);
+                    resolved.open_floating_catch_all =
+                        rule.matches.is_empty() && rule.excludes.is_empty();
                 }
 
                 if let Some(x) = rule.open_focused {
@@ -363,7 +380,11 @@ impl ResolvedWindowRules {
 
     pub fn compute_open_floating(&self, toplevel: &ToplevelSurface) -> bool {
         if let Some(res) = self.open_floating {
-            return res;
+            // lnome: in tiling mode the catch-all "everything floats" rule is ignored; specific
+            // rules (dialogs, picture-in-picture) still apply.
+            if !(self.open_floating_catch_all && tiling_mode()) {
+                return res;
+            }
         }
 
         // Windows with a parent (usually dialogs) open as floating by default.

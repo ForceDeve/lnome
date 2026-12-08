@@ -195,6 +195,12 @@ fn main() -> anyhow::Result<()> {
         std::io::Write::write_all(&mut sock, b"toggle-apps\n")?;
         return Ok(());
     }
+    // Switch between floating and tiling windows (Super+Shift+T).
+    if args.get(1).map(String::as_str) == Some("--toggle-tiling") {
+        let mut sock = std::os::unix::net::UnixStream::connect(control_socket_path())?;
+        std::io::Write::write_all(&mut sock, b"toggle-tiling\n")?;
+        return Ok(());
+    }
     if args.get(1).map(String::as_str) == Some("--icon") {
         let name = args.get(2).map(String::as_str).unwrap_or("application-x-executable");
         let size = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(48);
@@ -395,6 +401,11 @@ fn main() -> anyhow::Result<()> {
         })
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
+    // Restore the saved tiling mode (niri starts in floating mode).
+    if quick::saved_tiling() {
+        quick::send_tiling(true);
+    }
+
     // Control socket for `lnome-shell --toggle-apps`.
     let path = control_socket_path();
     let _ = std::fs::remove_file(&path);
@@ -412,6 +423,12 @@ fn main() -> anyhow::Result<()> {
                     let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(stream), &mut line);
                     match line.trim() {
                         "toggle-apps" => shell.toggle_app_grid(),
+                        "toggle-tiling" => {
+                            shell.quick.toggle_tiling();
+                            if shell.quick.is_open() {
+                                shell.draw_quick();
+                            }
+                        }
                         "toggle-quick" => shell.toggle_quick(None),
                         cmd if cmd.starts_with("toggle-quick ") => {
                             if !shell.quick.is_open() {

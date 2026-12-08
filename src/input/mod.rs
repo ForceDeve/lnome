@@ -2271,6 +2271,47 @@ impl State {
                 }
                 self.niri.queue_redraw_all();
             }
+            Action::MinimizeWindow => {
+                if let Some(mapped) = self.niri.layout.focus() {
+                    let window = mapped.window.clone();
+                    self.niri.layout.minimize_window(&window);
+                    self.niri.queue_redraw_all();
+                }
+            }
+            Action::MinimizeWindowById(id) => {
+                let window = self.niri.layout.windows().find(|(_, m)| m.id().get() == id);
+                let window = window.map(|(_, m)| m.window.clone());
+                if let Some(window) = window {
+                    self.niri.layout.minimize_window(&window);
+                    self.niri.queue_redraw_all();
+                }
+            }
+            Action::SetTilingMode(enabled) => {
+                crate::window::set_tiling_mode(enabled);
+                // Move every window to where it would open now. Minimized windows just change
+                // where they come back to.
+                let windows: Vec<_> = self
+                    .niri
+                    .layout
+                    .windows()
+                    .map(|(_, m)| {
+                        let floating = m.rules().compute_open_floating(m.toplevel());
+                        (m.window.clone(), floating, m.is_floating())
+                    })
+                    .collect();
+                for (window, floating, is_floating) in windows {
+                    if self.niri.layout.is_window_minimized(&window) {
+                        self.niri
+                            .layout
+                            .set_unminimize_to_tiling(&window, !floating);
+                    } else if floating != is_floating {
+                        self.niri
+                            .layout
+                            .set_window_floating(Some(&window), floating);
+                    }
+                }
+                self.niri.queue_redraw_all();
+            }
             Action::SetWindowUrgent(id) => {
                 let window = self
                     .niri
