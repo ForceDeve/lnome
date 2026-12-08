@@ -101,17 +101,22 @@ const Option OPTIONS[] = {
 	{"wallpaper", "pixel-size", OPT_INT, "3", 1, 32, 1, "Pixel size",
 	 "How big each dithered pixel is, in screen pixels. Bigger = chunkier and cheaper (the work shrinks with the "
 	 "square of this)", "px", "Dithered style", NULL},
-	{"wallpaper", "palette-source", OPT_CHOICE, "auto", 0, 0, 0, "Colours from", NULL, NULL, "Dithered style", NULL,
-	 "auto=The picture itself (built automatically)|preset=A preset palette|custom=My palette (edit below)"},
-	{"wallpaper", "colors", OPT_INT, "16", 2, 256, 1, "Number of colours",
-	 "For a palette built from the picture. It's learnt from the first frames, then kept",
-	 "colours", "Dithered style", NULL},
-	{"wallpaper", "palette", OPT_CHOICE, "pico8", 0, 0, 0, "Preset", NULL, NULL, "Dithered style", NULL,
-	 "mono=1-bit black and white|gray4=4 greys|gameboy=Game Boy greens|cga=CGA (cyan, magenta)|"
-	 "pico8=PICO-8 (16)|ega=EGA (16)|sepia=Sepia (7)|rgb8=8 colours|rgb64=64 colours|rgb512=512 colours"},
 	{"wallpaper", "dither", OPT_CHOICE, "bayer8", 0, 0, 0, "Pattern", NULL, NULL, "Dithered style", NULL,
 	 "bayer8=Ordered 8×8 (steady in motion)|bayer4=Ordered 4×4 (coarser)|diffusion=Error diffusion (best "
-	 "for still pictures)|none=None (posterize)"},
+	 "for still pictures, busy in motion)|none=None (posterize, cheapest in motion)"},
+
+	// Used by Dithered, and by ASCII with Colour = Palette. Picking a preset, changing the number
+	// of colours or editing My palette also switches "Colours from" (main.c).
+	{"wallpaper", "palette-source", OPT_CHOICE, "auto", 0, 0, 0, "Colours from",
+	 "For Dithered, and ASCII with Colour set to Palette", NULL, "Palette", NULL,
+	 "auto=The picture itself (built automatically)|preset=A preset palette|custom=My palette (edit below)"},
+	{"wallpaper", "colors", OPT_INT, "16", 2, 256, 1, "Number of colours",
+	 "For a palette built from the picture. It's learnt from the first frames, then kept. Fewer colours = "
+	 "less changes from frame to frame = less work for the compositor",
+	 "colours", "Palette", NULL},
+	{"wallpaper", "palette", OPT_CHOICE, "pico8", 0, 0, 0, "Preset", NULL, NULL, "Palette", NULL,
+	 "mono=1-bit black and white|gray4=4 greys|gameboy=Game Boy greens|cga=CGA (cyan, magenta)|"
+	 "pico8=PICO-8 (16)|ega=EGA (16)|sepia=Sepia (7)|rgb8=8 colours|rgb64=64 colours|rgb512=512 colours"},
 
 	{"wallpaper", "columns", OPT_INT, "160", 20, 400, 10, "Characters across",
 	 "How many characters fit across the screen; each is twice as tall as wide. Fewer = bigger letters and "
@@ -120,7 +125,7 @@ const Option OPTIONS[] = {
 	 "classic=Classic  . : - = + * # @|detailed=Detailed (70 characters)|blocks=Shaded blocks ░ ▒ ▓ █|"
 	 "binary=Binary 0 1"},
 	{"wallpaper", "ascii-color", OPT_CHOICE, "true", 0, 0, 0, "Colour", NULL, NULL, "ASCII style", NULL,
-	 "true=True colour|green=Green phosphor|amber=Amber phosphor|white=White"},
+	 "true=True colour|palette=Palette (see Palette above)|green=Green phosphor|amber=Amber phosphor|white=White"},
 	{"wallpaper", "ascii-bg", OPT_BOOL, "false", 0, 0, 0, "Tinted background",
 	 "Fill each character's cell with a dark shade of its colour", NULL, "ASCII style", NULL},
 };

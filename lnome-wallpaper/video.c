@@ -211,7 +211,14 @@ void video_free(Video *v) {
 }
 
 GstSample *video_pull(Video *v) {
-	return gst_app_sink_try_pull_sample(v->sink, 0);
+	GstSample *s = gst_app_sink_try_pull_sample(v->sink, 0);
+	if (!s)
+		return NULL;
+	// appsink reuses its sample object, so it must not stay referenced: we keep frames around
+	// (the one on screen, the loop cache). Same buffer and caps, our own sample.
+	GstSample *own = gst_sample_new(gst_sample_get_buffer(s), gst_sample_get_caps(s), NULL, NULL);
+	gst_sample_unref(s);
+	return own;
 }
 
 void video_set_paused(Video *v, gboolean paused) {

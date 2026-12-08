@@ -184,6 +184,31 @@ static void on_switch(GObject *sw, GParamSpec *ps, gpointer data) {
 	changed(o);
 }
 
+static GtkWidget *pal_source_dd; // the wallpaper "Colours from" drop-down
+
+static gboolean is_key(const Option *o, const char *group, const char *key) {
+	return !strcmp(o->group, group) && !strcmp(o->key, key);
+}
+
+// The palette in use follows what was touched last: a preset, the colour count (auto), My palette.
+static void set_palette_source(const char *id) {
+	const Option *src = settings_find("wallpaper", "palette-source");
+	g_autofree char *cur = settings_get_string(app.kf, "wallpaper", "palette-source");
+	if (!src || !g_strcmp0(cur, id))
+		return;
+	char **ids, **labels;
+	settings_choices(src, &ids, &labels);
+	for (guint i = 0; ids[i]; i++)
+		if (!strcmp(ids[i], id)) {
+			if (pal_source_dd)
+				gtk_drop_down_set_selected(GTK_DROP_DOWN(pal_source_dd), i); // saves, via on_choice
+			else
+				g_key_file_set_string(app.kf, "wallpaper", "palette-source", id);
+		}
+	g_strfreev(ids);
+	g_strfreev(labels);
+}
+
 static void on_spin(GtkSpinButton *spin, gpointer data) {
 	const Option *o = data;
 	if (o->type == OPT_INT)
@@ -192,6 +217,8 @@ static void on_spin(GtkSpinButton *spin, gpointer data) {
 		char buf[G_ASCII_DTOSTR_BUF_SIZE];
 		g_key_file_set_value(app.kf, o->group, o->key, g_ascii_formatd(buf, sizeof buf, "%.2f", gtk_spin_button_get_value(spin)));
 	}
+	if (is_key(o, "wallpaper", "colors"))
+		set_palette_source("auto");
 	changed(o);
 }
 
@@ -214,6 +241,8 @@ static void on_choice(GObject *dd, GParamSpec *ps, gpointer data) {
 	guint i = gtk_drop_down_get_selected(GTK_DROP_DOWN(dd));
 	if (i < g_strv_length(ids)) {
 		g_key_file_set_string(app.kf, o->group, o->key, ids[i]);
+		if (is_key(o, "wallpaper", "palette"))
+			set_palette_source("preset");
 		changed(o);
 	}
 	g_strfreev(ids);
@@ -294,6 +323,8 @@ static GtkWidget *option_row(const Option *o) {
 			if (!g_strcmp0(ids[i], cur))
 				gtk_drop_down_set_selected(GTK_DROP_DOWN(control), i);
 		g_signal_connect(control, "notify::selected", G_CALLBACK(on_choice), (gpointer)o);
+		if (is_key(o, "wallpaper", "palette-source"))
+			pal_source_dd = control;
 		g_strfreev(ids);
 		g_strfreev(labels);
 		break;
@@ -550,6 +581,7 @@ static void palette_save(void) {
 	else
 		g_key_file_remove_key(app.kf, "wallpaper", "custom-palette", NULL);
 	g_string_free(s, TRUE);
+	set_palette_source("custom");
 	changed(settings_find("wallpaper", "palette-source"));
 }
 
@@ -631,7 +663,7 @@ static void palette_editor(GtkWidget *column) {
 	gtk_widget_add_css_class(pe.status, "dim-label");
 	gtk_label_set_wrap(GTK_LABEL(pe.status), TRUE);
 	gtk_label_set_xalign(GTK_LABEL(pe.status), 0);
-	GtkWidget *row = make_row("Colours", "Used when \"Colours from\" is \"My palette\". Click one to change it", buttons);
+	GtkWidget *row = make_row("Colours", "Editing these switches \"Colours from\" to My palette. Click a colour to change it", buttons);
 	gtk_list_box_append(GTK_LIST_BOX(list), row);
 
 	pe.flow = gtk_flow_box_new();

@@ -181,6 +181,8 @@ static struct {
 	gint64 loop_t0;         // monotonic µs when the loop (virtually) started
 	gint64 loop_hidden_at;
 	guint loop_idx;
+	gboolean busy;      // Normal/Dithered: most of the picture changed last time we checked
+	guint busy_frames;
 } W;
 
 static void schedule_reload(void);
@@ -341,6 +343,74 @@ static void render_size(int pw, int ph, int *w, int *h) {
 	}
 }
 
+// Reused frame-sized scratch memory (the drawing happens on one thread).
+static uint8_t *scratch_px(size_t size) {
+	static uint8_t *mem;
+	static size_t have;
+	if (size > have) {
+		g_free(mem);
+		mem = g_malloc(size);
+		have = size;
+	}
+	return mem;
+}
+
+// Normal / Dithered: copy `canvas` into `b`, each canvas pixel as an f×f block, touching only
+// pixels that differ from what `b` already holds, and damaging only what differs from what's on
+// screen (bands of at least 16 screen rows: a few dozen rectangles, not thousands). Returns the
+// damaged buffer pixels. Stored values drop the unused 4th byte, so they never equal the
+// "unknown" filler (0xffffffff) that cells_reset writes.
+static long blit_changed(Output *o, Buffer *b, const Image *canvas, int f) {
+	int n = canvas->w * canvas->h;
+	if (b->ncells != n)
+		cells_reset(&b->cells, &b->ncells, n);
+	if (o->nshown != n)
+		cells_reset(&o->shown, &o->nshown, n);
+	int band = MAX(1, 16 / f);
+	long px = 0;
+	for (int y0 = 0; y0 < canvas->h; y0 += band) {
+		int first = INT32_MAX, last = -1;
+		int y1 = MIN(y0 + band, canvas->h);
+		for (int y = y0; y < y1; y++) {
+			const uint32_t *row = (const uint32_t *)(canvas->data + (size_t)y * canvas->stride);
+			uint32_t *held = b->cells + (size_t)y * canvas->w, *shown = o->shown + (size_t)y * canvas->w;
+			for (int x = 0; x < canvas->w; x++) {
+				uint32_t v = row[x] & 0x00ffffff;
+				gboolean differs = FALSE;
+				if (held[x] != v) {
+					held[x] = v;
+					differs = TRUE;
+					uint32_t pv = v | 0xff000000;
+					int bx = x * f, by = y * f;
+					int ex = MIN(bx + f, b->w), ey = MIN(by + f, b->h);
+					for (int yy = by; yy < ey; yy++) {
+						uint32_t *d = (uint32_t *)(b->data + (size_t)yy * b->stride);
+						for (int xx = bx; xx < ex; xx++)
+							d[xx] = pv;
+					}
+				}
+				if (shown[x] != v) {
+					shown[x] = v;
+					differs = TRUE;
+				}
+				if (differs) {
+					first = MIN(first, x);
+					last = MAX(last, x);
+				}
+			}
+		}
+		if (last >= 0) {
+			int x = first * f, w = MIN((last + 1) * f, b->w) - x;
+			int y = y0 * f, h = MIN(y1 * f, b->h) - y;
+			if (w > 0 && h > 0) {
+				wl_surface_damage_buffer(o->surface, x, y, w, h);
+				px += (long)w * h;
+			}
+		}
+	}
+	return px;
+}
+
 // Draws the current frame on `o`. Returns FALSE if it has to wait (buffers busy).
 static gboolean draw_output(Output *o) {
 	if (!W.last) {
@@ -376,7 +446,17 @@ static gboolean draw_output(Output *o) {
 		Image dst = {b->data, b->w, b->h, b->stride};
 		int ox = (pw - src.w * cw) / 2, oy = (ph - src.h * ch) / 2;
 		DamageCtx d = {o, 0};
-		int n = ascii_render(W.ascii, &src, &dst, ox, oy, W.cfg.ascii_color, W.cfg.ascii_bg, b->cells, o->shown,
+		const char *color = W.cfg.ascii_color;
+		Image grid = src;
+		if (!g_strcmp0(color, "palette") && W.pal) {
+			// Characters in the palette's colours: snap the (tiny) grid to it first.
+			grid = (Image){scratch_px((size_t)src.w * src.h * 4), src.w, src.h, src.w * 4};
+			for (int y = 0; y < src.h; y++)
+				memcpy(grid.data + (size_t)y * grid.stride, src.data + (size_t)y * src.stride, (size_t)src.w * 4);
+			effect_dither(&grid, W.pal, "none");
+			color = "true";
+		}
+		int n = ascii_render(W.ascii, &grid, &dst, ox, oy, color, W.cfg.ascii_bg, b->cells, o->shown,
 			add_damage, &d);
 		if (n > 0) {
 			commit(o, b, FALSE);
@@ -392,20 +472,40 @@ static gboolean draw_output(Output *o) {
 			goto out;
 		}
 		Image dst = {b->data, b->w, b->h, b->stride};
-		Image canvas = dst;
-		uint8_t *scratch = NULL;
-		if (upscale) {
-			scratch = g_malloc((size_t)cw * chh * 4);
-			canvas = (Image){scratch, cw, chh, cw * 4};
+		// Checking what changed pays off on small canvases (pixel size, low resolution) and calm
+		// pictures; on a big canvas where most of it changes anyway it costs more than it saves
+		// (5 ms instead of 0.5 ms a frame at 1280×800), so then write it straight through and
+		// check again every 30 frames whether it calmed down.
+		gboolean whole = upscale && k <= 1; // sharp at a scale that isn't a whole number
+		gboolean direct = !upscale && (long)cw * chh > 250000 && W.busy && (W.busy_frames++ % 30) != 0;
+		if (whole || direct) {
+			Image canvas = dst;
+			if (whole)
+				canvas = (Image){scratch_px((size_t)cw * chh * 4), cw, chh, cw * 4};
+			effect_place(&src, &canvas, W.cfg.fit);
+			if (W.cfg.style == STYLE_DITHER)
+				effect_dither(&canvas, W.pal, W.cfg.dither);
+			if (whole)
+				effect_upscale_nearest(&canvas, &dst);
+			// Neither this buffer nor the screen match the change records any more.
+			b->ncells = 0;
+			g_clear_pointer(&b->cells, g_free);
+			o->nshown = 0;
+			g_clear_pointer(&o->shown, g_free);
+			commit(o, b, TRUE);
+			W.st_damage_px += (long)pw * ph;
+		} else {
+			Image canvas = {scratch_px((size_t)cw * chh * 4), cw, chh, cw * 4};
+			effect_place(&src, &canvas, W.cfg.fit);
+			if (W.cfg.style == STYLE_DITHER)
+				effect_dither(&canvas, W.pal, W.cfg.dither);
+			long px = blit_changed(o, b, &canvas, upscale ? k : 1);
+			W.busy = px * 10 > (long)b->w * b->h * 7;
+			if (px > 0) {
+				commit(o, b, FALSE);
+				W.st_damage_px += px * ((long)pw * ph) / ((long)b->w * b->h);
+			}
 		}
-		effect_place(&src, &canvas, W.cfg.fit);
-		if (W.cfg.style == STYLE_DITHER)
-			effect_dither(&canvas, W.pal, W.cfg.dither);
-		if (upscale)
-			k > 1 ? effect_upscale_int(&canvas, &dst, k) : effect_upscale_nearest(&canvas, &dst);
-		g_free(scratch);
-		commit(o, b, TRUE);
-		W.st_damage_px += (long)pw * ph;
 	}
 	W.st_frames++;
 out:
@@ -721,7 +821,7 @@ static void remember_palette(const char *key, const Palette *p) {
 }
 
 static void setup_palette(void) {
-	if (W.cfg.style != STYLE_DITHER)
+	if (W.cfg.style != STYLE_DITHER && !(W.cfg.style == STYLE_ASCII && !g_strcmp0(W.cfg.ascii_color, "palette")))
 		return;
 	if (!g_strcmp0(W.cfg.palette_source, "preset")) {
 		W.pal = palette_preset(W.cfg.palette);
