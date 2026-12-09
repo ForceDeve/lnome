@@ -54,6 +54,13 @@ if command -v flatpak >/dev/null 2>&1; then
     dirs=$(GIO_USE_VFS=local flatpak --print-updated-env 2>/dev/null | sed -n 's/^XDG_DATA_DIRS=//p')
     [ -n "$dirs" ] && export XDG_DATA_DIRS="$dirs"
 fi
+# Password prompts for ssh / ssh-add / git: lnome's own. config.kdl sets it too, but only for what
+# niri starts itself; programs started by systemd or D-Bus (GNOME Terminal's server, agents,
+# IDE helpers) get it from here. Without it they fall back to /usr/bin/ssh-askpass, which on
+# Debian is often KDE's ksshaskpass, which in turn wakes up KDE Wallet.
+if command -v lnome-askpass >/dev/null 2>&1; then
+    export SSH_ASKPASS=lnome-askpass
+fi
 systemctl --user import-environment
 systemctl --user unset-environment TERM
 if command -v dbus-update-activation-environment >/dev/null 2>&1; then
@@ -63,4 +70,4 @@ fi
 # Run until the compositor exits, then tear the session down.
 systemctl --user --wait start lnome.service
 systemctl --user start --job-mode=replace-irreversibly lnome-shutdown.target
-systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP NIRI_SOCKET
+systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP NIRI_SOCKET SSH_ASKPASS
