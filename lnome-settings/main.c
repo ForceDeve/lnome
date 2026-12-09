@@ -439,7 +439,10 @@ static void ensure_wallpaper(void) {
 
 static void update_file_label(void) {
 	g_autofree char *file = g_key_file_get_string(app.kf, "wallpaper", "file", NULL);
-	if (file && *file) {
+	g_autofree char *gen = g_key_file_get_string(app.kf, "wallpaper", "generated", NULL);
+	if (gen && !g_strcmp0(gen, "blackhole")) {
+		gtk_label_set_text(GTK_LABEL(wp.file_label), "Black hole (generated)");
+	} else if (file && *file) {
 		g_autofree char *base = g_path_get_basename(file);
 		gtk_label_set_text(GTK_LABEL(wp.file_label), base);
 	} else {
@@ -448,10 +451,19 @@ static void update_file_label(void) {
 }
 
 static void set_wallpaper_file(const char *path) {
+	g_key_file_remove_key(app.kf, "wallpaper", "generated", NULL);
 	if (path)
 		g_key_file_set_string(app.kf, "wallpaper", "file", path);
 	else
 		g_key_file_remove_key(app.kf, "wallpaper", "file", NULL);
+	update_file_label();
+	changed(settings_find("wallpaper", "style"));
+	ensure_wallpaper();
+}
+
+// A generated wallpaper instead of a file (the file stays remembered for going back).
+static void on_use_black_hole(GtkButton *b, gpointer _) {
+	g_key_file_set_string(app.kf, "wallpaper", "generated", "blackhole");
 	update_file_label();
 	changed(settings_find("wallpaper", "style"));
 	ensure_wallpaper();
@@ -706,6 +718,10 @@ static GtkWidget *wallpaper_page(void) {
 	gtk_label_set_xalign(GTK_LABEL(wp.file_label), 0);
 	gtk_label_set_ellipsize(GTK_LABEL(wp.file_label), PANGO_ELLIPSIZE_MIDDLE);
 	gtk_widget_add_css_class(wp.file_label, "dim-label");
+	GtkWidget *bh = gtk_button_new_with_label("Black hole");
+	g_signal_connect(bh, "clicked", G_CALLBACK(on_use_black_hole), NULL);
+	gtk_list_box_append(GTK_LIST_BOX(list),
+		make_row("Generated", "A black hole bending its glowing disk's light, drawn by the GPU: almost no CPU (on lnome's niri; a still picture elsewhere)", bh));
 	gtk_list_box_append(GTK_LIST_BOX(list), make_row("Now showing", NULL, wp.file_label));
 	update_file_label();
 

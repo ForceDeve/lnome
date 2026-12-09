@@ -31,7 +31,7 @@ foreach(xml ${PROTOS})
 		${CMAKE_CURRENT_BINARY_DIR}/${name}-client-protocol.h)
 endforeach()
 
-add_executable(lnome-wallpaper main.c video.c effects.c ${PROTO_SRCS})
+add_executable(lnome-wallpaper main.c video.c effects.c blackhole.c ${PROTO_SRCS})
 target_include_directories(lnome-wallpaper PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_compile_options(lnome-wallpaper PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_link_libraries(lnome-wallpaper PRIVATE PkgConfig::DEPS m)

@@ -119,6 +119,9 @@ impl Shaders {
                     UniformName::new("tinted", UniformType::_1f),
                     UniformName::new("mono", UniformType::_3f),
                     UniformName::new("nglyph", UniformType::_1f),
+                    UniformName::new("time", UniformType::_1f),
+                    UniformName::new("disk", UniformType::_2f),
+                    UniformName::new("look", UniformType::_3f),
                 ],
             )
             .map_err(|err| {

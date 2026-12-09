@@ -71,6 +71,9 @@ void config_load(Config *c) {
 		g_free(c->file);
 		c->file = p;
 	}
+	c->generated = kf_str(kf, "generated", NULL);
+	if (c->generated && strcmp(c->generated, "blackhole"))
+		g_clear_pointer(&c->generated, g_free);
 	g_autofree char *fit = kf_str(kf, "fit", "fill"), *style = kf_str(kf, "style", "normal");
 	c->fit = !strcmp(fit, "fit") ? FIT_FIT : !strcmp(fit, "stretch") ? FIT_STRETCH : FIT_FILL;
 	c->style = !strcmp(style, "dither") ? STYLE_DITHER : !strcmp(style, "ascii") ? STYLE_ASCII : STYLE_NORMAL;
@@ -93,6 +96,7 @@ void config_load(Config *c) {
 
 void config_clear(Config *c) {
 	g_free(c->file);
+	g_free(c->generated);
 	g_free(c->palette);
 	g_free(c->palette_source);
 	g_free(c->custom_palette);
@@ -103,7 +107,7 @@ void config_clear(Config *c) {
 }
 
 gboolean config_equal(const Config *a, const Config *b) {
-	return !g_strcmp0(a->file, b->file) && a->fit == b->fit && a->style == b->style && a->resolution == b->resolution &&
+	return !g_strcmp0(a->file, b->file) && !g_strcmp0(a->generated, b->generated) && a->fit == b->fit && a->style == b->style && a->resolution == b->resolution &&
 	       a->sharp == b->sharp && a->fps == b->fps && !g_strcmp0(a->palette, b->palette) && !g_strcmp0(a->palette_source, b->palette_source) &&
 	       a->colors == b->colors && !g_strcmp0(a->custom_palette, b->custom_palette) &&
 	       !g_strcmp0(a->dither, b->dither) && a->columns == b->columns && a->pixel_size == b->pixel_size && !g_strcmp0(a->charset, b->charset) &&
@@ -122,6 +126,7 @@ typedef struct {
 	uint32_t *cells; // ASCII: what this buffer holds
 	int ncells;
 	uint64_t layout; // GPU text cells: the header + font this buffer holds (0 = none)
+	uint32_t format; // WL_SHM_FORMAT_*
 } Buffer;
 
 typedef struct {
@@ -194,6 +199,12 @@ static struct {
 	gint64 loop_hidden_at;
 	guint loop_idx;
 	guint ascii_gen;    // new font/grid each reload (GPU text cells re-send the font)
+	guint lw_version;
+	// Generated (black hole): where each pixel's light ray ends, traced once in a thread.
+	uint32_t *bh_map;
+	int bh_w, bh_h;
+	guint bh_gen;       // bumped on every reload: a trace that finishes late is dropped
+	gint64 gen_t0;      // monotonic µs at time 0
 } W;
 
 static void schedule_reload(void);
@@ -216,7 +227,7 @@ static void buffer_destroy(Buffer *b) {
 	memset(b, 0, sizeof *b);
 }
 
-static gboolean buffer_create(Buffer *b, int w, int h) {
+static gboolean buffer_create(Buffer *b, int w, int h, uint32_t format) {
 	int stride = w * 4;
 	size_t size = (size_t)stride * h;
 	int fd = memfd_create("lnome-wallpaper", MFD_CLOEXEC);
@@ -231,27 +242,31 @@ static gboolean buffer_create(Buffer *b, int w, int h) {
 		return FALSE;
 	}
 	struct wl_shm_pool *pool = wl_shm_create_pool(W.shm, fd, (int32_t)size);
-	b->wl = wl_shm_pool_create_buffer(pool, 0, w, h, stride, WL_SHM_FORMAT_XRGB8888);
+	b->wl = wl_shm_pool_create_buffer(pool, 0, w, h, stride, format);
 	wl_shm_pool_destroy(pool);
 	close(fd);
 	wl_buffer_add_listener(b->wl, &buffer_listener, b);
-	b->data = data, b->size = size, b->w = w, b->h = h, b->stride = stride, b->busy = FALSE;
+	b->data = data, b->size = size, b->w = w, b->h = h, b->stride = stride, b->busy = FALSE, b->format = format;
 	return TRUE;
 }
 
-// A buffer of w × h that the compositor isn't using.
-static Buffer *get_buffer(Output *o, int w, int h) {
+// A buffer of w × h in `format` that the compositor isn't using.
+static Buffer *get_buffer_fmt(Output *o, int w, int h, uint32_t format) {
 	for (int i = 0; i < 2; i++) {
 		Buffer *b = &o->bufs[i];
 		if (b->busy)
 			continue;
-		if (b->wl && (b->w != w || b->h != h))
+		if (b->wl && (b->w != w || b->h != h || b->format != format))
 			buffer_destroy(b);
-		if (!b->wl && !buffer_create(b, w, h))
+		if (!b->wl && !buffer_create(b, w, h, format))
 			return NULL;
 		return b;
 	}
 	return NULL;
+}
+
+static Buffer *get_buffer(Output *o, int w, int h) {
+	return get_buffer_fmt(o, w, h, WL_SHM_FORMAT_XRGB8888);
 }
 
 static void cells_reset(uint32_t **cells, int *n, int want) {
@@ -306,6 +321,8 @@ static void frame_done(void *data, struct wl_callback *cb, uint32_t t) {
 			if (!W.tick)
 				W.tick = g_idle_add(on_tick, NULL);
 		}
+		if (W.cfg.generated && W.bh_map && !W.tick && !W.on_battery)
+			W.tick = g_timeout_add(MAX(1000 / (W.cfg.fps > 0 ? W.cfg.fps : 30), 4), on_tick, NULL);
 	}
 }
 static const struct wl_callback_listener frame_listener = {frame_done};
@@ -351,13 +368,14 @@ static void commit(Output *o, Buffer *b, gboolean full_damage) {
 	W.st_commits++;
 }
 
-// Plain colour (no picture, or it failed): a 1×1 buffer the compositor stretches.
+// Plain colour (no picture, or it failed): a 1×1 buffer the compositor stretches. Black while a
+// generated wallpaper is being worked out.
 static void draw_plain(Output *o) {
 	Buffer *b = get_buffer(o, 1, 1);
 	if (!b)
 		return;
 	set_scaling(o, LNOME_WALLPAPER_V1_SCALING_SMOOTH, 0, 0);
-	*(uint32_t *)b->data = 0xff303030;
+	*(uint32_t *)b->data = W.cfg.generated ? 0xff000000 : 0xff303030;
 	commit(o, b, TRUE);
 	o->dirty = FALSE;
 }
@@ -528,8 +546,75 @@ static long draw_text_cells(Output *o, int pw, int ph, const char *color, gboole
 	return MIN(cells * cw * ch, (long)pw * ph);
 }
 
+#define GEN_MAGIC 0x4c4e47
+
+// Generated, on lnome's niri: the map goes up once; after that a frame is the time in the header
+// (one row of damage) and the GPU draws the rest.
+static gboolean draw_generated_gpu(Output *o, int pw, int ph) {
+	int w = MAX(W.bh_w, 10), h = W.bh_h + 1;
+	Buffer *b = get_buffer_fmt(o, w, h, WL_SHM_FORMAT_ARGB8888);
+	if (!b)
+		return FALSE;
+	set_scaling(o, LNOME_WALLPAPER_V1_SCALING_GENERATED, 0, 0);
+	uint32_t *hdr = (uint32_t *)b->data;
+	uint32_t ms = (uint32_t)((g_get_monotonic_time() - W.gen_t0) / 1000) & 0xffffff;
+	uint64_t layout = (uint64_t)W.bh_gen << 32 | 2;
+	gboolean full = b->layout != layout;
+	if (full) {
+		memset(b->data, 0, b->size);
+		for (int y = 0; y < W.bh_h; y++)
+			memcpy(b->data + (size_t)(y + 1) * b->stride, W.bh_map + (size_t)y * W.bh_w, (size_t)W.bh_w * 4);
+		uint32_t vals[10] = {GEN_MAGIC, 1, ms, (uint32_t)W.bh_w, (uint32_t)W.bh_h, (uint32_t)lround(BH_R_IN * 1000),
+			(uint32_t)lround(BH_R_OUT * 1000), (uint32_t)lround(BH_SPEED * 100000), (uint32_t)lround(BH_BEAMING * 1000),
+			(uint32_t)lround(BH_EXPOSURE * 1000)};
+		for (int i = 0; i < 10; i++)
+			hdr[i] = vals[i] | 0xff000000;
+		b->layout = layout;
+	}
+	hdr[2] = ms | 0xff000000;
+	if (!full)
+		wl_surface_damage_buffer(o->surface, 0, 0, 10, 1);
+	commit(o, b, full);
+	W.st_damage_px += (long)pw * ph;
+	return TRUE;
+}
+
+// Generated, anywhere else: one still frame drawn on the CPU (a frame costs ~0.3 s there).
+static gboolean draw_generated_cpu(Output *o, int pw, int ph) {
+	Buffer *b = get_buffer(o, pw, ph);
+	if (!b)
+		return FALSE;
+	set_scaling(o, LNOME_WALLPAPER_V1_SCALING_SMOOTH, 0, 0);
+	Image dst = {b->data, b->w, b->h, b->stride};
+	bh_shade(W.bh_map, W.bh_w, W.bh_h, 30.0, &dst);
+	commit(o, b, TRUE);
+	W.st_damage_px += (long)pw * ph;
+	return TRUE;
+}
+
+static gboolean gen_on_gpu(void) {
+	return W.lw && W.lw_version >= 2;
+}
+
 // Draws the current frame on `o`. Returns FALSE if it has to wait (buffers busy).
 static gboolean draw_output(Output *o) {
+	if (W.cfg.generated) {
+		if (!W.bh_map) {
+			draw_plain(o);
+			return TRUE;
+		}
+		int pw, ph;
+		phys_size(o, &pw, &ph);
+		W.st_screen_px += (long)pw * ph;
+		gint64 t0 = g_get_monotonic_time();
+		gboolean ok = gen_on_gpu() ? draw_generated_gpu(o, pw, ph) : draw_generated_cpu(o, pw, ph);
+		W.st_render_us += g_get_monotonic_time() - t0;
+		if (ok) {
+			W.st_frames++;
+			o->dirty = FALSE;
+		}
+		return ok;
+	}
 	gboolean ascii = W.cfg.style == STYLE_ASCII;
 	if (ascii ? !W.keys || !W.ascii : !W.last) {
 		if (!W.uri || (W.video && video_failed(W.video)))
@@ -882,6 +967,37 @@ static gboolean loop_tick(void) {
 }
 
 static gboolean on_tick(gpointer _) {
+	if (W.cfg.generated) {
+		if (!W.bh_map || W.on_battery) {
+			W.tick = 0;
+			return G_SOURCE_REMOVE;
+		}
+		// Covered (no frame callback for a second anywhere): stop until niri asks again.
+		gboolean waiting = W.outputs != NULL;
+		gint64 now = g_get_monotonic_time();
+		for (GList *l = W.outputs; l; l = l->next) {
+			Output *o = l->data;
+			if (o->configured && (!o->frame_cb || now - o->frame_req < G_USEC_PER_SEC))
+				waiting = FALSE;
+		}
+		if (waiting) {
+			W.hidden = TRUE;
+			W.tick = 0;
+			return G_SOURCE_REMOVE;
+		}
+		// A frame where the last one was shown; still pictures don't tick.
+		for (GList *l = W.outputs; l; l = l->next) {
+			Output *o = l->data;
+			if (o->configured && !o->frame_cb && gen_on_gpu())
+				o->dirty = TRUE;
+		}
+		draw_dirty();
+		if (!gen_on_gpu()) {
+			W.tick = 0;
+			return G_SOURCE_REMOVE;
+		}
+		return G_SOURCE_CONTINUE;
+	}
 	if (W.cached) {
 		W.tick = 0;
 		gboolean waiting = W.outputs != NULL;
@@ -1171,9 +1287,77 @@ static void stop_playback(void) {
 	W.hidden = FALSE;
 }
 
+typedef struct {
+	guint gen;
+	int w, h;
+	uint32_t *map;
+	gint64 started;
+} BhTrace;
+
+static gboolean bh_traced(gpointer data) {
+	BhTrace *t = data;
+	if (t->gen == W.bh_gen && W.cfg.generated) {
+		g_free(W.bh_map);
+		W.bh_map = t->map, W.bh_w = t->w, W.bh_h = t->h;
+		t->map = NULL;
+		if (W.debug)
+			g_printerr("lnome-wallpaper: black hole traced at %dx%d in %.2f s%s\n", W.bh_w, W.bh_h,
+				(g_get_monotonic_time() - t->started) / 1e6, gen_on_gpu() ? ", drawn by niri" : ", still picture (CPU)");
+		mark_all_dirty();
+		draw_dirty();
+		if (!W.tick && !W.on_battery && gen_on_gpu()) {
+			int fps = W.cfg.fps > 0 ? W.cfg.fps : 30;
+			W.tick = g_timeout_add(MAX(1000 / fps, 4), on_tick, NULL);
+		}
+	}
+	g_free(t->map);
+	g_free(t);
+	return G_SOURCE_REMOVE;
+}
+
+static gpointer bh_thread(gpointer data) {
+	BhTrace *t = data;
+	t->map = bh_trace(t->w, t->h);
+	g_idle_add(bh_traced, t);
+	return NULL;
+}
+
+static void start_generated(Output *p) {
+	int pw, ph;
+	phys_size(p, &pw, &ph);
+	W.gen_t0 = g_get_monotonic_time();
+	if (W.bh_map && W.bh_w == pw && W.bh_h == ph) { // same screen: keep the map
+		W.bh_gen++;
+		mark_all_dirty();
+		draw_dirty();
+		if (!W.on_battery && gen_on_gpu()) {
+			int fps = W.cfg.fps > 0 ? W.cfg.fps : 30;
+			W.tick = g_timeout_add(MAX(1000 / fps, 4), on_tick, NULL);
+		}
+		return;
+	}
+	g_clear_pointer(&W.bh_map, g_free);
+	BhTrace *t = g_new0(BhTrace, 1);
+	t->gen = ++W.bh_gen, t->w = pw, t->h = ph, t->started = g_get_monotonic_time();
+	g_thread_unref(g_thread_new("lnome-bh-trace", bh_thread, t));
+	draw_dirty(); // black meanwhile
+}
+
 static gboolean reload(gpointer _) {
 	W.reload_idle = 0;
 	stop_playback();
+	if (W.cfg.generated) {
+		g_clear_pointer(&W.uri, g_free);
+		Output *p = primary();
+		if (!p)
+			return G_SOURCE_REMOVE;
+		for (GList *l = W.outputs; l; l = l->next)
+			((Output *)l->data)->dirty = TRUE;
+		start_generated(p);
+		return G_SOURCE_REMOVE;
+	}
+	g_clear_pointer(&W.bh_map, g_free);
+	W.bh_gen++;
 	video_set_hw_decode(W.cfg.hw_decode);
 	g_clear_pointer(&W.uri, g_free);
 
@@ -1382,7 +1566,8 @@ static void registry_global(void *data, struct wl_registry *r, uint32_t name, co
 	} else if (!strcmp(iface, wp_viewporter_interface.name)) {
 		W.viewporter = wl_registry_bind(r, name, &wp_viewporter_interface, 1);
 	} else if (!strcmp(iface, lnome_wallpaper_v1_interface.name) && !g_getenv("LNOME_WALLPAPER_NO_GPU")) {
-		W.lw = wl_registry_bind(r, name, &lnome_wallpaper_v1_interface, 1);
+		W.lw_version = MIN(version, 2u);
+		W.lw = wl_registry_bind(r, name, &lnome_wallpaper_v1_interface, W.lw_version);
 	} else if (!strcmp(iface, wl_output_interface.name)) {
 		Output *o = g_new0(Output, 1);
 		o->name = name;

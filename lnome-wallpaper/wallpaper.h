@@ -21,6 +21,7 @@ typedef enum { STYLE_NORMAL, STYLE_DITHER, STYLE_ASCII } Style;
 
 typedef struct {
 	char *file; // path; NULL = GNOME's wallpaper
+	char *generated; // instead of a file: "blackhole"
 	Fit fit;
 	Style style;
 	int resolution; // % of the screen's pixels (normal, dither)
@@ -111,3 +112,22 @@ typedef void (*DamageFn)(void *data, int x, int y, int w, int h);
 int ascii_render(const Ascii *a, const uint32_t *keys, int cols, int rows, Image *dst, int off_x, int off_y,
 	const char *color,
 	gboolean colored_bg, uint32_t *drawn, uint32_t *shown, DamageFn damage, void *data);
+
+// ---- blackhole.c ----
+
+// The disk (in Schwarzschild radii) and its look; the same numbers are in niri's shader
+// (src/render_helpers/shaders/scaled_surface.frag, via the lnome_wallpaper_v1 header).
+#define BH_R_IN 3.0
+#define BH_R_OUT 14.0
+#define BH_G_MIN 0.2 // Doppler factor range stored in the map
+#define BH_G_MAX 1.8
+#define BH_SPEED 0.26   // turns per second at r = 1 (Keplerian: ∝ r^-1.5)
+#define BH_BEAMING 0.6  // how much of the Doppler brightening to show (1 = physical)
+#define BH_EXPOSURE 3.2
+
+// Where every pixel's light ray ends, w × h texels (0xAARRGGBB): alpha 0 = sky, RGB its colour
+// (black = the hole); otherwise the disk: alpha = 1 + Doppler factor in 254 steps, RGB =
+// (1 + radius in 4094 steps) << 12 | angle in 4096 steps. Takes a second or so (all cores).
+uint32_t *bh_trace(int w, int h);
+// The picture at time t (seconds), on the CPU: `map` (mw × mh) scaled to `dst`.
+void bh_shade(const uint32_t *map, int mw, int mh, double t, Image *dst);

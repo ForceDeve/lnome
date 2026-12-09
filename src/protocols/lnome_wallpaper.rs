@@ -9,7 +9,7 @@ use smithay::wayland::compositor::{with_states, Cacheable};
 
 use super::raw::lnome_wallpaper::v1::server::lnome_wallpaper_v1::{self, LnomeWallpaperV1};
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// How a surface's buffer is scaled; double-buffered surface state.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +18,7 @@ pub enum WallpaperScaling {
     Smooth,
     Sharp,
     TextCells,
+    Generated,
 }
 
 impl Cacheable for WallpaperScaling {
@@ -91,6 +92,7 @@ where
                 let scaling = match scaling.into_result() {
                     Ok(lnome_wallpaper_v1::Scaling::Sharp) => WallpaperScaling::Sharp,
                     Ok(lnome_wallpaper_v1::Scaling::TextCells) => WallpaperScaling::TextCells,
+                    Ok(lnome_wallpaper_v1::Scaling::Generated) => WallpaperScaling::Generated,
                     _ => WallpaperScaling::Smooth,
                 };
                 with_states(&surface, |states| {

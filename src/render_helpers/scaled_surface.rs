@@ -1,6 +1,7 @@
-//! A surface drawn with lnome_wallpaper_v1 scaling: sharp pixels, or text cells expanded into
-//! characters on the GPU (shaders/scaled_surface.frag). The client then uploads only a small
-//! buffer per frame: the low-resolution picture, or one texel per character cell.
+//! A surface drawn with lnome_wallpaper_v1 scaling: sharp pixels, text cells expanded into
+//! characters, or a generated picture (the black hole) on the GPU (shaders/scaled_surface.frag).
+//! The client then uploads only a small buffer per frame: the low-resolution picture, one texel
+//! per character cell, or (generated) just the time.
 
 use glam::{Mat3, Vec2};
 use smithay::backend::renderer::buffer_y_inverted;
@@ -79,12 +80,66 @@ impl TextLayout {
     }
 }
 
+/// The generated header (row 0 of the buffer); see resources/lnome-wallpaper-v1.xml.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct GenLayout {
+    time: f32,
+    map_w: i32,
+    map_h: i32,
+    r_in: f32,
+    r_out: f32,
+    speed: f32,
+    beaming: f32,
+    exposure: f32,
+}
+
+const GEN_MAGIC: u32 = 0x4c4e47;
+
+impl GenLayout {
+    fn read(elem: &WaylandSurfaceRenderElement<impl NiriRenderer>) -> Option<Self> {
+        with_buffer_contents(elem.buffer(), |ptr, len, data| {
+            let start = data.offset.max(0) as usize;
+            if data.width < 10 || start + 10 * 4 > len {
+                return None;
+            }
+            // SAFETY: the pool is at least `len` bytes and we stay inside it.
+            let px = |i: usize| unsafe {
+                let p = ptr.add(start + 4 * i);
+                u32::from_le_bytes([*p, *p.add(1), *p.add(2), *p.add(3)]) & 0xffffff
+            };
+            if px(0) != GEN_MAGIC || px(1) != 1 {
+                return None;
+            }
+            let layout = GenLayout {
+                time: px(2) as f32 / 1000.,
+                map_w: px(3) as i32,
+                map_h: px(4) as i32,
+                r_in: px(5) as f32 / 1000.,
+                r_out: px(6) as f32 / 1000.,
+                speed: px(7) as f32 / 100000.,
+                beaming: px(8) as f32 / 1000.,
+                exposure: px(9) as f32 / 1000.,
+            };
+            let ok = layout.map_w > 0
+                && layout.map_h > 0
+                && layout.map_w <= data.width
+                && layout.map_h < data.height
+                && layout.r_in > 1.
+                && layout.r_out > layout.r_in;
+            ok.then_some(layout)
+        })
+        .ok()
+        .flatten()
+    }
+}
+
 #[derive(Debug)]
 pub struct ScaledSurfaceRenderElement<R: NiriRenderer> {
     inner: WaylandSurfaceRenderElement<R>,
     program: GlesTexProgram,
     scaling: WallpaperScaling,
     text: Option<TextLayout>,
+    generated: Option<GenLayout>,
     scale: Scale<f64>,
 }
 
@@ -111,11 +166,20 @@ impl<R: NiriRenderer> ScaledSurfaceRenderElement<R> {
         } else {
             None
         };
+        let generated = if scaling == WallpaperScaling::Generated {
+            match GenLayout::read(&elem) {
+                Some(g) => Some(g),
+                None => return Err(elem),
+            }
+        } else {
+            None
+        };
         Ok(Self {
             inner: elem,
             program,
             scaling,
             text,
+            generated,
             scale,
         })
     }
@@ -170,24 +234,34 @@ impl<R: NiriRenderer> ScaledSurfaceRenderElement<R> {
             ((t.mono >> 8) & 0xff) as f32 / 255.,
             (t.mono & 0xff) as f32 / 255.,
         ];
-        vec![
-            Uniform::new(
-                "mode",
-                if self.scaling == WallpaperScaling::TextCells {
-                    2f32
-                } else {
-                    1f32
-                },
+        let mode = match self.scaling {
+            WallpaperScaling::TextCells => 2f32,
+            WallpaperScaling::Generated => 3f32,
+            _ => 1f32,
+        };
+        let (grid, time, disk, look) = match self.generated {
+            Some(g) => (
+                (g.map_w as f32, g.map_h as f32),
+                g.time,
+                (g.r_in, g.r_out),
+                (g.speed, g.beaming, g.exposure),
             ),
+            None => ((t.cols as f32, t.rows as f32), 0., (3., 14.), (0., 0., 1.)),
+        };
+        vec![
+            Uniform::new("mode", mode),
             Uniform::new("tex_size", (buf_size.x, buf_size.y)),
             Uniform::new("elem_size", (elem_size.x, elem_size.y)),
             mat3_uniform("input_to_geo", input_to_geo),
-            Uniform::new("grid", (t.cols as f32, t.rows as f32)),
+            Uniform::new("grid", grid),
             Uniform::new("cell", (t.cell_w as f32, t.cell_h as f32)),
             Uniform::new("origin", (t.origin_x as f32, t.origin_y as f32)),
             Uniform::new("tinted", if t.tinted { 1f32 } else { 0f32 }),
             Uniform::new("mono", (mono[0], mono[1], mono[2])),
             Uniform::new("nglyph", t.glyphs as f32),
+            Uniform::new("time", time),
+            Uniform::new("disk", disk),
+            Uniform::new("look", look),
         ]
     }
 
@@ -264,6 +338,13 @@ impl<R: NiriRenderer> Element for ScaledSurfaceRenderElement<R> {
         commit: Option<CommitCounter>,
     ) -> DamageSet<i32, Physical> {
         let damage = self.inner.damage_since(scale, commit);
+        if self.generated.is_some() {
+            // A new time (or map): every pixel of the picture moves.
+            if damage.is_empty() {
+                return damage;
+            }
+            return DamageSet::from_slice(&[Rectangle::from_size(self.inner.geometry(scale).size)]);
+        }
         match &self.text {
             Some(t) => self.text_damage(t, damage, scale),
             None => damage,
@@ -271,8 +352,8 @@ impl<R: NiriRenderer> Element for ScaledSurfaceRenderElement<R> {
     }
 
     fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
-        if self.text.is_some() {
-            // Every pixel is drawn opaque (black outside the grid).
+        if self.text.is_some() || self.generated.is_some() {
+            // Every pixel is drawn opaque (text: black outside the grid).
             OpaqueRegions::from_slice(&[Rectangle::from_size(self.inner.geometry(scale).size)])
         } else {
             self.inner.opaque_regions(scale)
