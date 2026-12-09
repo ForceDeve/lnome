@@ -25,6 +25,7 @@ typedef struct {
 	guint save_id;
 	gboolean idle_dirty;
 	GPtrArray *dependents; // RowDep*
+	GPtrArray *sections;   // GtkListBox* whose "heading" hides with it when none of its rows show
 	GtkWidget *banner;
 	GtkWidget *banner_label;
 	GtkWidget *banner_button;
@@ -33,9 +34,8 @@ typedef struct {
 
 typedef struct {
 	GtkWidget *row;
-	const Option *on; // the bool (or choice) this row depends on
-	char **values;    // a choice: shown while it's one of these (NULL = a bool: usable while on)
-	gboolean negate;  // shown while it's none of them
+	const Option *on; // a bool: the row is usable while it's on
+	char *rule;       // or a rule on choices (see Option.depends): the row is shown while it holds
 } RowDep;
 
 static App app;
@@ -163,13 +163,47 @@ static void changed(const Option *o) {
 	app.save_id = g_timeout_add(250, do_save, NULL);
 }
 
+// "group.key=a,b" or "group.key!=a,b".
+static gboolean rule_term(const char *term) {
+	const char *eq = strchr(term, '=');
+	const char *dot = strchr(term, '.');
+	if (!eq || !dot || dot > eq)
+		return TRUE;
+	gboolean negate = eq > term && eq[-1] == '!';
+	g_autofree char *group = g_strndup(term, dot - term);
+	g_autofree char *key = g_strndup(dot + 1, (negate ? eq - 1 : eq) - dot - 1);
+	g_autofree char *cur = settings_get_string(app.kf, group, key);
+	g_auto(GStrv) values = g_strsplit(eq + 1, ",", -1);
+	gboolean match = cur && g_strv_contains((const char *const *)values, cur);
+	return match != negate;
+}
+
+// Terms joined with & and |, & binding tighter.
+static gboolean rule_holds(const char *rule) {
+	g_auto(GStrv) any = g_strsplit(rule, "|", -1);
+	for (guint i = 0; any[i]; i++) {
+		g_auto(GStrv) all = g_strsplit(any[i], "&", -1);
+		gboolean ok = TRUE;
+		for (guint j = 0; all[j] && ok; j++)
+			ok = rule_term(g_strstrip(all[j]));
+		if (ok)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static void add_rule(GtkWidget *row, const char *rule) {
+	RowDep *d = g_new0(RowDep, 1);
+	d->row = row;
+	d->rule = g_strdup(rule); // lives as long as the app
+	g_ptr_array_add(app.dependents, d);
+}
+
 static void update_dependents(void) {
 	for (guint i = 0; i < app.dependents->len; i++) {
 		RowDep *d = g_ptr_array_index(app.dependents, i);
-		if (d->values) {
-			g_autofree char *cur = settings_get_string(app.kf, d->on->group, d->on->key);
-			gboolean match = cur && g_strv_contains((const char *const *)d->values, cur);
-			gtk_widget_set_visible(d->row, match != d->negate);
+		if (d->rule) {
+			gtk_widget_set_visible(d->row, rule_holds(d->rule));
 			continue;
 		}
 		gboolean on = settings_get_bool(app.kf, d->on->group, d->on->key);
@@ -179,6 +213,17 @@ static void update_dependents(void) {
 			on = settings_get_bool(app.kf, parts[0], parts[1]);
 		}
 		gtk_widget_set_sensitive(d->row, on);
+	}
+	// A section with nothing to show goes away with its heading.
+	for (guint i = 0; app.sections && i < app.sections->len; i++) {
+		GtkWidget *list = g_ptr_array_index(app.sections, i);
+		gboolean any = FALSE;
+		for (GtkWidget *c = gtk_widget_get_first_child(list); c && !any; c = gtk_widget_get_next_sibling(c))
+			any = gtk_widget_get_visible(c);
+		gtk_widget_set_visible(list, any);
+		GtkWidget *h = g_object_get_data(G_OBJECT(list), "heading");
+		if (h)
+			gtk_widget_set_visible(h, any);
 	}
 }
 
@@ -357,16 +402,12 @@ static GtkWidget *option_row(const Option *o) {
 	}
 	}
 	GtkWidget *row = make_row(o->label, o->subtitle, control);
-	if (o->depends) {
+	if (o->depends && strchr(o->depends, '=')) {
+		add_rule(row, o->depends);
+	} else if (o->depends) {
 		g_auto(GStrv) parts = g_strsplit(o->depends, ".", 2);
 		RowDep *d = g_new0(RowDep, 1);
 		d->row = row;
-		char *eq = parts[1] ? strchr(parts[1], '=') : NULL;
-		if (eq) {
-			d->negate = eq > parts[1] && eq[-1] == '!';
-			d->values = g_strsplit(eq + 1, ",", -1);
-			*(d->negate ? eq - 1 : eq) = '\0';
-		}
 		d->on = settings_find(parts[0], parts[1]);
 		if (d->on)
 			g_ptr_array_add(app.dependents, d);
@@ -383,11 +424,18 @@ static GtkWidget *new_list(void) {
 	return list;
 }
 
-static void add_heading(GtkWidget *page, const char *text) {
+static GtkWidget *add_heading(GtkWidget *page, const char *text) {
 	GtkWidget *h = gtk_label_new(text);
 	gtk_label_set_xalign(GTK_LABEL(h), 0);
 	gtk_widget_add_css_class(h, "lnome-heading");
 	gtk_box_append(GTK_BOX(page), h);
+	return h;
+}
+
+// Its heading hides with the list when none of the list's rows are shown.
+static void track_section(GtkWidget *list, GtkWidget *heading) {
+	g_object_set_data(G_OBJECT(list), "heading", heading);
+	g_ptr_array_add(app.sections, list);
 }
 
 /// A scrollable page column, centred like GNOME Settings'.
@@ -411,9 +459,10 @@ static void options_into(GtkWidget *column, const char *group) {
 			continue;
 		if (!section || strcmp(section, o->section)) {
 			section = o->section;
-			add_heading(column, section);
+			GtkWidget *h = add_heading(column, section);
 			list = new_list();
 			gtk_box_append(GTK_BOX(column), list);
+			track_section(list, h);
 		}
 		gtk_list_box_append(GTK_LIST_BOX(list), option_row(o));
 	}
@@ -683,9 +732,10 @@ static void on_palette_from_auto(GtkButton *b, gpointer _) {
 }
 
 static void palette_editor(GtkWidget *column) {
-	add_heading(column, "My palette");
+	GtkWidget *h = add_heading(column, "My palette");
 	GtkWidget *list = new_list();
 	gtk_box_append(GTK_BOX(column), list);
+	track_section(list, h);
 
 	GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 	GtkWidget *from = gtk_button_new_with_label("Copy the automatic palette");
@@ -705,6 +755,7 @@ static void palette_editor(GtkWidget *column) {
 	gtk_label_set_xalign(GTK_LABEL(pe.status), 0);
 	GtkWidget *row = make_row("Colours", "Editing these switches \"Colours from\" to My palette. Click a colour to change it", buttons);
 	gtk_list_box_append(GTK_LIST_BOX(list), row);
+	add_rule(row, "wallpaper.style=dither&wallpaper.palette-source=custom|wallpaper.style=ascii&wallpaper.ascii-color=palette&wallpaper.palette-source=custom");
 
 	pe.flow = gtk_flow_box_new();
 	gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(pe.flow), GTK_SELECTION_NONE);
@@ -719,6 +770,7 @@ static void palette_editor(GtkWidget *column) {
 	gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(frow), FALSE);
 	gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(frow), box);
 	gtk_list_box_append(GTK_LIST_BOX(list), frow);
+	add_rule(frow, "wallpaper.style=dither&wallpaper.palette-source=custom|wallpaper.style=ascii&wallpaper.ascii-color=palette&wallpaper.palette-source=custom");
 
 	g_autofree char *cur = g_key_file_get_string(app.kf, "wallpaper", "custom-palette", NULL);
 	palette_fill(cur);
@@ -1016,6 +1068,7 @@ int main(int argc, char **argv) {
 
 	app.kf = settings_load();
 	app.dependents = g_ptr_array_new_with_free_func(g_free);
+	app.sections = g_ptr_array_new();
 	const char *id = g_getenv("LNOME_SETTINGS_APP_ID"); // tests: run beside the real one
 	GtkApplication *gapp = gtk_application_new(id ? id : APP_ID, flags);
 	g_signal_connect(gapp, "startup", G_CALLBACK(startup), NULL);

@@ -113,54 +113,57 @@ const Option OPTIONS[] = {
 
 	{"wallpaper", "style", OPT_CHOICE, "normal", 0, 0, 0, "Style", NULL, NULL, "Look", NULL,
 	 "normal=Normal|dither=Dithered (limited palette)|ascii=ASCII, true colour"},
-	{"wallpaper", "fit", OPT_CHOICE, "fill", 0, 0, 0, "Fit", NULL, NULL, "Look", NULL,
-	 "fill=Fill the screen (crop)|fit=Whole picture (black bars)|stretch=Stretch"},
 	{"wallpaper", "fps", OPT_INT, "30", 0, 120, 1, "Frame rate",
-	 "Animations and videos. 0 = the video's own rate. Every frame costs CPU here and GPU in the compositor",
-	 "fps", "Quality and cost", NULL},
+	 "Animations, videos and generated wallpapers. 0 = the video's own rate. Every frame costs some GPU in "
+	 "the compositor",
+	 "fps", "Look", NULL},
+	{"wallpaper", "fit", OPT_CHOICE, "fill", 0, 0, 0, "Fit", NULL, NULL, "Look", "wallpaper.generated=none",
+	 "fill=Fill the screen (crop)|fit=Whole picture (black bars)|stretch=Stretch"},
 	{"wallpaper", "resolution", OPT_INT, "100", 5, 100, 5, "Render resolution",
-	 "Normal style: share of the screen's pixels that are actually drawn. At a quarter of the "
+	 "Share of the screen's pixels that are actually drawn. At a quarter of the "
 	 "video's pixels or less, a video is pre-rendered once at that size and then costs almost nothing",
-	 "%", "Quality and cost", NULL},
+	 "%", "Quality and cost", "wallpaper.style=normal&wallpaper.generated=none"},
 	{"wallpaper", "sharp", OPT_BOOL, "false", 0, 0, 0, "Sharp pixels",
 	 "Low resolutions upscaled as crisp blocks (pixel art) instead of smoothed. Smooth is free (GPU); sharp "
-	 "costs a little CPU", NULL, "Quality and cost", NULL},
+	 "costs a little CPU", NULL, "Quality and cost", "wallpaper.style=normal&wallpaper.generated=none"},
 	{"wallpaper", "hardware-decode", OPT_BOOL, "false", 0, 0, 0, "Hardware video decoding",
 	 "Decode on the graphics card: less CPU for big videos, about 80 MB more memory. Pre-rendered videos "
-	 "don't need it", NULL, "Quality and cost", NULL},
+	 "don't need it", NULL, "Quality and cost", "wallpaper.generated=none"},
 	{"wallpaper", "pause-on-battery", OPT_BOOL, "false", 0, 0, 0, "Pause on battery",
 	 "Keep the current frame while unplugged", NULL, "Quality and cost", NULL},
 
 	{"wallpaper", "pixel-size", OPT_INT, "3", 1, 32, 1, "Pixel size",
 	 "How big each dithered pixel is, in screen pixels. Bigger = chunkier and cheaper (the work shrinks with the "
-	 "square of this)", "px", "Dithered style", NULL},
-	{"wallpaper", "dither", OPT_CHOICE, "bayer8", 0, 0, 0, "Pattern", NULL, NULL, "Dithered style", NULL,
+	 "square of this)", "px", "Dithered style", "wallpaper.style=dither"},
+	{"wallpaper", "dither", OPT_CHOICE, "bayer8", 0, 0, 0, "Pattern", NULL, NULL, "Dithered style", "wallpaper.style=dither",
 	 "bayer8=Ordered 8×8 (steady in motion)|bayer4=Ordered 4×4 (coarser)|diffusion=Error diffusion (best "
 	 "for still pictures, busy in motion)|none=None (posterize, cheapest in motion)"},
 
 	// Used by Dithered, and by ASCII with Colour = Palette. Picking a preset, changing the number
 	// of colours or editing My palette also switches "Colours from" (main.c).
 	{"wallpaper", "palette-source", OPT_CHOICE, "auto", 0, 0, 0, "Colours from",
-	 "For Dithered, and ASCII with Colour set to Palette", NULL, "Palette", NULL,
+	 "For Dithered, and ASCII with Colour set to Palette", NULL, "Palette", "wallpaper.style=dither|wallpaper.style=ascii&wallpaper.ascii-color=palette",
 	 "auto=The picture itself (built automatically)|preset=A preset palette|custom=My palette (edit below)"},
 	{"wallpaper", "colors", OPT_INT, "16", 2, 256, 1, "Number of colours",
 	 "For a palette built from the picture. It's learnt from the first frames, then kept. Fewer colours = "
 	 "less changes from frame to frame = less work for the compositor",
-	 "colours", "Palette", NULL},
-	{"wallpaper", "palette", OPT_CHOICE, "pico8", 0, 0, 0, "Preset", NULL, NULL, "Palette", NULL,
+	 "colours", "Palette",
+	 "wallpaper.style=dither&wallpaper.palette-source=auto|wallpaper.style=ascii&wallpaper.ascii-color=palette&wallpaper.palette-source=auto"},
+	{"wallpaper", "palette", OPT_CHOICE, "pico8", 0, 0, 0, "Preset", NULL, NULL, "Palette",
+	 "wallpaper.style=dither&wallpaper.palette-source=preset|wallpaper.style=ascii&wallpaper.ascii-color=palette&wallpaper.palette-source=preset",
 	 "mono=1-bit black and white|gray4=4 greys|gameboy=Game Boy greens|cga=CGA (cyan, magenta)|"
 	 "pico8=PICO-8 (16)|ega=EGA (16)|sepia=Sepia (7)|rgb8=8 colours|rgb64=64 colours|rgb512=512 colours"},
 
 	{"wallpaper", "columns", OPT_INT, "160", 20, 400, 10, "Characters across",
 	 "How many characters fit across the screen; each is twice as tall as wide. Fewer = bigger letters and "
-	 "less work (it decodes one pixel per character)", "characters", "ASCII style", NULL},
-	{"wallpaper", "charset", OPT_CHOICE, "classic", 0, 0, 0, "Characters", NULL, NULL, "ASCII style", NULL,
+	 "less work (it decodes one pixel per character)", "characters", "ASCII style", "wallpaper.style=ascii"},
+	{"wallpaper", "charset", OPT_CHOICE, "classic", 0, 0, 0, "Characters", NULL, NULL, "ASCII style", "wallpaper.style=ascii",
 	 "classic=Classic  . : - = + * # @|detailed=Detailed (70 characters)|blocks=Shaded blocks ░ ▒ ▓ █|"
 	 "binary=Binary 0 1"},
-	{"wallpaper", "ascii-color", OPT_CHOICE, "true", 0, 0, 0, "Colour", NULL, NULL, "ASCII style", NULL,
+	{"wallpaper", "ascii-color", OPT_CHOICE, "true", 0, 0, 0, "Colour", NULL, NULL, "ASCII style", "wallpaper.style=ascii",
 	 "true=True colour|palette=Palette (see Palette above)|green=Green phosphor|amber=Amber phosphor|white=White"},
 	{"wallpaper", "ascii-bg", OPT_BOOL, "false", 0, 0, 0, "Tinted background",
-	 "Fill each character's cell with a dark shade of its colour", NULL, "ASCII style", NULL},
+	 "Fill each character's cell with a dark shade of its colour", NULL, "ASCII style", "wallpaper.style=ascii"},
 };
 // clang-format on
 const size_t N_OPTIONS = G_N_ELEMENTS(OPTIONS);
