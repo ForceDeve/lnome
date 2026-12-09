@@ -285,13 +285,16 @@ Bake *video_bake(const char *uri, int w, int h, const char *out, BakeDone done, 
 	b->tmp = g_strdup_printf("%s.part", out);
 	b->done = done, b->data = data;
 	g_autofree char *loc = g_strescape(b->tmp, NULL);
-	// Decoded the same way as playback (playbin, video only); near-lossless VP8 at this size (a
-	// few hundred kB per minute). Runs once, as fast as the CPU allows (filesink doesn't sync).
+	// Decoded the same way as playback (playbin, video only). Runs once, as fast as the CPU allows
+	// (filesink doesn't sync). Software VP8 decoding costs roughly in proportion to the bitrate:
+	// near-lossless (cq 4, ~3.4 Mbit/s at 356×200) took 1.9 ms a frame to decode, cq 16 with
+	// ~0.4 bit per pixel takes 0.86 ms and looks the same once scaled up (SSIM 0.935 → 0.921).
+	int kbps = CLAMP(w * h * 12 / 1000, 200, 4000); // ≈ 0.4 bit per pixel at 30 fps
 	g_autofree char *desc = g_strdup_printf(
 		"videoconvertscale add-borders=false ! video/x-raw,width=%d,height=%d ! videoconvert ! "
-		"vp8enc deadline=1 cpu-used=4 end-usage=cq cq-level=4 target-bitrate=4000000 keyframe-max-dist=120 threads=2 ! "
+		"vp8enc deadline=1 cpu-used=4 end-usage=cq cq-level=16 target-bitrate=%d keyframe-max-dist=120 threads=2 ! "
 		"webmmux ! filesink location=\"%s\"",
-		w, h, loc);
+		w, h, kbps * 1000, loc);
 	GError *err = NULL;
 	GstElement *sink = gst_parse_bin_from_description(desc, TRUE, &err);
 	b->pipe = sink ? gst_element_factory_make("playbin", NULL) : NULL;

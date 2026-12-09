@@ -88,9 +88,13 @@ typedef struct Ascii Ascii;
 Ascii *ascii_new(int cell_h, const char *charset);
 void ascii_free(Ascii *a);
 int ascii_cell_w(const Ascii *a);
-// For drawing on the GPU (lnome_wallpaper_v1 text cells): a cell's key (glyph << 15 | rgb555),
-// the number of glyphs, and glyph i's coverage (cell_w × cell_h bytes).
+// A cell's key: glyph << 15 | rgb555 (the colour quantized to 4 bits per channel so noise and
+// compression wobble don't redraw cells, stored as 5-bit fields). This is all a character needs:
+// the GPU path (lnome_wallpaper_v1 text cells) sends exactly these, and the frame cache keeps them.
 uint32_t ascii_cell_key(const Ascii *a, const uint8_t *bgrx);
+// Keys for every pixel of `grid` (row by row, grid->w × grid->h).
+void ascii_keys(const Ascii *a, const Image *grid, uint32_t *keys);
+// The number of glyphs, and glyph i's coverage (cell_w × cell_h bytes).
 int ascii_glyph_count(const Ascii *a);
 const uint8_t *ascii_glyph(const Ascii *a, int i);
 int ascii_cell_h(const Ascii *a);
@@ -98,11 +102,12 @@ int ascii_cell_h(const Ascii *a);
 #define ASCII_UNKNOWN 0xffffffffu
 typedef void (*DamageFn)(void *data, int x, int y, int w, int h);
 
-// One character per pixel of `grid` (cols × rows), drawn into `dst`. `off_x/off_y`: where the
+// One character per key of `keys` (cols × rows), drawn into `dst`. `off_x/off_y`: where the
 // grid starts in `dst` (negative = cropped, positive = centred with black around).
 // `drawn`: what `dst` currently holds (cols*rows keys, ASCII_UNKNOWN = redraw); only cells whose
 // key changed are drawn. `shown`: the frame on screen now; cells that differ from it are passed
 // to `damage` (merged into runs per row) along with cells redrawn in `dst`, and `shown` is
 // updated. Returns how many cells were damaged (0 = nothing to commit).
-int ascii_render(const Ascii *a, const Image *grid, Image *dst, int off_x, int off_y, const char *color,
+int ascii_render(const Ascii *a, const uint32_t *keys, int cols, int rows, Image *dst, int off_x, int off_y,
+	const char *color,
 	gboolean colored_bg, uint32_t *drawn, uint32_t *shown, DamageFn damage, void *data);

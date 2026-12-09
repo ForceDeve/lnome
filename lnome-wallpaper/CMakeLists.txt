@@ -9,7 +9,7 @@ endif()
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(DEPS REQUIRED IMPORTED_TARGET wayland-client gio-2.0 gio-unix-2.0 cairo gstreamer-1.0
-	gstreamer-app-1.0 gstreamer-video-1.0 gstreamer-pbutils-1.0)
+	gstreamer-app-1.0 gstreamer-video-1.0 gstreamer-pbutils-1.0 zlib)
 pkg_get_variable(WL_PROTOCOLS wayland-protocols pkgdatadir)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 

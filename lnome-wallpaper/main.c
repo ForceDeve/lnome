@@ -22,6 +22,7 @@
 
 #include "viewporter-client-protocol.h"
 #include "lnome-wallpaper-v1-client-protocol.h"
+#include <zlib.h>
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 
 // ---- config ---------------------------------------------------------------------------------
@@ -158,7 +159,9 @@ static struct {
 	char *media_uri;  // the uri `media` belongs to
 	Video *video;
 	Bake *bake;
-	GstSample *last;  // the frame being shown
+	GstSample *last;  // the frame being shown (Normal / Dithered; ASCII: its source)
+	uint32_t *keys;   // ASCII: the frame being shown, one key per character (keys_w × keys_h)
+	int keys_w, keys_h;
 	int frame_w, frame_h; // what the decoder delivers
 	Ascii *ascii;
 	Palette *pal;     // dither
@@ -176,9 +179,13 @@ static struct {
 	int st_frames, st_commits;
 	gint64 st_render_us;
 	long st_damage_px, st_screen_px;
-	// Loop cache: the first time through a short animation, keep a copy of every frame; when it
-	// wraps around, stop GStreamer and play the copies (no decoding at all from then on).
-	GPtrArray *fcache;      // GstSample *, in pts order; NULL = not capturing
+	// Loop cache: the first time through an animation, keep a copy of every frame; when it wraps
+	// around, stop GStreamer and play the copies (no decoding at all from then on). ASCII frames
+	// are kept as their character keys, XOR'd with the frame before and zlib'd: a few kB each, so
+	// minutes of video fit where Normal fits seconds.
+	GPtrArray *fcache;      // LoopFrame *, in pts order; NULL = not capturing
+	uint32_t *cap_prev;     // ASCII: keys of the last captured frame
+	guint keys_idx;         // ASCII, playing from the cache: the frame `keys` holds
 	gsize loop_bytes;
 	GstClockTime loop_last; // pts of the last captured frame
 	gboolean cached;        // playing from `loop`
@@ -187,8 +194,6 @@ static struct {
 	gint64 loop_hidden_at;
 	guint loop_idx;
 	guint ascii_gen;    // new font/grid each reload (GPU text cells re-send the font)
-	gboolean busy;      // Normal/Dithered: most of the picture changed last time we checked
-	guint busy_frames;
 } W;
 
 static void schedule_reload(void);
@@ -439,10 +444,10 @@ static long blit_changed(Output *o, Buffer *b, const Image *canvas, int f) {
 // ASCII on lnome's niri: like a text-mode video card. The buffer holds one texel per character
 // cell (glyph << 15 | rgb555), a header and the font; niri's shader draws the characters. A
 // frame costs a few kB of upload instead of a full screen of pixels. Returns damaged screen px.
-static long draw_text_cells(Output *o, const Image *grid, int pw, int ph, const char *color, gboolean *ok) {
+static long draw_text_cells(Output *o, int pw, int ph, const char *color, gboolean *ok) {
 	const Ascii *a = W.ascii;
 	int cw = ascii_cell_w(a), ch = ascii_cell_h(a), n = ascii_glyph_count(a);
-	int gw = grid->w, gh = grid->h;
+	int gw = W.keys_w, gh = W.keys_h;
 	int bw = MAX(MAX(gw, n * cw), 9), bh = 1 + gh + ch;
 	Buffer *b = get_buffer(o, bw, bh);
 	if (!b) {
@@ -487,12 +492,12 @@ static long draw_text_cells(Output *o, const Image *grid, int pw, int ph, const 
 
 	long cells = 0;
 	for (int gy = 0; gy < gh; gy++) {
-		const uint8_t *src = grid->data + (size_t)gy * grid->stride;
+		const uint32_t *src = W.keys + (size_t)gy * gw;
 		uint32_t *row = (uint32_t *)(b->data + (size_t)(1 + gy) * b->stride);
 		uint32_t *held = b->cells + (size_t)gy * gw, *shown = o->shown + (size_t)gy * gw;
 		int first = -1, last = -1;
 		for (int gx = 0; gx < gw; gx++) {
-			uint32_t key = ascii_cell_key(a, src + 4 * gx);
+			uint32_t key = src[gx];
 			gboolean differs = FALSE;
 			if (held[gx] != key) {
 				held[gx] = key;
@@ -520,43 +525,40 @@ static long draw_text_cells(Output *o, const Image *grid, int pw, int ph, const 
 	}
 	if (cells > 0)
 		commit(o, b, FALSE);
-	return cells * cw * ch;
+	return MIN(cells * cw * ch, (long)pw * ph);
 }
 
 // Draws the current frame on `o`. Returns FALSE if it has to wait (buffers busy).
 static gboolean draw_output(Output *o) {
-	if (!W.last) {
+	gboolean ascii = W.cfg.style == STYLE_ASCII;
+	if (ascii ? !W.keys || !W.ascii : !W.last) {
 		if (!W.uri || (W.video && video_failed(W.video)))
 			draw_plain(o);
 		return TRUE;
 	}
 	GstVideoInfo vi;
-	GstCaps *caps = gst_sample_get_caps(W.last);
-	GstBuffer *gb = gst_sample_get_buffer(W.last);
+	GstBuffer *gb = NULL;
 	GstMapInfo map;
-	if (!caps || !gb || !gst_video_info_from_caps(&vi, caps) || !gst_buffer_map(gb, &map, GST_MAP_READ))
-		return TRUE;
-	Image src = {map.data, GST_VIDEO_INFO_WIDTH(&vi), GST_VIDEO_INFO_HEIGHT(&vi), GST_VIDEO_INFO_PLANE_STRIDE(&vi, 0)};
+	Image src = {0};
+	if (!ascii) {
+		GstCaps *caps = gst_sample_get_caps(W.last);
+		gb = gst_sample_get_buffer(W.last);
+		if (!caps || !gb || !gst_video_info_from_caps(&vi, caps) || !gst_buffer_map(gb, &map, GST_MAP_READ))
+			return TRUE;
+		src = (Image){map.data, GST_VIDEO_INFO_WIDTH(&vi), GST_VIDEO_INFO_HEIGHT(&vi), GST_VIDEO_INFO_PLANE_STRIDE(&vi, 0)};
+	}
 	gint64 t0 = g_get_monotonic_time();
 	gboolean ok = TRUE;
 	int pw, ph;
 	phys_size(o, &pw, &ph);
 	W.st_screen_px += (long)pw * ph;
 
-	if (W.cfg.style == STYLE_ASCII) {
+	if (ascii) {
 		int cw = ascii_cell_w(W.ascii), ch = ascii_cell_h(W.ascii);
-		const char *color = W.cfg.ascii_color;
-		Image grid = src;
-		if (!g_strcmp0(color, "palette") && W.pal) {
-			// Characters in the palette's colours: snap the (tiny) grid to it first.
-			grid = (Image){scratch_px((size_t)src.w * src.h * 4), src.w, src.h, src.w * 4};
-			for (int y = 0; y < src.h; y++)
-				memcpy(grid.data + (size_t)y * grid.stride, src.data + (size_t)y * src.stride, (size_t)src.w * 4);
-			effect_dither(&grid, W.pal, "none");
-			color = "true";
-		}
+		// Palette colours are already in the keys.
+		const char *color = !g_strcmp0(W.cfg.ascii_color, "palette") ? "true" : W.cfg.ascii_color;
 		if (W.lw) {
-			W.st_damage_px += draw_text_cells(o, &grid, pw, ph, color, &ok);
+			W.st_damage_px += draw_text_cells(o, pw, ph, color, &ok);
 			goto counted;
 		}
 		set_scaling(o, LNOME_WALLPAPER_V1_SCALING_SMOOTH, 0, 0);
@@ -565,16 +567,16 @@ static gboolean draw_output(Output *o) {
 			ok = FALSE;
 			goto out;
 		}
-		int ncells = src.w * src.h;
+		int ncells = W.keys_w * W.keys_h;
 		if (b->ncells != ncells)
 			cells_reset(&b->cells, &b->ncells, ncells);
 		if (o->nshown != ncells)
 			cells_reset(&o->shown, &o->nshown, ncells);
 		Image dst = {b->data, b->w, b->h, b->stride};
-		int ox = (pw - src.w * cw) / 2, oy = (ph - src.h * ch) / 2;
+		int ox = (pw - W.keys_w * cw) / 2, oy = (ph - W.keys_h * ch) / 2;
 		DamageCtx d = {o, 0};
-		int n = ascii_render(W.ascii, &grid, &dst, ox, oy, color, W.cfg.ascii_bg, b->cells, o->shown,
-			add_damage, &d);
+		int n = ascii_render(W.ascii, W.keys, W.keys_w, W.keys_h, &dst, ox, oy, color, W.cfg.ascii_bg, b->cells,
+			o->shown, add_damage, &d);
 		if (n > 0) {
 			commit(o, b, FALSE);
 			W.st_damage_px += d.px;
@@ -595,15 +597,14 @@ static gboolean draw_output(Output *o) {
 				set_scaling(o, LNOME_WALLPAPER_V1_SCALING_SHARP, (double)pw / k, (double)ph / k);
 			else
 				set_scaling(o, LNOME_WALLPAPER_V1_SCALING_SHARP, 0, 0);
-			Image canvas = {scratch_px((size_t)cw * chh * 4), cw, chh, cw * 4};
+			// Small, so written straight through: checking what changed costs more than the
+			// upload it would save.
+			Image canvas = {b->data, b->w, b->h, b->stride};
 			effect_place(&src, &canvas, W.cfg.fit);
 			if (W.cfg.style == STYLE_DITHER)
 				effect_dither(&canvas, W.pal, W.cfg.dither);
-			long px = blit_changed(o, b, &canvas, 1);
-			if (px > 0) {
-				commit(o, b, FALSE);
-				W.st_damage_px += px * ((long)pw * ph) / ((long)cw * chh);
-			}
+			commit(o, b, TRUE);
+			W.st_damage_px += (long)pw * ph;
 			goto counted;
 		}
 		set_scaling(o, LNOME_WALLPAPER_V1_SCALING_SMOOTH, 0, 0);
@@ -613,12 +614,12 @@ static gboolean draw_output(Output *o) {
 			goto out;
 		}
 		Image dst = {b->data, b->w, b->h, b->stride};
-		// Checking what changed pays off on small canvases (pixel size, low resolution) and calm
-		// pictures; on a big canvas where most of it changes anyway it costs more than it saves
-		// (5 ms instead of 0.5 ms a frame at 1280×800), so then write it straight through and
-		// check again every 30 frames whether it calmed down.
+		// Checking what changed only pays off when we upscale on the CPU (a full-screen buffer
+		// for a small picture). A buffer the size of the picture is written straight through:
+		// checking costs more than it saves (at 1280×800: 5 ms instead of 0.5 ms a frame; at
+		// 320×200 it tripled the CPU of a smooth low-resolution video).
 		gboolean whole = upscale && k <= 1; // sharp at a scale that isn't a whole number
-		gboolean direct = !upscale && (long)cw * chh > 250000 && W.busy && (W.busy_frames++ % 30) != 0;
+		gboolean direct = !upscale;
 		if (whole || direct) {
 			Image canvas = dst;
 			if (whole)
@@ -641,7 +642,6 @@ static gboolean draw_output(Output *o) {
 			if (W.cfg.style == STYLE_DITHER)
 				effect_dither(&canvas, W.pal, W.cfg.dither);
 			long px = blit_changed(o, b, &canvas, upscale ? k : 1);
-			W.busy = px * 10 > (long)b->w * b->h * 7;
 			if (px > 0) {
 				commit(o, b, FALSE);
 				W.st_damage_px += px * ((long)pw * ph) / ((long)b->w * b->h);
@@ -652,7 +652,8 @@ counted:
 	W.st_frames++;
 out:
 	W.st_render_us += g_get_monotonic_time() - t0;
-	gst_buffer_unmap(gb, &map);
+	if (gb)
+		gst_buffer_unmap(gb, &map);
 	if (ok)
 		o->dirty = FALSE;
 	return ok;
@@ -683,8 +684,23 @@ static void mark_all_dirty(void) {
 // 160×45 ASCII grid = 2.9 MB). Longer or bigger ones keep streaming.
 #define LOOP_CACHE_MAX (64u << 20)
 
+typedef struct {
+	GstClockTime pts;
+	GstSample *sample; // Normal / Dithered: a copy of the decoded frame
+	uint8_t *z;        // ASCII: keys XOR the previous frame's, deflated
+	uLong zlen;
+} LoopFrame;
+
+static void loop_frame_free(LoopFrame *f) {
+	if (f->sample)
+		gst_sample_unref(f->sample);
+	g_free(f->z);
+	g_free(f);
+}
+
 static void loop_clear(void) {
 	g_clear_pointer(&W.fcache, g_ptr_array_unref);
+	g_clear_pointer(&W.cap_prev, g_free);
 	W.loop_bytes = 0;
 	W.loop_last = GST_CLOCK_TIME_NONE;
 	W.cached = FALSE;
@@ -692,19 +708,45 @@ static void loop_clear(void) {
 
 static void loop_start(void) {
 	loop_clear();
-	W.fcache = g_ptr_array_new_with_free_func((GDestroyNotify)gst_sample_unref);
+	W.fcache = g_ptr_array_new_with_free_func((GDestroyNotify)loop_frame_free);
 }
 
-// A new frame from the decoder. Returns TRUE when it wrapped around and we switched to the cache.
+// ASCII: the current keys, as a delta from the previous captured frame, deflated.
+static gboolean loop_store_keys(LoopFrame *f) {
+	size_t n = (size_t)W.keys_w * W.keys_h;
+	if (!W.keys || !n)
+		return FALSE;
+	if (!W.cap_prev)
+		W.cap_prev = g_new0(uint32_t, n);
+	uint32_t *delta = (uint32_t *)scratch_px(n * 4);
+	for (size_t i = 0; i < n; i++)
+		delta[i] = W.keys[i] ^ W.cap_prev[i];
+	memcpy(W.cap_prev, W.keys, n * 4);
+	uLong cap = compressBound(n * 4);
+	f->z = g_malloc(cap);
+	f->zlen = cap;
+	if (compress2(f->z, &f->zlen, (const Bytef *)delta, n * 4, 1) != Z_OK)
+		return FALSE;
+	f->z = g_realloc(f->z, MAX(f->zlen, 1));
+	return TRUE;
+}
+
+// A new frame from the decoder, already shown (ASCII: its keys are in W.keys). Returns TRUE when
+// it wrapped around and we switched to the cache.
 static gboolean loop_capture(GstSample *s) {
 	if (!W.fcache)
 		return FALSE;
 	GstBuffer *b = gst_sample_get_buffer(s);
 	GstClockTime pts = b ? GST_BUFFER_PTS(b) : GST_CLOCK_TIME_NONE;
-	if (!GST_CLOCK_TIME_IS_VALID(pts) || (W.fcache->len == 0 && pts > GST_SECOND / 5)) {
-		loop_clear(); // no timestamps, or we didn't see the start: can't loop it ourselves
+	if (!GST_CLOCK_TIME_IS_VALID(pts)) {
+		loop_clear(); // no timestamps: can't loop it ourselves
 		return FALSE;
 	}
+	// Wait for the start of the video; ASCII in learnt palette colours also waits until the
+	// palette is final (the keys hold the colours).
+	gboolean ascii = W.cfg.style == STYLE_ASCII;
+	if (W.fcache->len == 0 && (pts > GST_SECOND / 5 || (ascii && W.hist)))
+		return FALSE;
 	if (W.fcache->len > 0 && pts <= W.loop_last) { // wrapped around: the whole loop is here
 		if (W.fcache->len < 2) {
 			loop_clear();
@@ -718,21 +760,91 @@ static gboolean loop_capture(GstSample *s) {
 		video_free(W.video);
 		W.video = NULL;
 		malloc_trim(0);
+		W.keys_idx = G_MAXUINT;
+		g_clear_pointer(&W.cap_prev, g_free);
+		if (ascii && W.last) {
+			gst_sample_unref(W.last); // from here on only the keys are shown
+			W.last = NULL;
+		}
 		if (W.debug)
 			g_printerr("lnome-wallpaper: loop cached (%u frames, %.1f s, %.1f MB), decoder stopped\n", W.fcache->len,
 				W.loop_len / 1e6, W.loop_bytes / 1048576.0);
 		return TRUE;
 	}
-	W.loop_bytes += gst_buffer_get_size(b);
+	LoopFrame *f = g_new0(LoopFrame, 1);
+	f->pts = pts;
+	if (ascii) {
+		if (!loop_store_keys(f)) {
+			loop_frame_free(f);
+			loop_clear();
+			return FALSE;
+		}
+		W.loop_bytes += f->zlen + sizeof *f;
+	} else {
+		GstBuffer *copy = gst_buffer_copy_deep(b); // the decoder's own buffers go back to its pool
+		f->sample = gst_sample_new(copy, gst_sample_get_caps(s), NULL, NULL);
+		gst_buffer_unref(copy);
+		W.loop_bytes += gst_buffer_get_size(b) + sizeof *f;
+	}
+	g_ptr_array_add(W.fcache, f);
 	if (W.loop_bytes > LOOP_CACHE_MAX) {
 		loop_clear();
 		return FALSE;
 	}
-	GstBuffer *copy = gst_buffer_copy_deep(b); // the decoder's own buffers go back to its pool
-	g_ptr_array_add(W.fcache, gst_sample_new(copy, gst_sample_get_caps(s), NULL, NULL));
-	gst_buffer_unref(copy);
 	W.loop_last = pts;
 	return FALSE;
+}
+
+// ASCII, playing from the cache: rebuild frame i's keys (from frame 0 again after a wrap).
+static void loop_show_keys(guint i) {
+	size_t n = (size_t)W.keys_w * W.keys_h;
+	if (W.keys_idx == G_MAXUINT || i < W.keys_idx) {
+		memset(W.keys, 0, n * 4);
+		W.keys_idx = G_MAXUINT;
+	}
+	uint32_t *delta = (uint32_t *)scratch_px(n * 4);
+	for (guint j = W.keys_idx == G_MAXUINT ? 0 : W.keys_idx + 1; j <= i; j++) {
+		LoopFrame *f = g_ptr_array_index(W.fcache, j);
+		uLongf len = n * 4;
+		if (uncompress((Bytef *)delta, &len, f->z, f->zlen) != Z_OK || len != n * 4)
+			continue;
+		for (size_t k = 0; k < n; k++)
+			W.keys[k] ^= delta[k];
+	}
+	W.keys_idx = i;
+	mark_all_dirty();
+}
+
+static uint32_t *keys_for(int w, int h) {
+	if (!W.keys || W.keys_w != w || W.keys_h != h) {
+		g_free(W.keys);
+		W.keys = g_new0(uint32_t, (size_t)w * h);
+		W.keys_w = w, W.keys_h = h;
+		g_clear_pointer(&W.cap_prev, g_free);
+	}
+	return W.keys;
+}
+
+// ASCII: the characters for a decoded frame (in the palette's colours if asked).
+static void ascii_frame(GstSample *s) {
+	GstVideoInfo vi;
+	GstBuffer *gb = gst_sample_get_buffer(s);
+	GstMapInfo map;
+	if (!W.ascii || !gb || !gst_video_info_from_caps(&vi, gst_sample_get_caps(s)) ||
+	    !gst_buffer_map(gb, &map, GST_MAP_READ))
+		return;
+	Image grid = {map.data, GST_VIDEO_INFO_WIDTH(&vi), GST_VIDEO_INFO_HEIGHT(&vi), GST_VIDEO_INFO_PLANE_STRIDE(&vi, 0)};
+	if (!g_strcmp0(W.cfg.ascii_color, "palette") && W.pal) {
+		// Characters in the palette's colours: snap the (tiny) grid to it first.
+		Image snap = {scratch_px((size_t)grid.w * grid.h * 4), grid.w, grid.h, grid.w * 4};
+		for (int y = 0; y < grid.h; y++)
+			memcpy(snap.data + (size_t)y * snap.stride, grid.data + (size_t)y * grid.stride, (size_t)grid.w * 4);
+		effect_dither(&snap, W.pal, "none");
+		ascii_keys(W.ascii, &snap, keys_for(grid.w, grid.h));
+	} else {
+		ascii_keys(W.ascii, &grid, keys_for(grid.w, grid.h));
+	}
+	gst_buffer_unmap(gb, &map);
 }
 
 static void show_sample(GstSample *s) {
@@ -740,11 +852,13 @@ static void show_sample(GstSample *s) {
 		gst_sample_unref(W.last);
 	W.last = s;
 	learn_palette(s);
+	if (W.cfg.style == STYLE_ASCII)
+		ascii_frame(s);
 	mark_all_dirty();
 }
 
 static gint64 loop_pts(guint i) {
-	return (gint64)(GST_BUFFER_PTS(gst_sample_get_buffer(g_ptr_array_index(W.fcache, i))) / GST_USECOND);
+	return (gint64)(((LoopFrame *)g_ptr_array_index(W.fcache, i))->pts / GST_USECOND);
 }
 
 // Playing from the cache: show the frame for now, then sleep until the next one is due.
@@ -755,7 +869,11 @@ static gboolean loop_tick(void) {
 		i++;
 	if (i != W.loop_idx) {
 		W.loop_idx = i;
-		show_sample(gst_sample_ref(g_ptr_array_index(W.fcache, i)));
+		LoopFrame *f = g_ptr_array_index(W.fcache, i);
+		if (f->sample)
+			show_sample(gst_sample_ref(f->sample));
+		else
+			loop_show_keys(i);
 	}
 	draw_dirty();
 	gint64 next = i + 1 < W.fcache->len ? loop_pts(i + 1) : W.loop_len;
@@ -800,14 +918,13 @@ static gboolean on_tick(gpointer _) {
 			GstCaps *caps = gst_sample_get_caps(s);
 			if (caps && gst_video_info_from_caps(&vi, caps) && GST_VIDEO_INFO_WIDTH(&vi) == W.frame_w &&
 			    GST_VIDEO_INFO_HEIGHT(&vi) == W.frame_h) {
+				show_sample(s);
 				if (loop_capture(s)) {
-					gst_sample_unref(s);
 					// The cache runs its own timer from here (this tick's source goes away
 					// by returning REMOVE; loop_tick sets the next one).
 					W.tick = 0;
 					return loop_tick();
 				}
-				show_sample(s);
 			} else {
 				gst_sample_unref(s);
 			}
@@ -816,11 +933,10 @@ static gboolean on_tick(gpointer _) {
 	draw_dirty();
 
 	// A still picture is on every screen: drop the decoder and the frame (nothing to redo).
-	if (W.video && video_done(W.video) && W.last && all_drawn()) {
+	if (W.video && video_done(W.video) && (W.last || W.keys) && all_drawn()) {
 		video_free(W.video);
 		W.video = NULL;
-		gst_sample_unref(W.last);
-		W.last = NULL;
+		g_clear_pointer(&W.last, gst_sample_unref);
 		if (W.tick) {
 			g_source_remove(W.tick);
 			W.tick = 0;
@@ -1043,6 +1159,8 @@ static void stop_playback(void) {
 		gst_sample_unref(W.last);
 		W.last = NULL;
 	}
+	g_clear_pointer(&W.keys, g_free);
+	W.keys_w = W.keys_h = 0;
 	ascii_free(W.ascii);
 	palette_free(W.pal);
 	W.pal = NULL;
@@ -1132,7 +1250,7 @@ static gboolean reload(gpointer _) {
 		g_autofree char *path = g_filename_from_uri(W.uri, NULL, NULL);
 		GStatBuf st;
 		if (path && g_stat(path, &st) == 0) {
-			g_autofree char *keytext = g_strdup_printf("v2|%s|%lld|%lld|%dx%d", path, (long long)st.st_size,
+			g_autofree char *keytext = g_strdup_printf("v3|%s|%lld|%lld|%dx%d", path, (long long)st.st_size,
 				(long long)st.st_mtime, W.frame_w, W.frame_h);
 			g_autofree char *key = g_compute_checksum_for_string(G_CHECKSUM_SHA1, keytext, -1);
 			g_autofree char *dir = bake_dir();

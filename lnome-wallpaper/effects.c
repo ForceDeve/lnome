@@ -512,8 +512,16 @@ const uint8_t *ascii_glyph(const Ascii *a, int i) {
 	return a->glyphs + (size_t)a->cw * a->ch * i;
 }
 
-int ascii_render(const Ascii *a, const Image *grid, Image *dst, int off_x, int off_y, const char *color,
-	gboolean colored_bg, uint32_t *drawn, uint32_t *shown, DamageFn damage, void *data) {
+void ascii_keys(const Ascii *a, const Image *grid, uint32_t *keys) {
+	for (int y = 0; y < grid->h; y++) {
+		const uint8_t *row = grid->data + (size_t)y * grid->stride;
+		for (int x = 0; x < grid->w; x++)
+			*keys++ = ascii_cell_key(a, row + 4 * x);
+	}
+}
+
+int ascii_render(const Ascii *a, const uint32_t *keys, int cols, int rows, Image *dst, int off_x, int off_y,
+	const char *color, gboolean colored_bg, uint32_t *drawn, uint32_t *shown, DamageFn damage, void *data) {
 	uint32_t mono = 0;
 	if (!g_strcmp0(color, "green"))
 		mono = 0x33ff66;
@@ -528,26 +536,19 @@ int ascii_render(const Ascii *a, const Image *grid, Image *dst, int off_x, int o
 			memset(dst->data + (size_t)y * dst->stride, 0, (size_t)dst->w * 4);
 
 	int changed = 0;
-	for (int gy = 0; gy < grid->h; gy++) {
+	for (int gy = 0; gy < rows; gy++) {
 		int y0 = off_y + gy * a->ch;
 		if (y0 + a->ch <= 0 || y0 >= dst->h)
 			continue;
-		const uint8_t *row = grid->data + (size_t)gy * grid->stride;
 		// One damage rectangle per text row (first to last changed cell): a few dozen rectangles a
 		// frame instead of hundreds, which is what the compositor's damage tracking likes.
 		int first = -1, last = -1;
-		for (int gx = 0; gx < grid->w; gx++) {
+		for (int gx = 0; gx < cols; gx++) {
 			gboolean differs = FALSE;
 			int x0 = off_x + gx * a->cw;
 			if (x0 + a->cw > 0 && x0 < dst->w) {
-				const uint8_t *c = row + 4 * gx;
-				// Glyph from the luminance; colour quantized to 4 bits per channel so noise and
-				// compression wobble don't redraw cells (stored as 5-bit fields).
-#define Q(v) ((uint32_t)(((v) >> 4) << 1 | ((v) >> 7)))
-				uint32_t gi = (uint32_t)(luma(c) * a->n / 256);
-				uint32_t key = gi << 15 | Q(c[2]) << 10 | Q(c[1]) << 5 | Q(c[0]);
-#undef Q
-				size_t i = (size_t)gy * grid->w + gx;
+				size_t i = (size_t)gy * cols + gx;
+				uint32_t key = keys[i];
 				// Damage what changes on screen, and what changed in this buffer since it was last
 				// on screen (the compositor may keep a texture per buffer and update only damage).
 				if (drawn[i] != key) {
