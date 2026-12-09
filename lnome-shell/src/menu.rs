@@ -5,7 +5,7 @@ use tiny_skia::{FillRule, Pixmap, PixmapPaint, Rect, Stroke, Transform};
 
 use crate::dock::{paint, rounded_rect, MenuAction};
 use crate::text::{self, Line};
-use crate::theme;
+use crate::style;
 
 const ROW_H: f32 = 34.;
 const PAD: f32 = 6.;
@@ -27,7 +27,7 @@ pub fn layout(entries: Vec<(String, MenuAction)>, scale: u32) -> (Vec<(Line, Men
     let rows: Vec<(Line, MenuAction)> = entries
         .into_iter()
         .filter_map(|(label, action)| {
-            text::render(&label, FONT, theme::text(), false, scale as f32).map(|l| (l, action))
+            text::render(&label, FONT, style::ink(), false, scale as f32).map(|l| (l, action))
         })
         .collect();
     let text_w = rows.iter().map(|(l, _)| l.width).fold(0., f32::max);
@@ -64,20 +64,21 @@ impl Menu {
         let s = scale as f32;
         let mut pm = Pixmap::new(self.width * scale, self.height * scale)?;
         let t = Transform::from_scale(s, s);
-        let bg = Rect::from_xywh(0.5, 0.5, self.width as f32 - 1., self.height as f32 - 1.)?;
-        let bg = rounded_rect(bg, 12.);
-        pm.fill_path(&bg, &paint(theme::surface(245)), FillRule::Winding, t, None);
+        let full = Rect::from_xywh(0.5, 0.5, self.width as f32 - 1., self.height as f32 - 1.)?;
+        let bg = rounded_rect(full, 12.);
+        // In the bar style (lnome Settings → Bar Style), like the dock it comes from.
+        style::popup(&mut pm, t, full, full, 12.);
         let stroke = Stroke {
             width: 1.,
             ..Default::default()
         };
-        pm.stroke_path(&bg, &paint(theme::tint(40)), &stroke, t, None);
+        pm.stroke_path(&bg, &paint(style::ink_tint(40)), &stroke, t, None);
 
         for (i, (line, _)) in self.rows.iter().enumerate() {
             let y = PAD + i as f32 * ROW_H;
             if self.hover == Some(i) {
                 let r = Rect::from_xywh(PAD, y, self.width as f32 - 2. * PAD, ROW_H)?;
-                pm.fill_path(&rounded_rect(r, 8.), &paint(theme::tint(34)), FillRule::Winding, t, None);
+                pm.fill_path(&rounded_rect(r, 8.), &paint(style::ink_tint(34)), FillRule::Winding, t, None);
             }
             let ty = y + (ROW_H - line.height) / 2.;
             pm.draw_pixmap(

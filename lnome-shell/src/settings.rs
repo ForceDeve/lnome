@@ -12,6 +12,8 @@ pub struct Settings {
     pub dock_running_dots: bool,
     pub topbar: bool,
     pub topbar_reserve: bool,
+    /// With `topbar_reserve` off: hide like the dock while a window is under the pills.
+    pub topbar_hide: bool,
     pub clock: bool,
     pub clock_24h: bool,
     pub clock_seconds: bool,
@@ -88,6 +90,7 @@ impl Settings {
             dock_running_dots: b("dock.running-dots", true),
             topbar: b("topbar.enabled", true),
             topbar_reserve: b("topbar.reserve-space", true),
+            topbar_hide: b("topbar.hide-over-windows", true),
             clock: b("topbar.clock", true),
             clock_24h: b("topbar.clock-24h", true),
             clock_seconds: b("topbar.clock-seconds", false),

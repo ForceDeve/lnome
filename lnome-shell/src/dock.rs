@@ -294,7 +294,7 @@ impl Dock {
         if style::get().shape == style::Shape::Fade {
             // The whole left edge, fading out by the surface's right side (no hard cut).
             if let Some(area) = Rect::from_xywh(0., 0., SURFACE_W as f32, surface_h as f32) {
-                style::band(pm, t, area, style::Kind::Dock, self.pointer);
+                style::band(pm, t, area, style::Kind::Dock, self.pointer, &[l.panel]);
             }
         } else {
             style::surface(pm, t, l.panel, style::Kind::Dock, false, self.pointer);

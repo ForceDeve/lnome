@@ -442,18 +442,26 @@ impl Status {
         }
     }
 
+    /// Draws the bar into `pm` (physical pixels; `width` is logical): the pills, and with the Fade
+    /// shape the band under them, strongest where the pills are.
     pub fn draw(&mut self, pm: &mut Pixmap, scale: u32, width: u32) {
+        self.draw_pills(pm, scale, width);
+        if self.cfg.topbar && style::get().shape == style::Shape::Fade {
+            let s = scale as f32;
+            if let Some(area) = Rect::from_xywh(0., 0., width as f32, STRIP_H as f32) {
+                let spots = self.pill_rects();
+                style::band_under(pm, Transform::from_scale(s, s), area, style::Kind::Pill, self.pointer, &spots);
+            }
+        }
+    }
+
+    fn draw_pills(&mut self, pm: &mut Pixmap, scale: u32, width: u32) {
         let s = scale as f32;
         let t = Transform::from_scale(s, s);
         self.segs.clear();
         self.pill_rect = None;
         if !self.cfg.topbar {
             return;
-        }
-        if style::get().shape == style::Shape::Fade {
-            if let Some(area) = Rect::from_xywh(0., 0., width as f32 / s, STRIP_H as f32) {
-                style::band(pm, t, area, style::Kind::Pill, self.pointer);
-            }
         }
         // Centre: date and/or time (lnome Settings → Top Bar), with the notifications' dot; or
         // the notifications' own pill just right of the clock, which stays centred.

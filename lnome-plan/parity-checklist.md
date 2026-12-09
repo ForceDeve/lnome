@@ -143,6 +143,14 @@ dock side/size, the cost view.
     bar colour or an own colour (colour blend: keeps shine and texture). The Fade dock is a full-height
     strip (was a rounded blob). Cost: each surface's static part is cached, only the light layer is
     redrawn on pointer motion; the Material list shows measured times (`style::tests::cost`).
+    The pop-ups opened from the bar (quick settings, notification list, notification pop-ups) and the
+    dock's app menus take the same shape, material, tint and text colour (`style::popup`). The Fade band
+    is strongest around where the pills / dock panel would be and fades out along the edge too.
+    Top bar over windows (2026-12-09), Settings → Top Bar → "Hide when a window is under it" (with "Keep
+    windows below it" off): slides away like the dock while a window on its output reaches under a pill,
+    so the pills don't cover window buttons; the top edge, or opening one of its pop-ups, brings it back
+    (`lnome-shell/src/cover.rs`). niri now reports tiled windows' positions over IPC too (where the view
+    is going, so scrolling sends no per-frame events).
     Cursor (2026-12-09), Settings → Cursor: glow (size, brightness, theme accent or own colour) and shadow
     (darkness, distance, softness), drawn by niri (`src/cursor_fx.rs`, `cursor { glow {} shadow {} }`).
     The shadow is only for cursor-theme cursors, not for cursors apps draw themselves.

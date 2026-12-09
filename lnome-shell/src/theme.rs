@@ -164,6 +164,8 @@ fn faded(a: u8) -> u8 {
 }
 
 /// Pop-up background (quick settings, notifications, menus), see-through as the theme says.
+// Unused since pop-ups draw in the bar style (style::popup); kept as the theme role.
+#[allow(dead_code)]
 pub fn surface(a: u8) -> Color {
     rgba(get().bg, faded(a))
 }

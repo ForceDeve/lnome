@@ -6,6 +6,7 @@
 
 mod appgrid;
 mod apps;
+mod cover;
 mod dock;
 mod icons;
 mod ipc;
@@ -69,6 +70,8 @@ const ANIM: Duration = Duration::from_millis(160);
 /// How long the dock stays after the pointer leaves it.
 /// Width of the invisible strip at the screen edge that reveals the hidden dock.
 const TRIGGER_W: i32 = 2;
+/// The hidden top bar's strip along the top edge that brings it back.
+const BAR_TRIGGER_H: i32 = 2;
 
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
@@ -104,6 +107,17 @@ struct Shell {
     status_layer: LayerSurface,
     status_width: u32,
     status_configured: bool,
+    /// Windows and workspaces, to know when one reaches under the top bar (cover.rs).
+    cover: cover::Cover,
+    /// The top bar hiding like the dock while a window is under its pills (`update_bar`): how far
+    /// it's shown (0..1), where it's going, the slide's last step and timer, the hide timer.
+    bar_shown: f32,
+    bar_want: bool,
+    bar_tick: Option<Instant>,
+    bar_anim: Option<RegistrationToken>,
+    bar_hide_timer: Option<RegistrationToken>,
+    /// The output the top bar is on (its surface's enter event), for when niri chose it.
+    bar_output: Option<String>,
     qh: QueueHandle<Shell>,
     handle: LoopHandle<'static, Shell>,
 
@@ -247,8 +261,12 @@ fn main() -> anyhow::Result<()> {
     handle
         .insert_source(rx, |event, _, shell: &mut Shell| {
             if let channel::Event::Msg(ev) = event {
+                let cover_changed = shell.cover.on_event(&ev);
                 if shell.status.on_event(&ev) {
                     shell.draw_status();
+                }
+                if cover_changed {
+                    shell.update_bar();
                 }
                 if shell.dock.on_event(ev) {
                     shell.hover = shell.pointer_pos.and_then(|(x, y)| shell.dock.hit(shell.height, x, y));
@@ -347,6 +365,13 @@ fn main() -> anyhow::Result<()> {
         status_layer,
         status_width: 0,
         status_configured: false,
+        cover: cover::Cover::default(),
+        bar_shown: 1.,
+        bar_want: true,
+        bar_tick: None,
+        bar_anim: None,
+        bar_hide_timer: None,
+        bar_output: None,
         qh: qh.clone(),
         handle,
         configured: false,
@@ -750,6 +775,88 @@ impl Shell {
         }
     }
 
+    /// Whether the top bar hides while a window is under it: lnome Settings → Top Bar, only with
+    /// "Keep windows below it" off (else no window gets there).
+    fn bar_autohides(&self) -> bool {
+        self.settings.topbar && self.settings.topbar_hide && !reserve_top(&self.settings)
+    }
+
+    /// Whether a window on the bar's output reaches under one of its pills.
+    fn bar_covered(&self) -> bool {
+        let output = self.placed_on.clone().or_else(|| self.bar_output.clone());
+        self.cover.covers(output.as_deref(), &self.status.pill_rects())
+    }
+
+    fn bar_should_hide(&self) -> bool {
+        self.bar_autohides()
+            && self.status.pointer.is_none()
+            && self.quick.open.is_none()
+            && self.center.open.is_none()
+            && self.bar_covered()
+    }
+
+    /// Hides the top bar (after the dock's hide delay, so a window passing by doesn't flash it)
+    /// while a window is under its pills, so they don't sit on its close and minimise buttons; shows
+    /// it when the pointer touches the top edge, a pop-up of it opens, or nothing is under it.
+    fn update_bar(&mut self) {
+        if !self.bar_should_hide() {
+            if let Some(token) = self.bar_hide_timer.take() {
+                self.handle.remove(token);
+            }
+            self.set_bar(true);
+        } else if self.bar_want && self.bar_hide_timer.is_none() {
+            self.bar_hide_timer = self
+                .handle
+                .insert_source(Timer::from_duration(self.settings.dock_hide_delay), |_, _, shell: &mut Shell| {
+                    shell.bar_hide_timer = None;
+                    if shell.bar_should_hide() {
+                        shell.set_bar(false);
+                    }
+                    TimeoutAction::Drop
+                })
+                .ok();
+        }
+    }
+
+    /// `update_bar` from the event loop, once the caller has finished closing a pop-up.
+    fn update_bar_later(&mut self) {
+        let _ = self.handle.insert_idle(|shell: &mut Shell| shell.update_bar());
+    }
+
+    fn set_bar(&mut self, show: bool) {
+        if self.bar_want == show {
+            return;
+        }
+        self.bar_want = show;
+        self.bar_tick = Some(Instant::now());
+        self.animate_bar();
+    }
+
+    /// One step of the top bar's slide (as long as the dock's), then the next in a frame's time.
+    fn animate_bar(&mut self) {
+        let now = Instant::now();
+        let dt = self.bar_tick.map_or(0., |t| (now - t).as_secs_f32());
+        self.bar_tick = Some(now);
+        let target = if self.bar_want { 1. } else { 0. };
+        let step = dt / ANIM.as_secs_f32();
+        self.bar_shown = if self.bar_shown < target {
+            (self.bar_shown + step).min(target)
+        } else {
+            (self.bar_shown - step).max(target)
+        };
+        self.draw_status();
+        if self.bar_shown != target && self.bar_anim.is_none() {
+            self.bar_anim = self
+                .handle
+                .insert_source(Timer::from_duration(Duration::from_millis(16)), |_, _, shell: &mut Shell| {
+                    shell.bar_anim = None;
+                    shell.animate_bar();
+                    TimeoutAction::Drop
+                })
+                .ok();
+        }
+    }
+
     /// Applies a changed settings.ini (lnome Settings writes it on every change).
     fn reload_settings(&mut self) {
         let new = settings::Settings::load();
@@ -787,6 +894,7 @@ impl Shell {
         self.status_layer.set_exclusive_zone(if reserve_top(&new) { status::STRIP_H as i32 } else { 0 });
         self.status_layer.commit();
         self.draw_status();
+        self.update_bar();
         self.input_is_panel = None;
         self.redraw_if_visible();
     }
@@ -893,6 +1001,7 @@ impl Shell {
 
     /// The popup is gone (collapsed, or dismissed by the compositor).
     fn quick_gone(&mut self) {
+        self.update_bar_later();
         self.quick.destroyed();
         if !self.center.is_open() {
             self.status_layer.set_keyboard_interactivity(KeyboardInteractivity::None);
@@ -1096,6 +1205,7 @@ impl Shell {
     }
 
     fn center_gone(&mut self) {
+        self.update_bar_later();
         self.center.destroyed();
         if !self.quick.is_open() {
             self.status_layer.set_keyboard_interactivity(KeyboardInteractivity::None);
@@ -1105,6 +1215,9 @@ impl Shell {
     }
 
     fn draw_center(&mut self) {
+        if self.center.open.is_some() && !self.bar_want {
+            self.set_bar(true);
+        }
         let scale = self.scale;
         let Some(open) = &mut self.center.open else { return };
         if !open.configured {
@@ -1181,6 +1294,9 @@ impl Shell {
     }
 
     fn draw_quick(&mut self) {
+        if self.quick.open.is_some() && !self.bar_want {
+            self.set_bar(true);
+        }
         let scale = self.scale;
         let Some(open) = &mut self.quick.open else { return };
         if !open.configured {
@@ -1281,6 +1397,17 @@ impl Shell {
         let (w, h) = (self.status_width, status::STRIP_H);
         let Some(mut pm) = Pixmap::new(w * s, h * s) else { return };
         self.status.draw(&mut pm, s, w);
+        // Sliding up out of view (`update_bar`): the strip moves up by whole pixels.
+        if self.bar_shown < 1. {
+            let e = 1. - (1. - self.bar_shown).powi(3);
+            let row = (w * s * 4) as usize;
+            let data = pm.data_mut();
+            let rows = data.len() / row.max(1);
+            let dy = ((((1. - e) * h as f32) * s as f32).round() as usize).min(rows);
+            data.copy_within(dy * row.., 0);
+            let len = data.len();
+            data[len - dy * row..].fill(0);
+        }
         let (pw, ph) = (pm.width(), pm.height());
         let Ok((buffer, canvas)) =
             self.pool.create_buffer(pw as i32, ph as i32, pw as i32 * 4, wl_shm::Format::Argb8888)
@@ -1291,10 +1418,18 @@ impl Shell {
             dst.copy_from_slice(&[src[2], src[1], src[0], src[3]]);
         }
         let surface = self.status_layer.wl_surface();
-        // Only the pills take input; clicks elsewhere on the strip go through.
+        // Only the pills take input; clicks elsewhere on the strip go through. Hidden over a window:
+        // only the top edge, which brings it back; shown over one: the whole strip, so moving from
+        // pill to pill doesn't count as leaving.
         if let Ok(region) = Region::new(&self.compositor) {
-            for r in self.status.pill_rects() {
-                region.add(r.left() as i32, r.top() as i32, r.width().ceil() as i32, r.height().ceil() as i32);
+            if self.bar_autohides() && !self.bar_want {
+                region.add(0, 0, w as i32, BAR_TRIGGER_H);
+            } else if self.bar_autohides() && self.bar_covered() {
+                region.add(0, 0, w as i32, h as i32);
+            } else {
+                for r in self.status.pill_rects() {
+                    region.add(r.left() as i32, r.top() as i32, r.width().ceil() as i32, r.height().ceil() as i32);
+                }
             }
             surface.set_input_region(Some(region.wl_region()));
         }
@@ -1413,7 +1548,12 @@ impl CompositorHandler for Shell {
         self.draw();
     }
 
-    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, output: &wl_output::WlOutput) {
+        if surface == self.status_layer.wl_surface() {
+            self.bar_output = self.outputs.info(output).and_then(|i| i.name);
+            self.update_bar();
+        }
+    }
 
     fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
 }
@@ -1737,6 +1877,9 @@ impl PointerHandler for Shell {
                     self.draw_status();
                 } else if moved && style::follows_pointer() {
                     self.draw_status();
+                }
+                if matches!(ev.kind, PointerEventKind::Enter { .. } | PointerEventKind::Leave { .. }) {
+                    self.update_bar();
                 }
                 continue;
             }

@@ -2418,14 +2418,24 @@ impl<W: LayoutElement> ScrollingSpace<W> {
     }
 
     pub fn tiles_with_ipc_layouts(&self) -> impl Iterator<Item = (&Tile<W>, WindowLayout)> {
+        // lnome: tiled windows get a position in the workspace view too (lnome-shell hides its
+        // top bar while a window is under it). Where the view is going, not where it is mid-
+        // animation, so a scroll doesn't send a layout change every frame.
+        let scale = self.scale;
+        let view_x = self.target_view_pos();
+        let col_xs: Vec<f64> = self.column_xs(self.data.iter().copied()).collect();
         self.columns
             .iter()
             .enumerate()
             .flat_map(move |(col_idx, col)| {
-                col.tiles().enumerate().map(move |(tile_idx, (tile, _))| {
+                let col_x = col_xs[col_idx];
+                col.tiles().enumerate().map(move |(tile_idx, (tile, tile_off))| {
+                    let pos = Point::from((col_x - view_x, 0.)) + tile_off;
+                    let pos = pos.to_physical_precise_round(scale).to_logical(scale);
                     let layout = WindowLayout {
                         // Our indices are 1-based, consistent with the actions.
                         pos_in_scrolling_layout: Some((col_idx + 1, tile_idx + 1)),
+                        tile_pos_in_workspace_view: Some(pos.into()),
                         ..tile.ipc_layout_template()
                     };
                     (tile, layout)

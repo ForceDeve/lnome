@@ -51,6 +51,10 @@ const Option OPTIONS[] = {
 	{"topbar", "enabled", OPT_BOOL, "true", 0, 0, 0, "Show the top bar", "Clock and status pills", NULL, "Top bar", NULL},
 	{"topbar", "reserve-space", OPT_BOOL, "true", 0, 0, 0, "Keep windows below it",
 	 "Off: maximized windows go under the pills", NULL, "Top bar", "topbar.enabled"},
+	{"topbar", "hide-over-windows", OPT_BOOL, "true", 0, 0, 0, "Hide when a window is under it",
+	 "Like the dock: slides away while a window reaches under the pills, so they don't sit on its close and "
+	 "minimise buttons. Touch the top edge to bring it back",
+	 NULL, "Top bar", "topbar.enabled=true&topbar.reserve-space=false"},
 	{"topbar", "clock", OPT_BOOL, "true", 0, 0, 0, "Time", NULL, NULL, "Clock", "topbar.enabled"},
 	{"topbar", "clock-24h", OPT_BOOL, "true", 0, 0, 0, "24-hour time", "Off: 8:05 PM", NULL, "Clock", "topbar.clock"},
 	{"topbar", "clock-seconds", OPT_BOOL, "false", 0, 0, 0, "Seconds", NULL, NULL, "Clock", "topbar.clock"},

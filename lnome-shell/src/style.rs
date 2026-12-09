@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use std::sync::RwLock;
 
 use tiny_skia::{
-    Color, FillRule, GradientStop, LinearGradient, Mask, MaskType, Paint, Path, PathBuilder, Pixmap, Point, PremultipliedColorU8, Rect, Shader, SpreadMode, Stroke, Transform,
+    Color, FillRule, GradientStop, LinearGradient, Mask, Paint, Path, PathBuilder, Pixmap, Point, PremultipliedColorU8, Rect, Shader, SpreadMode, Stroke, Transform,
 };
 
 use crate::dock::rounded_rect;
@@ -182,6 +182,9 @@ pub fn set(s: Style) -> bool {
 pub enum Kind {
     Pill,
     Dock,
+    /// A pop-up from a pill or the dock (quick settings, notifications, the dock's menus): drawn
+    /// like a pill (horizontal), denser so its text reads over windows.
+    Popup,
 }
 
 /// Does the look change with the pointer (redraw on motion)?
@@ -202,6 +205,34 @@ pub fn ink() -> [u8; 4] {
         Material::Metal => [26, 28, 32, 255],
         Material::Holo if st.holo == Holo::Cd => [26, 28, 32, 255],
         _ => theme::text(),
+    }
+}
+
+/// Dark ink on the light materials (gold, brushed metal, CD), else `None`: the theme's text colours.
+fn dark_ink() -> Option<[u8; 3]> {
+    let st = get();
+    match st.material {
+        Material::Gold => Some([52, 34, 4]),
+        Material::Metal => Some([26, 28, 32]),
+        Material::Holo if st.holo == Holo::Cd => Some([26, 28, 32]),
+        _ => None,
+    }
+}
+
+/// Faint text (hints, times) on the surfaces and their pop-ups.
+pub fn ink_dim() -> [u8; 4] {
+    match get().material {
+        Material::Gold => [120, 92, 36, 255],
+        Material::Metal | Material::Holo if dark_ink().is_some() => [92, 94, 100, 255],
+        _ => theme::text_dim(),
+    }
+}
+
+/// The text colour at alpha `a`: boxes, dividers and hover shades on the pop-ups.
+pub fn ink_tint(a: u8) -> Color {
+    match dark_ink() {
+        Some(c) => Color::from_rgba8(c[0], c[1], c[2], a),
+        None => theme::tint(a),
     }
 }
 
@@ -289,6 +320,8 @@ struct Key {
     style: Style,
     theme: theme::Theme,
     hover: bool,
+    /// The Fade band's spots (see `band`), hashed.
+    spots: u64,
 }
 
 /// A surface's base layer, drawn once: its own pixmap in pixel coordinates (`origin` is where its
@@ -319,22 +352,239 @@ pub fn surface(pm: &mut Pixmap, t: Transform, r: Rect, kind: Kind, hover: bool, 
         }
         return;
     }
-    draw_cached(pm, t, r, kind, false, hover, pointer);
+    draw_cached(pm, t, r, kind, None, hover, pointer);
 }
 
 /// The Fade shape's band in `area`: the material, fading out away from the screen edge (the top for
-/// the bar, the left for the dock).
-pub fn band(pm: &mut Pixmap, t: Transform, area: Rect, kind: Kind, pointer: Option<(f32, f32)>) {
-    draw_cached(pm, t, area, kind, true, false, pointer);
+/// the bar, the left for the dock), strongest around `spots` (where the pills or the dock's panel
+/// would be) and softening away from them along the edge. No spots: even along the whole edge.
+pub fn band(pm: &mut Pixmap, t: Transform, area: Rect, kind: Kind, pointer: Option<(f32, f32)>, spots: &[Rect]) {
+    draw_cached(pm, t, area, kind, Some(spots), false, pointer);
+}
+
+/// `band` under what's already in `pm` (the bar draws its pills first: they are the spots).
+pub fn band_under(pm: &mut Pixmap, t: Transform, area: Rect, kind: Kind, pointer: Option<(f32, f32)>, spots: &[Rect]) {
+    let Some(mut under) = Pixmap::new(pm.width(), pm.height()) else { return };
+    band(&mut under, t, area, kind, pointer, spots);
+    blend_over(&mut under, 0, 0, pm);
+    *pm = under;
+}
+
+fn hash_spots(spots: &[Rect]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for r in spots {
+        for v in [r.left(), r.top(), r.right(), r.bottom()] {
+            h = (h ^ v.to_bits() as u64).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h
+}
+
+/// The cached surface for `key` (drawn now if it isn't), passed to `f`.
+fn cached<R>(key: Key, r: Rect, kind: Kind, spots: &[Rect], st: &Style, th: &theme::Theme, f: impl FnOnce(&mut Cached) -> R) -> Option<R> {
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let i = match cache.iter().position(|c| c.key == key) {
+            Some(i) => i,
+            None => {
+                let c = build(key, r, kind, spots, st, th)?;
+                // Two outputs' bars and docks, with and without hover, pop-ups: a couple of dozen.
+                if cache.len() >= 32 {
+                    cache.remove(0);
+                }
+                cache.push(c);
+                cache.len() - 1
+            }
+        };
+        Some(f(&mut cache[i]))
+    })
+}
+
+/// A pop-up's background in the bar style (quick settings, the notification list and pop-ups, the
+/// dock's menus), so it matches the pill or dock it comes from. The material is drawn once for the
+/// pop-up's whole size `full` and cached; `r` is where its shape is now (the open animation grows
+/// it out of the pill) and `radius` the corners of the rounded shapes.
+pub fn popup(pm: &mut Pixmap, t: Transform, full: Rect, r: Rect, radius: f32) {
+    let st = get();
+    let th = theme::get();
+    let key = Key {
+        band: false,
+        kind: Kind::Popup,
+        rect: [full.left(), full.top(), full.width(), full.height()],
+        sx: t.sx,
+        sy: t.sy,
+        style: st,
+        theme: th,
+        hover: false,
+        spots: 0,
+    };
+    let Some(mut mask) = Mask::new(pm.width(), pm.height()) else { return };
+    let path = popup_path(r, st.shape, radius);
+    mask.fill_path(&path, FillRule::Winding, true, t);
+    let dry = st.shape == Shape::Brush && st.brush == Brush::Dry;
+    if dry {
+        dry_brush(&mut mask, t, r, Kind::Popup);
+    }
+    if st.shape == Shape::Angular {
+        if let Some(back) = Rect::from_xywh(r.left() + 3., r.top() + 2.5, r.width(), r.height()) {
+            let mut outside = mask.clone();
+            outside.invert();
+            pm.fill_path(&popup_path(back, st.shape, radius), &solid(theme::accent(255)), FillRule::Winding, t, Some(&outside));
+        }
+    }
+    cached(key, full, Kind::Popup, &[], &st, &th, |c| {
+        let (ox, oy) = (t.tx.round() as i32 + c.origin.0, t.ty.round() as i32 + c.origin.1);
+        blend_masked(pm, ox, oy, &c.base, &mask);
+    });
+    if !dry {
+        rim(pm, t, r, &path, st.material);
+    }
+    if st.shape == Shape::Angular {
+        stroke(pm, t, &path, &solid(theme::tint(235)), 1.5);
+    }
+}
+
+/// A pop-up's outline for `shape`: pills and the Fade shape get rounded corners of `radius`.
+fn popup_path(r: Rect, shape: Shape, radius: f32) -> Path {
+    let short = r.width().min(r.height());
+    let (l, top, rt, b) = (r.left(), r.top(), r.right(), r.bottom());
+    match shape {
+        Shape::Pill | Shape::Fade => rounded_rect(r, radius.min(short / 2.)),
+        Shape::Square => rounded_rect(r, 4f32.min(short / 2.)),
+        Shape::Chamfer => {
+            let c = (short * 0.3).min(14.);
+            poly(&[(l + c, top), (rt, top), (rt, b - c), (rt - c, b), (l, b), (l, top + c)])
+        }
+        Shape::Angular => {
+            let k = (short * 0.36).min(10.);
+            poly(&[(l + k, top + 1.), (rt, top), (rt - k, b), (l, b - 0.5)])
+        }
+        Shape::Brush => brush_box(r),
+    }
+}
+
+/// A painted box: a rectangle with cut corners whose edges wobble like a wide brush's.
+fn brush_box(r: Rect) -> Path {
+    let mut rng = Rng::new(r);
+    let c = 8f32.min(r.width() / 2.).min(r.height() / 2.);
+    let (l, top, rt, b) = (r.left(), r.top(), r.right(), r.bottom());
+    let sides = [
+        ((l + c, top), (rt - c, top), (0., 1.)),
+        ((rt, top + c), (rt, b - c), (-1., 0.)),
+        ((rt - c, b), (l + c, b), (0., -1.)),
+        ((l, b - c), (l, top + c), (1., 0.)),
+    ];
+    let mut pts = Vec::new();
+    for ((x0, y0), (x1, y1), (nx, ny)) in sides {
+        let len = ((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)).sqrt();
+        let n = (len / 9.).ceil().max(1.) as usize;
+        for i in 0..=n {
+            let u = i as f32 / n as f32;
+            // Inwards only, so the box stays inside `r`.
+            let j = rng.f() * 2.2;
+            pts.push((x0 + (x1 - x0) * u + nx * j, y0 + (y1 - y0) * u + ny * j));
+        }
+    }
+    poly(&pts)
+}
+
+/// `src` over `dst` like `blend_over`, its alpha times `mask` (which is `dst`'s size).
+fn blend_masked(dst: &mut Pixmap, ox: i32, oy: i32, src: &Pixmap, mask: &Mask) {
+    if mask.width() != dst.width() || mask.height() != dst.height() {
+        return;
+    }
+    let (dw, dh) = (dst.width() as i32, dst.height() as i32);
+    let (sw, sh) = (src.width() as i32, src.height() as i32);
+    let (xs, xe) = (0.max(-ox), sw.min(dw - ox));
+    let (ys, ye) = (0.max(-oy), sh.min(dh - oy));
+    if xs >= xe || ys >= ye {
+        return;
+    }
+    let s = src.data();
+    let md = mask.data();
+    let d = dst.data_mut();
+    for y in ys..ye {
+        for x in xs..xe {
+            let di = ((y + oy) * dw + x + ox) as usize;
+            let m = md[di] as u32;
+            if m == 0 {
+                continue;
+            }
+            let si = ((y * sw + x) * 4) as usize;
+            let sa = s[si + 3] as u32 * m / 255;
+            if sa == 0 {
+                continue;
+            }
+            let ia = 255 - sa;
+            for k in 0..4 {
+                let sc = s[si + k] as u32 * m / 255;
+                d[di * 4 + k] = (sc + (d[di * 4 + k] as u32 * ia + 127) / 255).min(255) as u8;
+            }
+        }
+    }
+}
+
+/// The Fade band's coverage: from the screen edge outwards 1 → 0.75 (at 45 %) → 0; along the edge
+/// 1 over each spot, easing to 0 over `spread` beyond it (no spots: 1 everywhere).
+fn band_mask(w: u32, h: u32, local: Transform, r: Rect, kind: Kind, spots: &[Rect]) -> Mask {
+    let mut mask = Mask::new(w, h).unwrap_or_else(|| Mask::new(1, 1).unwrap());
+    if mask.width() != w {
+        return mask;
+    }
+    let spread = match kind {
+        Kind::Dock => 140.,
+        _ => 110.,
+    };
+    let data = mask.data_mut();
+    for y in 0..h {
+        let ly = (y as f32 + 0.5 - local.ty) / local.sy;
+        for x in 0..w {
+            let lx = (x as f32 + 0.5 - local.tx) / local.sx;
+            let (across, along) = match kind {
+                Kind::Dock => ((lx - r.left()) / r.width(), ly),
+                _ => ((ly - r.top()) / r.height(), lx),
+            };
+            if !(0. ..1.).contains(&across) {
+                continue;
+            }
+            let fade = if across < 0.45 { 1. - across / 0.45 * 0.255 } else { 0.745 * (1. - (across - 0.45) / 0.55) };
+            let weight = if spots.is_empty() {
+                1.
+            } else {
+                spots
+                    .iter()
+                    .map(|s| {
+                        let (a0, a1) = match kind {
+                            Kind::Dock => (s.top(), s.bottom()),
+                            _ => (s.left(), s.right()),
+                        };
+                        let d = (a0 - along).max(along - a1).max(0.) / spread;
+                        let k = (1. - d).max(0.);
+                        k * k * (3. - 2. * k)
+                    })
+                    .fold(0f32, f32::max)
+            };
+            data[(y * w + x) as usize] = (fade * weight * 255.).round() as u8;
+        }
+    }
+    mask
 }
 
 /// The cached base, then (for materials with one) the light layer, drawn fresh: only near the light,
 /// so a redraw on pointer motion costs little.
-fn draw_cached(pm: &mut Pixmap, t: Transform, r: Rect, kind: Kind, band: bool, hover: bool, pointer: Option<(f32, f32)>) {
+fn draw_cached(
+    pm: &mut Pixmap,
+    t: Transform,
+    r: Rect,
+    kind: Kind,
+    spots: Option<&[Rect]>,
+    hover: bool,
+    pointer: Option<(f32, f32)>,
+) {
     let st = get();
     let th = theme::get();
     let key = Key {
-        band,
+        band: spots.is_some(),
         kind,
         rect: [r.left(), r.top(), r.width(), r.height()],
         sx: t.sx,
@@ -342,22 +592,9 @@ fn draw_cached(pm: &mut Pixmap, t: Transform, r: Rect, kind: Kind, band: bool, h
         style: st,
         theme: th,
         hover,
+        spots: spots.map_or(0, hash_spots),
     };
-    CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        let i = match cache.iter().position(|c| c.key == key) {
-            Some(i) => i,
-            None => {
-                let Some(c) = build(key, r, kind, &st, &th) else { return };
-                // Two outputs' bars and docks, with and without hover: a couple of dozen at most.
-                if cache.len() >= 24 {
-                    cache.remove(0);
-                }
-                cache.push(c);
-                cache.len() - 1
-            }
-        };
-        let c = &mut cache[i];
+    cached(key, r, kind, spots.unwrap_or(&[]), &st, &th, |c| {
         let (ox, oy) = (t.tx.round() as i32 + c.origin.0, t.ty.round() as i32 + c.origin.1);
         blend_over(pm, ox, oy, &c.base);
         if has_light(st.material) {
@@ -381,9 +618,9 @@ fn clear_cache() {
 }
 
 /// Draws a surface's base layer into its own pixmap.
-fn build(key: Key, r: Rect, kind: Kind, st: &Style, th: &theme::Theme) -> Option<Cached> {
+fn build(key: Key, r: Rect, kind: Kind, spots: &[Rect], st: &Style, th: &theme::Theme) -> Option<Cached> {
     // Room for what sticks out: the angular plate, the neon tube's glow, rims.
-    let m = if key.band { 0. } else { 8. };
+    let m = if key.band || kind == Kind::Popup { 0. } else { 8. };
     let (sx, sy) = (key.sx, key.sy);
     let x0 = ((r.left() - m) * sx).floor();
     let y0 = ((r.top() - m) * sy).floor();
@@ -392,22 +629,26 @@ fn build(key: Key, r: Rect, kind: Kind, st: &Style, th: &theme::Theme) -> Option
     let (w, h) = (((x1 - x0) as u32).max(1), ((y1 - y0) as u32).max(1));
     let local = Transform::from_scale(sx, sy).post_translate(-x0, -y0);
     let mut base = Pixmap::new(w, h)?;
-    let (path, mask) = if key.band {
-        let (start, end) = match kind {
-            Kind::Pill => (Point::from_xy(0., r.top()), Point::from_xy(0., r.bottom())),
-            Kind::Dock => (Point::from_xy(r.left(), 0.), Point::from_xy(r.right(), 0.)),
-        };
-        let stops = vec![
-            GradientStop::new(0., Color::from_rgba8(0, 0, 0, 255)),
-            GradientStop::new(0.45, Color::from_rgba8(0, 0, 0, 190)),
-            GradientStop::new(1., Color::from_rgba8(0, 0, 0, 0)),
-        ];
-        let shader = LinearGradient::new(start, end, stops, SpreadMode::Pad, Transform::identity())?;
-        // A straight strip along the whole edge (the dock's area is the surface's full height).
+    if kind == Kind::Popup {
         let path = rect_path(r);
-        let mut fade = Pixmap::new(w, h)?;
-        fade.fill_path(&path, &with_shader(shader), FillRule::Winding, local, None);
-        let mask = Mask::from_pixmap(fade.as_ref(), MaskType::Alpha);
+        let mut mask = Mask::new(w, h)?;
+        mask.fill_path(&path, FillRule::Winding, false, local);
+        material(&mut base, local, r, &path, &mask, st.material, kind, false, false, None, Layer::Base);
+        material(&mut base, local, r, &path, &mask, st.material, kind, false, false, None, Layer::Light);
+        tint(&mut base, &mask, st, th);
+        return Some(Cached {
+            key,
+            base,
+            mask,
+            path,
+            origin: (x0 as i32, y0 as i32),
+            local,
+            lit: None,
+        });
+    }
+    let (path, mask) = if key.band {
+        let path = rect_path(r);
+        let mask = band_mask(w, h, local, r, kind, spots);
         material(&mut base, local, r, &path, &mask, st.material, kind, false, false, None, Layer::Base);
         tint(&mut base, &mask, st, th);
         (path, mask)
@@ -459,7 +700,7 @@ fn shape_path(r: Rect, shape: Shape, kind: Kind) -> Path {
     let short = r.width().min(r.height());
     match shape {
         Shape::Pill | Shape::Fade => match kind {
-            Kind::Pill => rounded_rect(r, r.height() / 2.),
+            Kind::Pill | Kind::Popup => rounded_rect(r, r.height() / 2.),
             Kind::Dock => rounded_rect(r, crate::dock::RADIUS),
         },
         Shape::Square => rounded_rect(r, 4.),
@@ -487,11 +728,11 @@ fn brush_path(r: Rect, kind: Kind) -> Path {
     let mut rng = Rng::new(r);
     // Work in (along, across) and map back: along = x for pills, y for the dock.
     let (a0, len, c0, thick) = match kind {
-        Kind::Pill => (r.left(), r.width(), r.top(), r.height()),
+        Kind::Pill | Kind::Popup => (r.left(), r.width(), r.top(), r.height()),
         Kind::Dock => (r.top(), r.height(), r.left(), r.width()),
     };
     let map = |a: f32, c: f32| match kind {
-        Kind::Pill => (a, c),
+        Kind::Pill | Kind::Popup => (a, c),
         Kind::Dock => (c, a),
     };
     let half = thick / 2.;
@@ -559,7 +800,7 @@ fn dry_brush(mask: &mut Mask, t: Transform, r: Rect, kind: Kind) {
         return;
     }
     let (along0, along1, across0, across1) = match kind {
-        Kind::Pill => (x0, x1, y0, y1),
+        Kind::Pill | Kind::Popup => (x0, x1, y0, y1),
         Kind::Dock => (y0, y1, x0, x1),
     };
     let mut rng = Rng::new(r);
@@ -587,7 +828,7 @@ fn dry_brush(mask: &mut Mask, t: Transform, r: Rect, kind: Kind) {
             // A little grain.
             k *= 0.88 + 0.12 * ((a as f32 * 0.37 + phase).sin() * (a as f32 * 0.11 + phase * 0.3).cos());
             let (x, y) = match kind {
-                Kind::Pill => (a, c),
+                Kind::Pill | Kind::Popup => (a, c),
                 Kind::Dock => (c, a),
             };
             let idx = (y * mw + x) as usize;
@@ -619,7 +860,14 @@ fn material(
     layer: Layer,
 ) {
     let base = layer == Layer::Base;
-    let a: u8 = if hover { 225 } else { 200 };
+    let popup = kind == Kind::Popup;
+    let a: u8 = if popup {
+        240
+    } else if hover {
+        225
+    } else {
+        200
+    };
     let (w, h) = (r.width(), r.height());
     let light = light_at(r, pointer);
     let mut rng = Rng::new(r);
@@ -635,31 +883,24 @@ fn material(
                 glow(pm, t, r, mask, light, (w.min(h) * 3.).max(40.), [255, 255, 255], 46.);
                 return;
             }
-            fill_masked(pm, t, r, &solid(theme::panel((a as f32 * 0.42) as u8)), mask);
+            // See-through on the pills; nearly solid on pop-ups, whose text sits over windows.
+            let glass = if popup { 0.86 } else { 0.42 };
+            fill_masked(pm, t, r, &solid(theme::panel((a as f32 * glass) as u8)), mask);
             // Sheen on the upper part (the left of the dock).
             let (top, left) = (r.top(), r.left());
             each_pixel(pm, t, r, mask, |lx, ly, px, cov| {
                 let u = match kind {
-                    Kind::Pill => (ly - top) / (h * 0.6),
+                    Kind::Pill | Kind::Popup => (ly - top) / (h * 0.6),
                     Kind::Dock => (lx - left) / (w * 0.6),
                 };
                 if u < 1. {
                     over(px, [255, 255, 255], 58. / 255. * (1. - u.max(0.)) * cov);
                 }
             });
-            // Rim: bright at the top, faint below.
-            if let Some(sh) = linear(
-                Point::from_xy(0., r.top()),
-                Point::from_xy(0., r.bottom()),
-                &[(0., [255, 255, 255, 170]), (0.5, [255, 255, 255, 40]), (1., [255, 255, 255, 90])],
-            ) {
-                edge(pm, t, path, edges, &with_shader(sh), 1.2);
-            }
         }
         Material::Holo if get().holo == Holo::Cd => {
             if base {
                 cd_base(pm, t, r, mask, kind);
-                edge(pm, t, path, edges, &solid(Color::from_rgba8(255, 255, 255, 140)), 1.);
             } else {
                 cd_band(pm, t, r, mask, kind, light);
             }
@@ -670,10 +911,10 @@ fn material(
                 return;
             }
             // Rainbow foil, shifted by where the light is.
-            foil_rainbow(pm, t, r, mask, light);
+            foil_rainbow(pm, t, r, mask, light, if popup { 70 } else { 120 });
             // A bright diagonal glint at the light.
             let (g0, g1, centre, reach) = match kind {
-                Kind::Pill => (
+                Kind::Pill | Kind::Popup => (
                     Point::from_xy(light.0 - 26., r.top()),
                     Point::from_xy(light.0 + 26., r.bottom()),
                     (light.0, r.top() + h / 2.),
@@ -768,7 +1009,6 @@ fn material(
                 };
                 pm.stroke_path(&p, &solid(Color::from_rgba8(110, 76, 14, 110)), &s, t, Some(mask));
             }
-            edge(pm, t, path, edges, &solid(Color::from_rgba8(120, 84, 18, 200)), 1.);
         }
         Material::Dots => {
             if !base {
@@ -798,7 +1038,7 @@ fn material(
                 return;
             }
             let stops: &[(f32, [u8; 4])] = match kind {
-                Kind::Pill => &[
+                Kind::Pill | Kind::Popup => &[
                     (0., [196, 198, 202, 255]),
                     (0.45, [226, 228, 231, 255]),
                     (0.55, [178, 180, 184, 255]),
@@ -807,7 +1047,7 @@ fn material(
                 Kind::Dock => &[(0., [170, 172, 176, 255]), (0.5, [222, 224, 227, 255]), (1., [160, 162, 166, 255])],
             };
             let (p0, p1) = match kind {
-                Kind::Pill => (Point::from_xy(0., r.top()), Point::from_xy(0., r.bottom())),
+                Kind::Pill | Kind::Popup => (Point::from_xy(0., r.top()), Point::from_xy(0., r.bottom())),
                 Kind::Dock => (Point::from_xy(r.left(), 0.), Point::from_xy(r.right(), 0.)),
             };
             if let Some(sh) = linear(p0, p1, stops) {
@@ -815,20 +1055,13 @@ fn material(
             }
             // Brushing: thin streaks along the long side, one line of pixels at a time.
             brushing(pm, t, r, mask, kind, &mut rng);
-            edge(pm, t, path, edges, &solid(Color::from_rgba8(255, 255, 255, 120)), 1.);
         }
         Material::Neon => {
             if !base {
                 return;
             }
             fill_masked(pm, t, r, &solid(theme::panel(a.max(215))), mask);
-            // A glowing tube along the edge: wide faint strokes, then the bright core.
-            for (width, alpha) in [(9., 18u8), (6., 34), (3.5, 70)] {
-                edge(pm, t, path, edges, &solid(theme::accent(alpha)), width);
-            }
-            let acc = theme::get().accent;
-            let core = theme::mix(acc, [255, 255, 255], 0.45);
-            edge(pm, t, path, edges, &solid(Color::from_rgba8(core[0], core[1], core[2], 255)), 1.4);
+            // (The glowing tube along the edge is the rim.)
         }
         Material::Carbon => {
             if !base {
@@ -855,6 +1088,38 @@ fn material(
             });
         }
     }
+    if edges && base {
+        rim(pm, t, r, path, m);
+    }
+}
+
+/// A material's outline, over it: glass's rim light, the metals' edges, the neon tube. Not on the
+/// Fade band or a dry brush stroke.
+fn rim(pm: &mut Pixmap, t: Transform, r: Rect, path: &Path, m: Material) {
+    match m {
+        Material::Glass => {
+            // Bright at the top, faint below.
+            if let Some(sh) = linear(
+                Point::from_xy(0., r.top()),
+                Point::from_xy(0., r.bottom()),
+                &[(0., [255, 255, 255, 170]), (0.5, [255, 255, 255, 40]), (1., [255, 255, 255, 90])],
+            ) {
+                stroke(pm, t, path, &with_shader(sh), 1.2);
+            }
+        }
+        Material::Holo if get().holo == Holo::Cd => stroke(pm, t, path, &solid(Color::from_rgba8(255, 255, 255, 140)), 1.),
+        Material::Gold => stroke(pm, t, path, &solid(Color::from_rgba8(120, 84, 18, 200)), 1.),
+        Material::Metal => stroke(pm, t, path, &solid(Color::from_rgba8(255, 255, 255, 120)), 1.),
+        Material::Neon => {
+            // A glowing tube: wide faint strokes, then the bright core.
+            for (width, alpha) in [(9., 18u8), (6., 34), (3.5, 70)] {
+                stroke(pm, t, path, &solid(theme::accent(alpha)), width);
+            }
+            let core = theme::mix(theme::get().accent, [255, 255, 255], 0.45);
+            stroke(pm, t, path, &solid(Color::from_rgba8(core[0], core[1], core[2], 255)), 1.4);
+        }
+        _ => {}
+    }
 }
 
 /// The CD's geometry: the disc's centre, off the surface (below a pill, left of the dock), so the
@@ -862,7 +1127,7 @@ fn material(
 fn cd_geom(r: Rect, kind: Kind) -> ((f32, f32), f32, f32) {
     let (w, h) = (r.width(), r.height());
     let (c, thin) = match kind {
-        Kind::Pill => ((r.left() + w / 2., r.bottom() + w.max(h) * 0.7), h),
+        Kind::Pill | Kind::Popup => ((r.left() + w / 2., r.bottom() + w.max(h) * 0.7), h),
         Kind::Dock => ((r.left() - h.max(w) * 0.7, r.top() + h / 2.), w),
     };
     let d0 = ((r.left() + w / 2. - c.0).powi(2) + (r.top() + h / 2. - c.1).powi(2)).sqrt();
@@ -1092,7 +1357,7 @@ fn hash01(i: i32, j: i32, seed: u64) -> f32 {
 
 /// The holographic foil's rainbow, a little see-through, in diagonal bands that move with the light.
 /// Drawn first into the (clear) light layer.
-fn foil_rainbow(pm: &mut Pixmap, t: Transform, r: Rect, mask: &Mask, light: (f32, f32)) {
+fn foil_rainbow(pm: &mut Pixmap, t: Transform, r: Rect, mask: &Mask, light: (f32, f32), alpha: u32) {
     let (w, h) = (r.width(), r.height());
     let shift = (light.0 - r.left()) / w.max(1.);
     let span = w.max(h) * 0.9;
@@ -1140,7 +1405,7 @@ fn foil_rainbow(pm: &mut Pixmap, t: Transform, r: Rect, mask: &Mask, light: (f32
                     v = 2. - v;
                 }
                 let c = lut[(v * 255.) as usize];
-                let a = 120 * cov / 255;
+                let a = alpha * cov / 255;
                 let px = &mut data[i * 4..i * 4 + 4];
                 px[0] = (c[0] as u32 * a / 255) as u8;
                 px[1] = (c[1] as u32 * a / 255) as u8;
@@ -1164,7 +1429,7 @@ fn brushing(pm: &mut Pixmap, t: Transform, r: Rect, mask: &Mask, kind: Kind, rng
     let md = mask.data();
     let data = pm.data_mut();
     let (across, along) = match kind {
-        Kind::Pill => (y0..y1, (x0, x1)),
+        Kind::Pill | Kind::Popup => (y0..y1, (x0, x1)),
         Kind::Dock => (x0..x1, (y0, y1)),
     };
     for c in across {
@@ -1175,7 +1440,7 @@ fn brushing(pm: &mut Pixmap, t: Transform, r: Rect, mask: &Mask, kind: Kind, rng
             let end = (pos + len).min(along.1 as f32) as u32;
             for a in pos as u32..end {
                 let (x, y) = match kind {
-                    Kind::Pill => (a, c),
+                    Kind::Pill | Kind::Popup => (a, c),
                     Kind::Dock => (c, a),
                 };
                 let i = (y * w + x) as usize;
@@ -1215,13 +1480,6 @@ fn glow(pm: &mut Pixmap, t: Transform, r: Rect, mask: &Mask, c: (f32, f32), radi
 fn fill_masked(pm: &mut Pixmap, t: Transform, r: Rect, paint: &Paint, mask: &Mask) {
     let big = Rect::from_ltrb(r.left() - 2., r.top() - 2., r.right() + 2., r.bottom() + 2.).unwrap_or(r);
     pm.fill_path(&rect_path(big), paint, FillRule::Winding, t, Some(mask));
-}
-
-/// A material's outline (rims, the neon tube); not on the Fade shape's band.
-fn edge(pm: &mut Pixmap, t: Transform, path: &Path, edges: bool, paint: &Paint, width: f32) {
-    if edges {
-        stroke(pm, t, path, paint, width);
-    }
 }
 
 fn stroke(pm: &mut Pixmap, t: Transform, path: &Path, paint: &Paint, width: f32) {
@@ -1320,7 +1578,11 @@ mod tests {
                     surface(&mut pm, t, r, Kind::Pill, true, Some((40., 10.)));
                     let d = Rect::from_xywh(4., 0., 40., 50.).unwrap();
                     surface(&mut pm, t, d, Kind::Dock, false, None);
-                    band(&mut pm, t, Rect::from_xywh(0., 0., 200., 38.).unwrap(), Kind::Pill, None);
+                    band(&mut pm, t, Rect::from_xywh(0., 0., 200., 38.).unwrap(), Kind::Pill, None, &[]);
+                    let pop = Rect::from_xywh(140., 10., 100., 50.).unwrap();
+                    popup(&mut pm, t, pop, pop, 14.);
+                    let small = Rect::from_xywh(160., 10., 60., 20.).unwrap();
+                    popup(&mut pm, t, pop, small, 10.);
                     assert!(pm.pixels().iter().any(|p| p.alpha() > 0), "{shape:?} {material:?} drew nothing");
                 }
             }
@@ -1334,12 +1596,90 @@ mod tests {
     fn dock_fade_is_a_strip() {
         set(Style { shape: Shape::Fade, ..Style::DEFAULT });
         let mut pm = Pixmap::new(80, 600).unwrap();
-        band(&mut pm, Transform::identity(), Rect::from_xywh(0., 0., 80., 600.).unwrap(), Kind::Dock, None);
+        band(&mut pm, Transform::identity(), Rect::from_xywh(0., 0., 80., 600.).unwrap(), Kind::Dock, None, &[]);
         let a = |x: u32, y: u32| pm.pixel(x, y).unwrap().alpha();
         assert!(a(2, 1) > 100 && a(2, 598) > 100, "the corners: {} {}", a(2, 1), a(2, 598));
         assert_eq!(a(2, 1), a(2, 300));
         assert!(a(78, 300) < 10);
         set(Style::default());
+    }
+
+    /// The Fade band is strongest over its spots and fades out along the edge away from them.
+    #[test]
+    fn fade_band_concentrates_on_spots() {
+        set(Style { shape: Shape::Fade, ..Style::DEFAULT });
+        let mut pm = Pixmap::new(1000, 38).unwrap();
+        let spot = Rect::from_xywh(400., 4., 100., 28.).unwrap();
+        band(&mut pm, Transform::identity(), Rect::from_xywh(0., 0., 1000., 38.).unwrap(), Kind::Pill, None, &[spot]);
+        let a = |x: u32| pm.pixel(x, 2).unwrap().alpha();
+        assert!(a(450) > 150, "over the spot: {}", a(450));
+        assert!(a(560) > 0 && a(560) < a(450), "beside it: {}", a(560));
+        assert_eq!(a(50), 0);
+        assert_eq!(a(950), 0);
+        set(Style::default());
+    }
+
+    /// A pop-up's cached material shows only inside its current (growing) shape.
+    #[test]
+    fn popup_clips_to_its_shape() {
+        set(Style { material: Material::Gold, ..Style::DEFAULT });
+        let mut pm = Pixmap::new(300, 200).unwrap();
+        let full = Rect::from_xywh(0., 0., 300., 200.).unwrap();
+        popup(&mut pm, Transform::identity(), full, Rect::from_xywh(100., 0., 100., 30.).unwrap(), 15.);
+        assert!(pm.pixel(150, 15).unwrap().alpha() > 200);
+        assert_eq!(pm.pixel(150, 120).unwrap().alpha(), 0);
+        assert_eq!(pm.pixel(20, 15).unwrap().alpha(), 0);
+        set(Style::default());
+    }
+
+    /// Writes a pop-up per shape × material as a PNG: `LNOME_STYLE_POPUPS=/tmp/p.png cargo test -p
+    /// lnome-shell popup_gallery -- --ignored`
+    #[test]
+    #[ignore]
+    fn popup_gallery() {
+        let Ok(out) = std::env::var("LNOME_STYLE_POPUPS") else { return };
+        if let Ok(id) = std::env::var("LNOME_THEME") {
+            theme::set(theme::load(&id));
+        }
+        let (shapes, materials) = looks();
+        let (cw, ch) = (230., 150.);
+        let s = 2.;
+        let (gw, gh) = (cw * materials.len() as f32, ch * shapes.len() as f32);
+        let mut pm = Pixmap::new((gw * s) as u32, (gh * s) as u32).unwrap();
+        let bg = linear(
+            Point::from_xy(0., 0.),
+            Point::from_xy(gw, gh),
+            &[(0., [40, 60, 110, 255]), (0.5, [150, 70, 120, 255]), (1., [30, 110, 100, 255])],
+        )
+        .unwrap();
+        let full = Rect::from_xywh(0., 0., gw, gh).unwrap();
+        pm.fill_path(&rect_path(full), &with_shader(bg), FillRule::Winding, Transform::from_scale(s, s), None);
+        for (j, &(_, shape, brush)) in shapes.iter().enumerate() {
+            for (i, &(_, material, holo)) in materials.iter().enumerate() {
+                set(Style { shape, material, brush, holo, ..Style::DEFAULT });
+                let (ox, oy) = (i as f32 * cw, j as f32 * ch);
+                let t = Transform::from_scale(s, s);
+                let r = Rect::from_xywh(ox + 12., oy + 10., cw - 24., ch - 20.).unwrap();
+                popup(&mut pm, t, r, r, 22.);
+                // A box like the quick settings' tiles, and text on the panel and in the box.
+                let tile = Rect::from_xywh(r.left() + 14., r.top() + 50., r.width() - 28., 40.).unwrap();
+                pm.fill_path(&rounded_rect(tile, 12.), &solid(ink_tint(22)), FillRule::Winding, t, None);
+                for (txt, y, c) in [("Wi-Fi  ·  Bluetooth", 18., ink()), ("Do not disturb", 62., ink_soft()), ("2 minutes ago", 100., ink_dim())] {
+                    if let Some(l) = crate::text::render(txt, 13., c, true, s) {
+                        pm.draw_pixmap(
+                            ((r.left() + 22.) * s) as i32,
+                            ((r.top() + y) * s) as i32,
+                            l.pixmap.as_ref(),
+                            &tiny_skia::PixmapPaint::default(),
+                            Transform::identity(),
+                            None,
+                        );
+                    }
+                }
+            }
+        }
+        set(Style::default());
+        pm.save_png(out).unwrap();
     }
 
     /// How long one redraw of a typical top bar (three pills) plus the dock takes per material,
@@ -1417,7 +1757,7 @@ mod tests {
                 let t = Transform::from_scale(s, s);
                 let pill = Rect::from_xywh(ox + 20., oy + 14., 120., 28.).unwrap();
                 if shape == Shape::Fade {
-                    band(&mut pm, t, Rect::from_xywh(ox, oy, cw - 4., 38.).unwrap(), Kind::Pill, None);
+                    band(&mut pm, t, Rect::from_xywh(ox, oy, cw - 4., 38.).unwrap(), Kind::Pill, None, &[pill]);
                 }
                 surface(&mut pm, t, pill, Kind::Pill, false, Some((ox + 60., oy + 20.)));
                 if let Some(l) = crate::text::render("Wed 9 Dec  19:43", 13., ink(), true, s) {
@@ -1432,7 +1772,8 @@ mod tests {
                 }
                 let dock = Rect::from_xywh(ox + 160., oy + 8., 48., 100.).unwrap();
                 if shape == Shape::Fade {
-                    band(&mut pm, t, Rect::from_xywh(ox + 150., oy, 76., ch - 2.).unwrap(), Kind::Dock, None);
+                    let spot = Rect::from_xywh(ox + 160., oy + 40., 48., 40.).unwrap();
+                    band(&mut pm, t, Rect::from_xywh(ox + 150., oy, 76., ch - 2.).unwrap(), Kind::Dock, None, &[spot]);
                 } else {
                     surface(&mut pm, t, dock, Kind::Dock, false, Some((ox + 184., oy + 40.)));
                 }
