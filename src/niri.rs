@@ -159,7 +159,7 @@ use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
 use crate::render_helpers::renderer::NiriRenderer;
 use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
 use crate::render_helpers::surface::push_elements_from_surface_tree;
-use crate::render_helpers::texture::TextureBuffer;
+use crate::render_helpers::texture::{TextureBuffer, TextureRenderElement};
 use crate::render_helpers::xray::{Xray, XrayPos};
 use crate::render_helpers::{
     encompassing_geo, render_to_dmabuf, render_to_encompassing_texture, render_to_shm,
@@ -186,7 +186,10 @@ use crate::utils::{
 use crate::window::mapped::MappedId;
 use crate::window::{InitialConfigureState, Mapped, ResolvedWindowRules, Unmapped, WindowRef};
 
-const CLEAR_COLOR_LOCKED: [f32; 4] = [0.3, 0.1, 0.1, 1.];
+// lnome: dark grey, not niri's red (which looked like an error every time the screen locked).
+// Normally hidden: the wallpaper snapshot (`lock_backdrop`) is drawn over it, and the lock
+// screen over that; it shows on its own only if the lock screen has died.
+const CLEAR_COLOR_LOCKED: [f32; 4] = [0.08, 0.08, 0.1, 1.];
 
 // We'll try to send frame callbacks at least once a second. We'll make a timer that fires once a
 // second, so with the worst timing the maximum interval between two frame callbacks for a surface
@@ -486,6 +489,9 @@ pub struct OutputState {
     pub lock_render_state: LockRenderState,
     pub lock_surface: Option<LockSurface>,
     pub lock_color_buffer: SolidColorBuffer,
+    /// lnome: the wallpaper (background layer) as it was when locking began, drawn under the lock
+    /// surface while locked (`snapshot_wallpaper`).
+    lock_backdrop: Option<TextureBuffer<smithay::backend::renderer::gles::GlesTexture>>,
     screen_transition: Option<ScreenTransition>,
     /// Damage tracker used for the debug damage visualization.
     pub debug_damage_tracker: OutputDamageTracker,
@@ -2914,6 +2920,7 @@ impl Niri {
             lock_render_state,
             lock_surface: None,
             lock_color_buffer: SolidColorBuffer::new(size, CLEAR_COLOR_LOCKED),
+            lock_backdrop: None,
             screen_transition: None,
             debug_damage_tracker: OutputDamageTracker::from_output(&output),
         };
@@ -4327,6 +4334,23 @@ impl Niri {
                     1.,
                     Kind::ScanoutCandidate,
                     &mut |elem| push(elem.into()),
+                );
+            }
+
+            // lnome: the wallpaper as it was when locking began, until the lock surface covers it
+            // (no flash of colour). Not if the lock screen died: a still desktop would look frozen.
+            let lock_alive = !matches!(&self.lock_state, LockState::Locked(lock) if !lock.is_alive());
+            if let Some(texture) = state.lock_backdrop.as_ref().filter(|_| lock_alive) {
+                push(
+                    PrimaryGpuTextureRenderElement(TextureRenderElement::from_texture_buffer(
+                        texture.clone(),
+                        (0., 0.),
+                        1.,
+                        None,
+                        None,
+                        Kind::Unspecified,
+                    ))
+                    .into(),
                 );
             }
 
@@ -6054,6 +6078,7 @@ impl Niri {
 
         for output_state in self.output_state.values_mut() {
             output_state.lock_surface = None;
+            output_state.lock_backdrop = None;
         }
         self.queue_redraw_all();
     }
@@ -6328,6 +6353,97 @@ impl Niri {
         if let Some(layer) = &new_focus.layer {
             if current_focus.layer.as_ref() != Some(layer) {
                 self.layer_shell_on_demand_focus = Some(layer.clone());
+            }
+        }
+    }
+
+    /// lnome: when locking begins, each output's wallpaper (its background layer, no windows)
+    /// becomes a texture shown under the lock surface while locked, and a quarter-size copy goes
+    /// to `$XDG_RUNTIME_DIR/lnome/lock-background-<output>.rgba` for lnome's lock screen, which
+    /// blurs it (so an animated or generated wallpaper is shown where it was, not GNOME's).
+    /// The file: "LNBG", width and height (u32 LE), then premultiplied RGBA rows.
+    pub fn snapshot_wallpaper(&mut self, renderer: &mut GlesRenderer) {
+        let _span = tracy_client::span!("Niri::snapshot_wallpaper");
+
+        let dir = std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("lnome"));
+        let outputs: Vec<Output> = self.output_state.keys().cloned().collect();
+        for output in outputs {
+            let Some(mode) = output.current_mode() else { continue };
+            let size = output.current_transform().transform_size(mode.size);
+            let scale = Scale::from(output.current_scale().fractional_scale());
+
+            let layer_map = layer_map_for_output(&output);
+            // Pushed front to back; drawn back to front. Wallpapers placed in the overview's
+            // backdrop are behind the others.
+            let mut elements = Vec::new();
+            for for_backdrop in [false, true] {
+                let ctx = RenderCtx {
+                    renderer: &mut *renderer,
+                    target: RenderTarget::Output,
+                    xray: None,
+                };
+                self.render_layer_normal(
+                    ctx,
+                    None,
+                    &layer_map,
+                    Layer::Background,
+                    XrayPos::default(),
+                    for_backdrop,
+                    &mut |elem| elements.push(elem),
+                );
+            }
+            drop(layer_map);
+            if elements.is_empty() {
+                // No wallpaper here (GNOME's then, which the lock screen finds itself).
+                if let Some(state) = self.output_state.get_mut(&output) {
+                    state.lock_backdrop = None;
+                }
+                continue;
+            }
+
+            match render_to_texture(
+                renderer,
+                size,
+                scale,
+                Transform::Normal,
+                Fourcc::Abgr8888,
+                elements.iter().rev(),
+            ) {
+                Ok((texture, _)) => {
+                    let buffer =
+                        TextureBuffer::from_texture(renderer, texture, scale, Transform::Normal, Vec::new());
+                    if let Some(state) = self.output_state.get_mut(&output) {
+                        state.lock_backdrop = Some(buffer);
+                    }
+                }
+                Err(err) => warn!("error snapshotting the wallpaper of {}: {err:?}", output.name()),
+            }
+
+            let Some(dir) = &dir else { continue };
+            match render_to_vec(
+                renderer,
+                size,
+                scale,
+                Transform::Normal,
+                Fourcc::Abgr8888,
+                elements.iter().rev(),
+            ) {
+                Ok(pixels) => {
+                    let (w, h) = (size.w.max(1) as usize, size.h.max(1) as usize);
+                    let path = dir.join(format!("lock-background-{}.rgba", output.name()));
+                    let dir = dir.clone();
+                    let res = std::thread::Builder::new()
+                        .name("lock-background".into())
+                        .spawn(move || {
+                            if let Err(err) = write_lock_background(&dir, &path, &pixels, w, h) {
+                                warn!("error saving {}: {err:?}", path.display());
+                            }
+                        });
+                    if let Err(err) = res {
+                        warn!("error starting the lock background thread: {err:?}");
+                    }
+                }
+                Err(err) => warn!("error reading the wallpaper of {}: {err:?}", output.name()),
             }
         }
     }
@@ -6628,4 +6744,45 @@ niri_render_elements! {
         // Used for the CPU-rendered panels.
         RelocatedMemoryBuffer = RelocateRenderElement<MemoryRenderBufferRenderElement<R>>,
     }
+}
+
+/// lnome: saves `pixels` (RGBA, `w`×`h`) at a quarter of the size (each pixel the average of a 4×4
+/// block): "LNBG", width, height (u32 LE), then the pixels. Written beside, then renamed, so a
+/// reader never sees half a file.
+fn write_lock_background(
+    dir: &std::path::Path,
+    path: &std::path::Path,
+    pixels: &[u8],
+    w: usize,
+    h: usize,
+) -> anyhow::Result<()> {
+    const K: usize = 4;
+    anyhow::ensure!(pixels.len() >= w * h * 4, "short pixel buffer");
+    let (sw, sh) = ((w / K).max(1), (h / K).max(1));
+    let mut out = Vec::with_capacity(12 + sw * sh * 4);
+    out.extend_from_slice(b"LNBG");
+    out.extend_from_slice(&(sw as u32).to_le_bytes());
+    out.extend_from_slice(&(sh as u32).to_le_bytes());
+    for y in 0..sh {
+        for x in 0..sw {
+            let mut acc = [0u32; 4];
+            let mut n = 0;
+            for yy in y * K..((y + 1) * K).min(h) {
+                for xx in x * K..((x + 1) * K).min(w) {
+                    let i = (yy * w + xx) * 4;
+                    for c in 0..4 {
+                        acc[c] += u32::from(pixels[i + c]);
+                    }
+                    n += 1;
+                }
+            }
+            let n = n.max(1);
+            out.extend(acc.iter().map(|v| (v / n) as u8));
+        }
+    }
+    std::fs::create_dir_all(dir)?;
+    let tmp = path.with_extension("rgba.new");
+    std::fs::write(&tmp, &out)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
 }

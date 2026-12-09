@@ -98,6 +98,11 @@ impl IconCache {
     pub fn get(&mut self, name: &str, size: u32) -> Option<&Pixmap> {
         let key = (name.to_owned(), size);
         if !self.cache.contains_key(&key) {
+            if let Some(svg) = builtin(name) {
+                let pm = rasterize(Path::new("builtin.svg"), svg.as_bytes(), &usvg::Options::default(), size);
+                self.cache.insert(key.clone(), pm);
+                return self.cache.get(&key).and_then(Option::as_ref);
+            }
             let pixmap = self.find(name, size).and_then(|p| {
                 let pm = self.rasterize(&p, size);
                 if pm.is_none() {
@@ -244,6 +249,21 @@ impl IconCache {
         let pm = rasterize(path, &data, &opt, size)?;
         // An icon that draws nothing counts as missing, so the fallback icon is used.
         pm.pixels().iter().any(|p| p.alpha() > 0).then_some(pm)
+    }
+}
+
+/// Icons lnome draws itself (none of the installed themes has them).
+fn builtin(name: &str) -> Option<&'static str> {
+    match name {
+        // Caffeine (quick settings, status pill): a cup with steam.
+        "lnome-caffeine-symbolic" => Some(concat!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">"##,
+            r##"<path fill="#000" d="M2 7h9v3.5A3.5 3.5 0 0 1 7.5 14h-2A3.5 3.5 0 0 1 2 10.5z"/>"##,
+            r##"<path fill="none" stroke="#000" stroke-width="1.5" d="M11 8.25h1.25a1.6 1.6 0 0 1 0 3.2H10.5"/>"##,
+            r##"<path fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round" "##,
+            r##"d="M5 1.75c-.9.9.9 1.6 0 2.6M8 1.75c-.9.9.9 1.6 0 2.6"/></svg>"##
+        )),
+        _ => None,
     }
 }
 

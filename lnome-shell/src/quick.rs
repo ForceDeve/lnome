@@ -65,6 +65,8 @@ pub struct QState {
     pub dark: bool,
     /// lnome tiling mode (windows tile instead of floating).
     pub tiling: bool,
+    /// Caffeine: no idle lock or screens off (caffeine.rs).
+    pub caffeine: bool,
     pub profile: Option<String>,
     pub profiles: Vec<String>,
     pub dnd: Option<bool>,
@@ -212,9 +214,19 @@ enum Tile {
     Profile,
     Dnd,
     Tiling,
+    Caffeine,
 }
 
-const TILES: [Tile; 7] = [Tile::Wifi, Tile::Bluetooth, Tile::Airplane, Tile::Dark, Tile::Profile, Tile::Dnd, Tile::Tiling];
+const TILES: [Tile; 8] = [
+    Tile::Wifi,
+    Tile::Bluetooth,
+    Tile::Airplane,
+    Tile::Dark,
+    Tile::Profile,
+    Tile::Dnd,
+    Tile::Tiling,
+    Tile::Caffeine,
+];
 /// Tile rows (two tiles per row).
 const ROWS: usize = TILES.len().div_ceil(2);
 
@@ -252,6 +264,8 @@ pub enum Act {
     SwitchLayout,
     /// Do Not Disturb on/off (lnome-notifyd, through the shell's link to it).
     Dnd(bool),
+    /// Caffeine on/off (the shell shows it in the status pill too).
+    Caffeine(bool),
 }
 
 struct Entry {
@@ -920,6 +934,10 @@ impl Quick {
                 self.state.tiling = !self.state.tiling;
                 set_tiling(self.state.tiling);
             }
+            Tile::Caffeine => {
+                self.state.caffeine = !self.state.caffeine;
+                return Act::Caffeine(self.state.caffeine);
+            }
             Tile::Profile => {}
         }
         Act::Redraw
@@ -973,6 +991,13 @@ impl Quick {
             }
             Tile::Dnd => (st.dnd == Some(true), st.dnd.is_some(), "Do Not Disturb", onoff(st.dnd).into(), "notifications-disabled-symbolic".into()),
             Tile::Tiling => (st.tiling, true, "Tiling", if st.tiling { "On" } else { "Off" }.into(), "view-grid-symbolic".into()),
+            Tile::Caffeine => (
+                st.caffeine,
+                true,
+                "Caffeine",
+                if st.caffeine { "Stays awake" } else { "Off" }.into(),
+                "lnome-caffeine-symbolic".into(),
+            ),
         }
     }
 
@@ -1680,6 +1705,7 @@ pub fn set_tiling(on: bool) {
 fn read_state() -> QState {
     let mut st = QState::default();
     st.tiling = saved_tiling();
+    st.caffeine = crate::caffeine::is_on();
 
     // Backlight, straight from sysfs.
     if let Ok(mut dir) = std::fs::read_dir("/sys/class/backlight") {

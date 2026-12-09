@@ -75,7 +75,7 @@ use smithay::{
 pub use crate::handlers::xdg_shell::KdeDecorationsModeState;
 use crate::layout::workspace::WorkspaceId;
 use crate::layout::ActivateWindow;
-use crate::niri::{DndIcon, NewClient, State};
+use crate::niri::{DndIcon, LockState, NewClient, State};
 use crate::protocols::ext_workspace::{self, ExtWorkspaceHandler, ExtWorkspaceManagerState};
 use crate::protocols::foreign_toplevel::{
     self, ForeignToplevelHandler, ForeignToplevelManagerState,
@@ -462,6 +462,13 @@ impl SessionLockHandler for State {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
+        // lnome: keep a still of the wallpaper for the lock screen (and to show instead of a
+        // flash of colour while it starts), but only when going from unlocked to locked.
+        if matches!(self.niri.lock_state, LockState::Unlocked) {
+            self.backend.with_primary_renderer(|renderer| {
+                self.niri.snapshot_wallpaper(renderer);
+            });
+        }
         self.niri.lock(confirmation);
     }
 

@@ -206,7 +206,17 @@ dock side/size, the cost view.
     "Checking…", "Wrong password", Caps Lock warning. PAM via dlopen(libpam.so.0), service `lnome-lock` →
     `swaylock` → `login`. `--check-password` = dev check. `LNOME_LOCK_DEMO=<n>` / `LNOME_LOCK_SNAPSHOT=<png>` for tests.
     Still to do: fingerprint (fprintd), notifications on the lock screen, unlock animation, key repeat for Backspace.
+  - *2026-12-09:* the background is lnome's wallpaper where it was when locking began (animated, video and
+    generated ones too, not GNOME's picture): niri renders each screen's background layer when the lock starts,
+    shows it under the lock surface until that draws, and saves a quarter-size still to
+    `$XDG_RUNTIME_DIR/lnome/lock-background-<output>.rgba`, which the lock screen blurs (GNOME's picture only
+    without lnome-wallpaper). No more red flash: niri's "locked, no lock surface yet" colour was red; it's now the
+    wallpaper still, and dark grey only if the lock screen died.
 - [r] Idle handling — dim → blank → lock → suspend (idle-inhibit for video players)
+  - *2026-12-09:* **Caffeine** (quick settings tile; a cup first in the status pill, right click turns it off):
+    no idle lock and no screens off while on. A flag file `$XDG_RUNTIME_DIR/lnome/caffeine` (ends with the
+    session); `lnome-settings --run-idle` leaves swayidle's timeouts out while it exists ("lock before suspend"
+    stays) and the shell restarts swayidle on each change.
 - [r] Lid close action, low battery warning, **critical battery action** (hibernate/shutdown)
 - [r] Login manager — keep GDM or swap for a lighter greeter (greetd)?
 

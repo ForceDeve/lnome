@@ -5,7 +5,7 @@
 #
 # If it can't start, falls back to swaylock (wallpaper, keyboard layout name hidden).
 #
-# Stuck on a red/black screen (the lock screen crashed; the session stays locked on purpose):
+# Stuck on a dark grey screen (the lock screen crashed; the session stays locked on purpose):
 # switch to a TTY (Ctrl+Alt+F3), log in and run
 #     WAYLAND_DISPLAY=wayland-1 ~/.local/lnome/bin/lnome-lock
 # then switch back (Ctrl+Alt+F2 or the VT lnome runs on) and unlock.

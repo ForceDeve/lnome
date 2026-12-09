@@ -6,6 +6,7 @@
 
 mod appgrid;
 mod apps;
+mod caffeine;
 mod cover;
 mod dock;
 mod icons;
@@ -1288,6 +1289,12 @@ impl Shell {
             }
             quick::Act::Dnd(on) => {
                 self.notes.send(if on { "dnd 1" } else { "dnd 0" });
+                self.draw_quick();
+            }
+            quick::Act::Caffeine(on) => {
+                caffeine::set(on);
+                self.status.caffeine = on;
+                self.draw_status();
                 self.draw_quick();
             }
         }

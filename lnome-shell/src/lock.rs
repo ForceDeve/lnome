@@ -10,6 +10,10 @@
 //! typed character plus the count. No keyboard layout name. Every monitor shows it.
 //!
 //! `-f` / `--daemonize` returns only once the screen is locked (for `swayidle before-sleep`).
+//!
+//! The wallpaper is lnome's as it was when locking began (animated and generated ones too): niri
+//! saves a still of each screen's background layer when the lock starts
+//! (`$XDG_RUNTIME_DIR/lnome/lock-background-<output>.rgba`). GNOME's picture only without one.
 
 use std::collections::HashMap;
 use std::fs;
@@ -17,7 +21,7 @@ use std::io::{Read, Write};
 use std::os::fd::FromRawFd;
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
@@ -95,6 +99,8 @@ struct Locker {
     failures: u32,
     auth: std::sync::mpsc::Sender<Vec<u8>>,
     wallpaper: Option<Pixmap>,
+    /// niri's still of each output's wallpaper when locking began, by output name.
+    snapshots: HashMap<String, Pixmap>,
     avatar: Option<Pixmap>,
     /// Avatar cropped to a circle, per scale.
     avatar_round: HashMap<u32, Pixmap>,
@@ -168,6 +174,7 @@ pub fn run(daemonize: bool) -> anyhow::Result<()> {
         failures: 0,
         auth,
         wallpaper: None,
+        snapshots: HashMap::new(),
         avatar: None,
         avatar_round: HashMap::new(),
         name: pam::full_name().or_else(pam::user_name).unwrap_or_default(),
@@ -178,22 +185,28 @@ pub fn run(daemonize: bool) -> anyhow::Result<()> {
         snapshot: std::env::var_os("LNOME_LOCK_SNAPSHOT").map(PathBuf::from),
         exit: false,
     };
+    // niri's wallpaper stills written from here on are this lock's.
+    let lock_began = SystemTime::now() - Duration::from_millis(50);
     l.lock = Some(l.lock_state.lock(&qh).map_err(|e| anyhow::anyhow!("session lock not supported: {e}"))?);
+    let _ = l.conn.flush();
     info!("locking (PAM service: {})", pam::service());
 
     // Load the pictures on a thread, so locking itself isn't delayed; the lock surfaces stay
     // black (niri's default) until they're ready.
-    let (pic_tx, pic_rx) = channel::channel::<(Option<Pixmap>, Option<Pixmap>)>();
+    type Pictures = (HashMap<String, Pixmap>, Option<Pixmap>, Option<Pixmap>);
+    let (pic_tx, pic_rx) = channel::channel::<Pictures>();
     std::thread::Builder::new().name("lock-pictures".into()).spawn(move || {
         let t = Instant::now();
-        let wallpaper = wallpaper_path().and_then(|p| load_image(&p));
         let avatar = avatar_path().and_then(|p| load_image(&p)).map(square);
-        debug!("pictures loaded in {:?}", t.elapsed());
-        let _ = pic_tx.send((wallpaper, avatar));
+        let snapshots = wallpaper_snapshots(lock_began);
+        let wallpaper = if snapshots.is_empty() { wallpaper_path().and_then(|p| load_image(&p)) } else { None };
+        debug!("pictures loaded in {:?} ({} wallpaper stills)", t.elapsed(), snapshots.len());
+        let _ = pic_tx.send((snapshots, wallpaper, avatar));
     })?;
     handle
         .insert_source(pic_rx, |event, _, l: &mut Locker| {
-            if let channel::Event::Msg((wallpaper, avatar)) = event {
+            if let channel::Event::Msg((snapshots, wallpaper, avatar)) = event {
+                l.snapshots = snapshots;
                 l.wallpaper = wallpaper;
                 l.avatar = avatar;
             }
@@ -251,6 +264,47 @@ fn daemonize_now() -> anyhow::Result<fs::File> {
 }
 
 // ---- pictures ---------------------------------------------------------------------------
+
+/// niri's stills of the wallpaper from this lock (newer than `since`), by output name. niri writes
+/// them as the lock starts, so this waits a little for the first, then a moment for the others.
+fn wallpaper_snapshots(since: SystemTime) -> HashMap<String, Pixmap> {
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("lnome")) else {
+        return HashMap::new();
+    };
+    let fresh = || -> Vec<(String, PathBuf)> {
+        let Ok(rd) = fs::read_dir(&dir) else { return Vec::new() };
+        rd.flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_str()?.strip_prefix("lock-background-")?.strip_suffix(".rgba")?.to_owned();
+                let modified = e.metadata().ok()?.modified().ok()?;
+                (modified >= since).then(|| (name, e.path()))
+            })
+            .collect()
+    };
+    let t = Instant::now();
+    let mut found = fresh();
+    while found.is_empty() && t.elapsed() < Duration::from_millis(700) {
+        std::thread::sleep(Duration::from_millis(20));
+        found = fresh();
+    }
+    if !found.is_empty() {
+        std::thread::sleep(Duration::from_millis(80));
+        found = fresh();
+    }
+    found.into_iter().filter_map(|(name, path)| Some((name, load_snapshot(&path)?))).collect()
+}
+
+/// "LNBG", width, height (u32 LE), then premultiplied RGBA rows (niri's `write_lock_background`).
+fn load_snapshot(path: &std::path::Path) -> Option<Pixmap> {
+    let data = fs::read(path).ok()?;
+    if data.len() < 12 || &data[..4] != b"LNBG" {
+        return None;
+    }
+    let w = u32::from_le_bytes(data[4..8].try_into().ok()?);
+    let h = u32::from_le_bytes(data[8..12].try_into().ok()?);
+    let px = data.get(12..12 + (w as usize) * (h as usize) * 4)?.to_vec();
+    Pixmap::from_vec(px, tiny_skia::IntSize::from_wh(w, h)?)
+}
 
 fn wallpaper_path() -> Option<PathBuf> {
     let gs = |k: &str| {
@@ -546,7 +600,12 @@ impl Locker {
         let (pw, ph) = (w * s, h * s);
         if self.surfaces[i].bg.as_ref().is_none_or(|b| b.width() != pw || b.height() != ph) {
             let t = Instant::now();
-            self.surfaces[i].bg = background(self.wallpaper.as_ref(), pw, ph);
+            let name = self.outputs.info(&self.surfaces[i].output).and_then(|i| i.name);
+            let wallpaper = name
+                .and_then(|n| self.snapshots.get(&n))
+                .or_else(|| self.snapshots.values().next())
+                .or(self.wallpaper.as_ref());
+            self.surfaces[i].bg = background(wallpaper, pw, ph);
             debug!("lock background {pw}x{ph} in {:?}", t.elapsed());
         }
         let Some(mut pm) = self.surfaces[i].bg.clone() else { return };

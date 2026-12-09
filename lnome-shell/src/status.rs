@@ -41,6 +41,8 @@ pub enum Seg {
     Record,
     /// Left of the clock while an app captures the screen (screen sharing). Click: stop it.
     Share,
+    /// First in the status pill while Caffeine is on (a cup). Right click: turn it off.
+    Caffeine,
 }
 
 const RECORD_RED: [u8; 4] = [230, 66, 66, 255];
@@ -102,6 +104,8 @@ pub struct Status {
     casts: std::collections::HashMap<u64, niri_ipc::Cast>,
     /// When the current recording started (as first seen).
     recording_since: Option<std::time::Instant>,
+    /// Caffeine is on (caffeine.rs): a cup first in the status pill.
+    pub caffeine: bool,
 }
 
 impl Status {
@@ -125,6 +129,7 @@ impl Status {
             notify: crate::notify::Badge::default(),
             casts: std::collections::HashMap::new(),
             recording_since: None,
+            caffeine: crate::caffeine::is_on(),
             pointer: None,
         }
     }
@@ -414,6 +419,10 @@ impl Status {
             (Seg::Cpu | Seg::Ram | Seg::Disk, _) => spawn("gnome-system-monitor"),
             (Seg::Clock | Seg::Notify, _) => {} // the notification list (main.rs)
             (Seg::Record, _) => spawn("lnome-recorder --stop"),
+            (Seg::Caffeine, _) => {
+                self.caffeine = false;
+                crate::caffeine::set(false);
+            }
             (Seg::Share, _) => {
                 // Stop the screen sharing (PipeWire casts; wlr-screencopy ones can't be).
                 let mut sessions: Vec<u64> = self
@@ -523,6 +532,9 @@ impl Status {
         let white = style::ink();
         // (segment, icon, label, label kept at least as wide as this text)
         let mut parts: Vec<(Seg, Option<String>, String, &str)> = Vec::new();
+        if self.caffeine {
+            parts.push((Seg::Caffeine, Some("lnome-caffeine-symbolic".into()), String::new(), ""));
+        }
         let cfg = &self.cfg;
         for (seg, on, v, name) in [(Seg::Cpu, cfg.cpu, self.cpu, "CPU"), (Seg::Ram, cfg.ram, self.ram, "RAM"), (Seg::Disk, cfg.disk, self.disk, "Disk")] {
             if on {

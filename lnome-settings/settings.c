@@ -471,6 +471,11 @@ char **settings_idle_argv(GKeyFile *kf) {
 	g_ptr_array_add(a, g_strdup("-w"));
 	int lock = settings_get_int(kf, "idle", "lock-after");
 	int off = settings_get_int(kf, "idle", "screen-off-after");
+	// Caffeine (lnome-shell's quick settings): a flag file that ends with the session; while it's
+	// there, no idle lock and no screens off. lnome-shell restarts swayidle when it changes.
+	g_autofree char *caffeine = g_build_filename(g_get_user_runtime_dir(), "lnome", "caffeine", NULL);
+	if (g_file_test(caffeine, G_FILE_TEST_EXISTS))
+		lock = off = 0;
 	if (lock > 0) {
 		g_ptr_array_add(a, g_strdup("timeout"));
 		g_ptr_array_add(a, g_strdup_printf("%d", lock * 60));
