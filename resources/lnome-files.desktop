@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=FHI (folders)
+Comment=Opens folders in FHI
+Exec=lnome-files %U
+TryExec=FHI
+Icon=fhi
+Terminal=false
+NoDisplay=true
+MimeType=inode/directory;x-scheme-handler/trash;

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use std::{env, mem, thread};
+use std::{env, iter, mem, thread};
 
 use _server_decoration::server::org_kde_kwin_server_decoration_manager::Mode as KdeDecorationsMode;
 use anyhow::{bail, ensure, Context};
@@ -402,6 +402,10 @@ pub struct Niri {
 
     pub pick_window: Option<async_channel::Sender<Option<MappedId>>>,
     pub pick_color: Option<async_channel::Sender<Option<niri_ipc::PickedColor>>>,
+    /// lnome: a portal waiting for a screenshot from the UI (`handle_interactive_screenshot`).
+    pub interactive_screenshot: Option<async_channel::Sender<Option<PathBuf>>>,
+    /// Its picture is taken and being saved.
+    pub interactive_screenshot_saving: bool,
 
     pub debug_draw_opaque_regions: bool,
     pub debug_draw_damage: bool,
@@ -824,6 +828,7 @@ impl State {
         self.niri.refresh_pointer_outputs();
         self.niri.global_space.refresh();
         self.niri.refresh_idle_inhibit();
+        self.refresh_interactive_screenshot();
         self.refresh_pointer_contents();
         foreign_toplevel::refresh(self);
         ext_workspace::refresh(self);
@@ -2027,7 +2032,44 @@ impl State {
         self.niri.queue_redraw_all();
     }
 
+    /// lnome: opens the screenshot UI for a portal. The answer goes out when the picture is saved,
+    /// or when the UI goes away without one (`refresh_interactive_screenshot`).
+    pub fn handle_interactive_screenshot(&mut self, tx: async_channel::Sender<Option<PathBuf>>) {
+        if self.niri.interactive_screenshot.is_some() || self.niri.screenshot_ui.is_open() {
+            let _ = tx.try_send(None);
+            return;
+        }
+        self.open_screenshot_ui(false, None);
+        self.niri.cancel_mru();
+        // The UI remembers its last mode; a portal wants a picture.
+        self.niri.screenshot_ui.set_record(false);
+        self.niri.interactive_screenshot = Some(tx);
+        self.niri.interactive_screenshot_saving = false;
+    }
+
+    /// Answers a portal whose screenshot was cancelled (Escape, Record, locking, ...).
+    fn refresh_interactive_screenshot(&mut self) {
+        if !self.niri.interactive_screenshot_saving && !self.niri.screenshot_ui.is_open() {
+            if let Some(tx) = self.niri.interactive_screenshot.take() {
+                let _ = tx.try_send(None);
+            }
+        }
+    }
+
+    fn interactive_screenshot_saved(&mut self, path: Option<&str>) {
+        if self.niri.interactive_screenshot_saving {
+            self.niri.interactive_screenshot_saving = false;
+            if let Some(tx) = self.niri.interactive_screenshot.take() {
+                let _ = tx.try_send(path.map(PathBuf::from));
+            }
+        }
+    }
+
     pub fn confirm_screenshot(&mut self, write_to_disk: bool) {
+        // lnome: a portal needs the file, even if only copying was asked for.
+        let for_portal = self.niri.interactive_screenshot.is_some();
+        let write_to_disk = write_to_disk || for_portal;
+
         // lnome: in Record mode, start lnome-recorder on the selection instead.
         if self.niri.screenshot_ui.is_record_mode() {
             if let Some(req) = self.niri.screenshot_ui.record_request() {
@@ -2066,6 +2108,8 @@ impl State {
                 Ok((size, pixels)) => {
                     if let Err(err) = self.niri.save_screenshot(size, pixels, write_to_disk, path) {
                         warn!("error saving screenshot: {err:?}");
+                    } else {
+                        self.niri.interactive_screenshot_saving = for_portal;
                     }
                 }
                 Err(err) => {
@@ -2141,6 +2185,9 @@ impl State {
             }
             ScreenshotToNiri::PickColor(tx) => {
                 self.handle_pick_color(tx);
+            }
+            ScreenshotToNiri::Interactive(tx) => {
+                self.handle_interactive_screenshot(tx);
             }
         }
     }
@@ -2652,6 +2699,8 @@ impl Niri {
 
             pick_window: None,
             pick_color: None,
+            interactive_screenshot: None,
+            interactive_screenshot_saving: false,
 
             debug_draw_opaque_regions: false,
             debug_draw_damage: false,
@@ -5795,9 +5844,11 @@ impl Niri {
         self.event_loop
             .insert_source(event_rx, move |event, _, state| match event {
                 calloop::channel::Event::Msg(path) => {
+                    state.interactive_screenshot_saved(path.as_deref());
                     state.ipc_screenshot_taken(path);
                 }
-                calloop::channel::Event::Closed => (),
+                // Also reached when encoding failed.
+                calloop::channel::Event::Closed => state.interactive_screenshot_saved(None),
             })
             .unwrap();
 
@@ -5842,17 +5893,18 @@ impl Niri {
                 debug!("not saving screenshot to disk");
             }
 
-            #[cfg(feature = "dbus")]
-            if let Err(err) = crate::utils::show_screenshot_notification(image_path.as_deref()) {
-                warn!("error showing screenshot notification: {err:?}");
-            }
-
-            // Send screenshot completion event.
+            // Send screenshot completion event. lnome: before the notification, which can block on a
+            // slow notification server; a portal may be waiting.
             let path_string = image_path
                 .as_ref()
                 .and_then(|p| p.to_str())
                 .map(|s| s.to_owned());
             let _ = event_tx.send(path_string);
+
+            #[cfg(feature = "dbus")]
+            if let Err(err) = crate::utils::show_screenshot_notification(image_path.as_deref()) {
+                warn!("error showing screenshot notification: {err:?}");
+            }
         });
 
         Ok(())
@@ -5871,34 +5923,49 @@ impl Niri {
 
         let outputs: Vec<_> = self.global_space.outputs().cloned().collect();
 
-        // FIXME: support multiple outputs, needs fixing multi-scale handling and cropping.
-        anyhow::ensure!(outputs.len() == 1);
+        // lnome: all of them in one picture, laid out as on the desk (niri only did one output), at
+        // the largest of their scales; black where there's no screen.
+        let output_scale = outputs
+            .iter()
+            .map(|output| output.current_scale().integer_scale())
+            .max()
+            .context("no outputs")?;
+        let geoms: Vec<_> = outputs
+            .iter()
+            .map(|output| {
+                let geom = self.global_space.output_geometry(output).unwrap();
+                geom.to_physical(output_scale)
+            })
+            .collect();
+        let bounds = geoms.iter().copied().reduce(|a, b| a.merge(b)).unwrap();
+        let size = bounds.size;
+        let row = size.w as usize * 4;
+        let mut pixels = vec![0u8; row * size.h as usize];
+        pixels.chunks_exact_mut(4).for_each(|px| px[3] = 255);
 
-        let output = outputs.into_iter().next().unwrap();
-        let geom = self.global_space.output_geometry(&output).unwrap();
+        for (output, geom) in iter::zip(&outputs, &geoms) {
+            let ctx = RenderCtx {
+                renderer,
+                target: RenderTarget::ScreenCapture,
+                xray: None,
+            };
+            let elements = self.render_to_vec(ctx, output, include_pointer);
+            let part = render_to_vec(
+                renderer,
+                geom.size,
+                Scale::from(f64::from(output_scale)),
+                Transform::Normal,
+                Fourcc::Abgr8888,
+                elements.iter().rev(),
+            )?;
 
-        let output_scale = output.current_scale().integer_scale();
-        let geom = geom.to_physical(output_scale);
-
-        let size = geom.size;
-        let transform = output.current_transform();
-        let size = transform.transform_size(size);
-
-        let ctx = RenderCtx {
-            renderer,
-            target: RenderTarget::ScreenCapture,
-            xray: None,
-        };
-        let elements = self.render_to_vec(ctx, &output, include_pointer);
-        let elements = elements.iter().rev();
-        let pixels = render_to_vec(
-            renderer,
-            size,
-            Scale::from(f64::from(output_scale)),
-            Transform::Normal,
-            Fourcc::Abgr8888,
-            elements,
-        )?;
+            let at = geom.loc - bounds.loc;
+            let part_row = geom.size.w as usize * 4;
+            for (y, line) in part.chunks_exact(part_row).enumerate() {
+                let start = (at.y as usize + y) * row + at.x as usize * 4;
+                pixels[start..start + part_row].copy_from_slice(line);
+            }
+        }
 
         let path = make_screenshot_path(&self.config.borrow())
             .ok()

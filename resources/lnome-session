@@ -61,6 +61,23 @@ fi
 if command -v lnome-askpass >/dev/null 2>&1; then
     export SSH_ASKPASS=lnome-askpass
 fi
+# Desktop portals: lnome's own list of who does what (resources/portals), for this session only.
+if [ -d "$HOME/.local/lnome/share/xdg-desktop-portal/portals" ]; then
+    export XDG_DESKTOP_PORTAL_DIR="$HOME/.local/lnome/share/xdg-desktop-portal/portals"
+fi
+# The last session's document portal can hang while stopping (systemd kills it after 90 s). Until
+# then it keeps its bus name without answering, and everything that asks a portal waits 50 s.
+if [ "$(systemctl --user show -P ActiveState xdg-document-portal.service)" = deactivating ]; then
+    systemctl --user kill -s KILL xdg-document-portal.service
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        [ "$(systemctl --user show -P ActiveState xdg-document-portal.service)" = deactivating ] || break
+        sleep 0.2
+    done
+    # Its mount, now dead.
+    if command -v fusermount3 >/dev/null 2>&1; then
+        fusermount3 -uz "$XDG_RUNTIME_DIR/doc" 2>/dev/null
+    fi
+fi
 systemctl --user import-environment
 systemctl --user unset-environment TERM
 if command -v dbus-update-activation-environment >/dev/null 2>&1; then
@@ -70,4 +87,4 @@ fi
 # Run until the compositor exits, then tear the session down.
 systemctl --user --wait start lnome.service
 systemctl --user start --job-mode=replace-irreversibly lnome-shutdown.target
-systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP NIRI_SOCKET SSH_ASKPASS
+systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP NIRI_SOCKET SSH_ASKPASS XDG_DESKTOP_PORTAL_DIR

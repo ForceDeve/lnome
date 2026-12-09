@@ -158,7 +158,7 @@ dock side/size, the cost view.
 - [r] Workspaces: count, wrap-around, switch animation
 - [r] Screen recorder defaults (see section C)
 - [r] Startup apps (GNOME hides this in Tweaks)
-- [ ] Window buttons (min/max/close) layout, title bar double-click action, focus mode (click/hover)
+- [ ] Window buttons (min/max/close) layout, focus mode (click/hover) (title bar double-click works)
 
 ---
 
@@ -262,9 +262,11 @@ dock side/size, the cost view.
 - [x] Night light colour temperature (compositor gamma)
 - [x] Cursor theme + size propagation to Xwayland
 - [ ] XDG autostart (`~/.config/autostart`)
-- [ ] xdg-desktop-portal backend: file chooser, screenshot, screencast, settings (dark mode/accent to apps), inhibit, background apps
-- [ ] `org.freedesktop.FileManager1` ("Show in folder" from browsers/apps) → **FHI must answer this**
-- [ ] `inode/directory` default handler → FHI
+- [x] Desktop portals: lnome-portal does the file chooser, screenshots + colour picker, permission questions and
+  settings (dark style, accent); the GNOME and GTK backends do the rest (`resources/portals/`). Idle inhibitors
+  reach niri (lnome-dialogs), so they hold off swayidle
+- [x] `org.freedesktop.FileManager1` ("Show in folder" from browsers/apps) → FHI, through lnome-files
+- [x] `inode/directory` default handler → FHI (lnome only). What FHI itself lacks: fhi-file-manager-gaps.md
 - [ ] Trash (gvfs `trash://`), network shares (smb/sftp via gvfs), thumbnails — decide what FHI covers
 - [x] Housekeeping: low disk space warning, thumbnail cache cleanup
 - [x/r] Automatic timezone (geoclue)

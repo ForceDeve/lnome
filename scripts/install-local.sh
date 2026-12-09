@@ -54,6 +54,30 @@ cmake -S "$REPO/lnome-dialogs" -B "$TARGET/lnome-dialogs" -G Ninja >/dev/null
 ninja -C "$TARGET/lnome-dialogs"
 install -m755 "$TARGET/lnome-dialogs/lnome-dialogs" "$BIN/.lnome-dialogs.new" && mv -f "$BIN/.lnome-dialogs.new" "$BIN/lnome-dialogs"
 
+echo "==> lnome-portal (C/GTK4): file chooser, screenshots, permissions and settings for sandboxed apps"
+cmake -S "$REPO/lnome-portal" -B "$TARGET/lnome-portal" -G Ninja >/dev/null
+ninja -C "$TARGET/lnome-portal"
+install -m755 "$TARGET/lnome-portal/lnome-portal" "$BIN/.lnome-portal.new" && mv -f "$BIN/.lnome-portal.new" "$BIN/lnome-portal"
+# Who does which portal in lnome; lnome-session points XDG_DESKTOP_PORTAL_DIR here.
+PORTALS="$PREFIX/share/xdg-desktop-portal/portals"
+DBUS="${XDG_DATA_HOME:-$HOME/.local/share}/dbus-1/services"
+mkdir -p "$PORTALS" "$DBUS"
+install -m644 "$REPO"/resources/portals/*.portal "$REPO/resources/lnome-portals.conf" "$PORTALS/"
+sed "s|@HOME@|$HOME|" "$REPO/resources/org.freedesktop.impl.portal.desktop.lnome.service.in" \
+    >"$DBUS/org.freedesktop.impl.portal.desktop.lnome.service"
+
+echo "==> lnome-files (C): folders open in FHI (lnome only; GNOME keeps its own default)"
+cmake -S "$REPO/lnome-files" -B "$TARGET/lnome-files" -G Ninja >/dev/null
+ninja -C "$TARGET/lnome-files"
+install -m755 "$TARGET/lnome-files/lnome-files" "$BIN/.lnome-files.new" && mv -f "$BIN/.lnome-files.new" "$BIN/lnome-files"
+mkdir -p "$PREFIX/share/fhi-zsh"
+install -m644 "$REPO/resources/fhi-zsh/.zshenv" "$PREFIX/share/fhi-zsh/"
+install -m644 "$REPO/resources/lnome-files.desktop" "$APPS/"
+MIME="${XDG_CONFIG_HOME:-$HOME/.config}/lnome-mimeapps.list"
+if [ ! -e "$MIME" ]; then
+    install -m644 "$REPO/resources/lnome-mimeapps.list" "$MIME"
+fi
+
 echo "==> lnome-notifyd (C): notification server; lnome-shell shows the pop-ups and the list"
 cmake -S "$REPO/lnome-notifyd" -B "$TARGET/lnome-notifyd" -G Ninja >/dev/null
 ninja -C "$TARGET/lnome-notifyd"
@@ -70,7 +94,8 @@ ninja -C "$TARGET/lnome-wallpaper"
 install -m755 "$TARGET/lnome-wallpaper/lnome-wallpaper" "$BIN/.lnome-wallpaper.new" && mv -f "$BIN/.lnome-wallpaper.new" "$BIN/lnome-wallpaper"
 
 echo "==> systemd user units in $UNITS"
-install -m644 "$REPO/resources/lnome.service" "$REPO/resources/lnome-shutdown.target" "$UNITS/"
+install -m644 "$REPO/resources/lnome.service" "$REPO/resources/lnome-shutdown.target" \
+    "$REPO/resources/lnome-portal.service" "$UNITS/"
 systemctl --user daemon-reload
 
 # Portal backends for xdg-desktop-portal >= 1.17 (Debian 12's 1.16 ignores this file).

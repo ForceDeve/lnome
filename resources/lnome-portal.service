@@ -1,0 +1,8 @@
+[Unit]
+Description=lnome's desktop portal (file chooser, screenshots, permissions, settings)
+PartOf=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.impl.portal.desktop.lnome
+ExecStart=%h/.local/lnome/bin/lnome-portal

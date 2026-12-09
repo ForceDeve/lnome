@@ -16,6 +16,8 @@ pub struct Screenshot {
 pub enum ScreenshotToNiri {
     TakeScreenshot { include_cursor: bool },
     PickColor(async_channel::Sender<Option<PickedColor>>),
+    /// lnome: the screenshot UI, for a portal; answers with the saved file, or None if cancelled.
+    Interactive(async_channel::Sender<Option<PathBuf>>),
 }
 
 pub enum NiriToScreenshot {
@@ -50,6 +52,23 @@ impl Screenshot {
         };
 
         Ok((true, filename))
+    }
+
+    // lnome: GNOME's method for portals' interactive screenshots: (success, file URI).
+    async fn interactive_screenshot(&self) -> fdo::Result<(bool, String)> {
+        let (tx, rx) = async_channel::bounded(1);
+        if let Err(err) = self.to_niri.send(ScreenshotToNiri::Interactive(tx)) {
+            warn!("error sending interactive screenshot message to niri: {err:?}");
+            return Err(fdo::Error::Failed("internal error".to_owned()));
+        }
+
+        let uri = rx
+            .recv()
+            .await
+            .ok()
+            .flatten()
+            .map(|path| file_uri(&path));
+        Ok(uri.map_or((false, String::new()), |uri| (true, uri)))
     }
 
     async fn pick_color(&self) -> fdo::Result<HashMap<String, OwnedValue>> {
@@ -103,4 +122,20 @@ impl Start for Screenshot {
 
         Ok(conn)
     }
+}
+
+/// `/a b.png` -> `file:///a%20b.png`.
+fn file_uri(path: &std::path::Path) -> String {
+    use std::fmt::Write as _;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let mut uri = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            uri.push(b as char);
+        } else {
+            let _ = write!(uri, "%{b:02X}");
+        }
+    }
+    uri
 }

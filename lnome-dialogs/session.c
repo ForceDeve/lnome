@@ -66,6 +66,39 @@ static guint inhibited_actions(void) {
 	return f;
 }
 
+// "Keep the screen on" inhibitors, passed to niri (org.freedesktop.ScreenSaver), which holds off
+// swayidle: one inhibitor there while there are any here.
+static guint idle_cookie;
+static gboolean idle_busy;
+
+static void idle_forward(void);
+
+static void on_idle_reply(GObject *src, GAsyncResult *res, gpointer inhibiting) {
+	g_autoptr(GError) err = NULL;
+	g_autoptr(GVariant) v = g_dbus_connection_call_finish(bus, res, &err);
+	idle_busy = FALSE;
+	if (!v) {
+		g_warning("idle inhibitor: %s", err->message);
+		idle_cookie = 0;
+		return;
+	}
+	idle_cookie = 0;
+	if (inhibiting)
+		g_variant_get(v, "(u)", &idle_cookie);
+	idle_forward(); // it may have changed meanwhile
+}
+
+static void idle_forward(void) {
+	gboolean want = (inhibited_actions() & INHIBIT_IDLE) != 0;
+	if (idle_busy || want == (idle_cookie != 0))
+		return;
+	idle_busy = TRUE;
+	g_dbus_connection_call(bus, "org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver",
+		"org.freedesktop.ScreenSaver", want ? "Inhibit" : "UnInhibit",
+		want ? g_variant_new("(ss)", "lnome", "An app keeps the screen on") : g_variant_new("(u)", idle_cookie),
+		want ? G_VARIANT_TYPE("(u)") : NULL, G_DBUS_CALL_FLAGS_NONE, 5000, NULL, on_idle_reply, GINT_TO_POINTER(want));
+}
+
 static void on_inhibitor_method(GDBusConnection *c, const char *sender, const char *path, const char *iface,
 	const char *method, GVariant *params, GDBusMethodInvocation *inv, gpointer data) {
 	Inhibitor *i = data;
@@ -105,8 +138,10 @@ static void remove_where(gboolean (*match)(Inhibitor *, gconstpointer), gconstpo
 		}
 		l = next;
 	}
-	if (changed)
+	if (changed) {
 		end_refresh();
+		idle_forward();
+	}
 }
 
 static gboolean by_cookie(Inhibitor *i, gconstpointer key) {
@@ -137,6 +172,7 @@ static guint add_inhibitor(const char *sender, const char *app_id, const char *r
 	g_dbus_connection_emit_signal(bus, NULL, SM_PATH, SM_NAME, "InhibitorAdded", g_variant_new("(o)", i->path), NULL);
 	g_message("inhibitor %u: %s (%s), flags %u", i->cookie, *app_id ? app_id : sender, reason, flags);
 	end_refresh();
+	idle_forward();
 	return i->cookie;
 }
 

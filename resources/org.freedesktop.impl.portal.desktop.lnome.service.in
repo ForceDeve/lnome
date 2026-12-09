@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.lnome
+Exec=@HOME@/.local/lnome/bin/lnome-portal
+SystemdService=lnome-portal.service

@@ -1,0 +1,3 @@
+[Default Applications]
+inode/directory=lnome-files.desktop
+x-scheme-handler/trash=lnome-files.desktop

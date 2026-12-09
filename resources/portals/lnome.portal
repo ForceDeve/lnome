@@ -1,0 +1,5 @@
+# lnome-portal (lnome's own).
+[portal]
+DBusName=org.freedesktop.impl.portal.desktop.lnome
+Interfaces=org.freedesktop.impl.portal.FileChooser;org.freedesktop.impl.portal.Screenshot;org.freedesktop.impl.portal.Access;org.freedesktop.impl.portal.Settings;
+UseIn=lnome
