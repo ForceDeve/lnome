@@ -314,5 +314,9 @@ static inline char *lnome_theme_gtk_css(const LnomeTheme *t) {
 		w, f, w, f, f, w, f, f, w, f, f, f, f, f, b1, rad, f, f, a, f,
 		b1, f, f, rad, b2, b3, f, f, a, af, r,
 		b1, f, f, rad, a, b3, a, af, b3, a, b1, f, a, af, a, a, a);
+	// Sidebars (lnome Settings' page list): the theme's panel colour, not GTK's fixed grey.
+	g_string_append_printf(s,
+		"stacksidebar, stacksidebar list, .navigation-sidebar, .sidebar { background-color: %s; color: %s; }\n",
+		p, f);
 	return g_string_free(s, FALSE);
 }
