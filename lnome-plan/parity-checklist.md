@@ -69,9 +69,12 @@ dock side/size, the cost view.
   last step: ASCII sends one texel per character cell + the font once and niri's shader draws the characters
   (text-mode style), pixel size / sharp send only the small picture and niri scales it with sharp pixels. Other
   compositors (or an older niri) get the CPU-drawn frames.
-  Generated wallpaper "Black hole" (Settings → Wallpaper → Generated): light bent around a black hole with a
-  glowing disk. The rays are traced once (~0.5 s, all cores); niri's shader spins the disk, the client only sends
-  the time (one row a frame). Elsewhere: a still picture.
+  Generated wallpapers (Settings → Wallpaper → Generated drop-down): Black hole, Aurora, Nebula, Starfield,
+  Plasma, each with its own settings (colours, speed, stars 0 = none, shape size, slow drift for OLED; black
+  hole: size, position, viewing angle). Drawn by niri's shader; the client only sends the time (one row a
+  frame), ~0% CPU. The black hole's rays are traced once (~0.5 s, all cores) and its disk rotates (rigid spin
+  plus crossfaded Kepler shear, so it never winds up). Dithered and ASCII styles work on them, done in the same
+  shader. Elsewhere: black hole as a still picture, others plain black.
 - [r] **Multitasking** — hot corner, active screen edges (tiling), fixed vs dynamic workspaces + count, workspaces on primary only vs all displays, Alt+Tab current workspace only
 - [r] **Notifications** — Do Not Disturb, lock-screen notifications, per-app on/off/banners/lock-screen
 - [ ] **Search** — providers on/off and order, search locations

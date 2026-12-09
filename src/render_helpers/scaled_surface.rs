@@ -83,23 +83,20 @@ impl TextLayout {
 /// The generated header (row 0 of the buffer); see resources/lnome-wallpaper-v1.xml.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct GenLayout {
-    time: f32,
-    map_w: i32,
-    map_h: i32,
-    r_in: f32,
-    r_out: f32,
-    speed: f32,
-    beaming: f32,
-    exposure: f32,
+    /// Header texels 0..28, as 24-bit values.
+    h: [u32; GEN_HEADER],
 }
 
 const GEN_MAGIC: u32 = 0x4c4e47;
+const GEN_HEADER: usize = 28;
+const GEN_PALETTE_AT: usize = 32;
+const GEN_PROGRAMS: u32 = 5;
 
 impl GenLayout {
     fn read(elem: &WaylandSurfaceRenderElement<impl NiriRenderer>) -> Option<Self> {
         with_buffer_contents(elem.buffer(), |ptr, len, data| {
             let start = data.offset.max(0) as usize;
-            if data.width < 10 || start + 10 * 4 > len {
+            if data.width < GEN_HEADER as i32 || start + GEN_HEADER * 4 > len {
                 return None;
             }
             // SAFETY: the pool is at least `len` bytes and we stay inside it.
@@ -107,29 +104,70 @@ impl GenLayout {
                 let p = ptr.add(start + 4 * i);
                 u32::from_le_bytes([*p, *p.add(1), *p.add(2), *p.add(3)]) & 0xffffff
             };
-            if px(0) != GEN_MAGIC || px(1) != 1 {
+            let mut h = [0; GEN_HEADER];
+            for (i, v) in h.iter_mut().enumerate() {
+                *v = px(i);
+            }
+            if h[0] != GEN_MAGIC || h[1] == 0 || h[1] > GEN_PROGRAMS {
                 return None;
             }
-            let layout = GenLayout {
-                time: px(2) as f32 / 1000.,
-                map_w: px(3) as i32,
-                map_h: px(4) as i32,
-                r_in: px(5) as f32 / 1000.,
-                r_out: px(6) as f32 / 1000.,
-                speed: px(7) as f32 / 100000.,
-                beaming: px(8) as f32 / 1000.,
-                exposure: px(9) as f32 / 1000.,
-            };
-            let ok = layout.map_w > 0
-                && layout.map_h > 0
-                && layout.map_w <= data.width
-                && layout.map_h < data.height
-                && layout.r_in > 1.
-                && layout.r_out > layout.r_in;
-            ok.then_some(layout)
+            let g = GenLayout { h };
+            let (w, ht) = (data.width as i64, data.height as i64);
+            let (map_w, map_h) = (h[3] as i64, h[4] as i64);
+            let mut ok = map_w <= w && map_h < ht;
+            if h[1] == 1 {
+                // The black hole needs its map and a sane disk.
+                ok &= map_w > 0 && map_h > 0 && h[5] > 1000 && h[6] > h[5];
+            }
+            match h[14] {
+                0 => (),
+                1 => {
+                    // Dithered: pixel size, palette in row 0.
+                    let n = h[17] as i64;
+                    ok &= h[15] >= 1 && n >= 1 && n <= 256 && GEN_PALETTE_AT as i64 + n <= w;
+                }
+                2 => {
+                    // ASCII: the font below the map, palette (if any) in row 0.
+                    let (glyphs, cw, ch) = (h[18] as i64, h[19] as i64, h[20] as i64);
+                    ok &= glyphs >= 1
+                        && cw >= 1
+                        && ch >= 1
+                        && glyphs * cw <= w
+                        && 1 + map_h + ch <= ht
+                        && h[23] >= 1
+                        && h[24] >= 1
+                        && GEN_PALETTE_AT as i64 + h[17] as i64 <= w;
+                }
+                _ => ok = false,
+            }
+            ok.then_some(g)
         })
         .ok()
         .flatten()
+    }
+
+    /// Uniforms g0..g6 (see shaders/scaled_surface.frag).
+    fn uniforms(&self) -> [[f32; 4]; 7] {
+        let h = &self.h;
+        let f = |i: usize| h[i] as f32;
+        let k = |i: usize, d: f32| h[i] as f32 / d;
+        let s = |i: usize| signed24(h[i]) as f32;
+        let flags = h[25];
+        let mono = h[26];
+        [
+            [f(1), k(2, 1000.), f(13), f(14)],
+            [k(5, 1000.), k(6, 1000.), k(7, 100000.), k(8, 1000.)],
+            [k(9, 1000.), f(10), k(11, 1000.), k(12, 1000.)],
+            [f(15), f(16), f(17), f(18)],
+            [f(19), f(20), s(21), s(22)],
+            [
+                (flags & 3) as f32,
+                ((mono >> 16) & 0xff) as f32 / 255.,
+                ((mono >> 8) & 0xff) as f32 / 255.,
+                (mono & 0xff) as f32 / 255.,
+            ],
+            [f(23), f(24), f(27), 0.],
+        ]
     }
 }
 
@@ -239,16 +277,11 @@ impl<R: NiriRenderer> ScaledSurfaceRenderElement<R> {
             WallpaperScaling::Generated => 3f32,
             _ => 1f32,
         };
-        let (grid, time, disk, look) = match self.generated {
-            Some(g) => (
-                (g.map_w as f32, g.map_h as f32),
-                g.time,
-                (g.r_in, g.r_out),
-                (g.speed, g.beaming, g.exposure),
-            ),
-            None => ((t.cols as f32, t.rows as f32), 0., (3., 14.), (0., 0., 1.)),
+        let (grid, gen) = match self.generated {
+            Some(g) => ((g.h[3] as f32, g.h[4] as f32), g.uniforms()),
+            None => ((t.cols as f32, t.rows as f32), [[0.; 4]; 7]),
         };
-        vec![
+        let mut uniforms = vec![
             Uniform::new("mode", mode),
             Uniform::new("tex_size", (buf_size.x, buf_size.y)),
             Uniform::new("elem_size", (elem_size.x, elem_size.y)),
@@ -259,10 +292,12 @@ impl<R: NiriRenderer> ScaledSurfaceRenderElement<R> {
             Uniform::new("tinted", if t.tinted { 1f32 } else { 0f32 }),
             Uniform::new("mono", (mono[0], mono[1], mono[2])),
             Uniform::new("nglyph", t.glyphs as f32),
-            Uniform::new("time", time),
-            Uniform::new("disk", disk),
-            Uniform::new("look", look),
-        ]
+        ];
+        for (i, v) in gen.iter().enumerate() {
+            const NAMES: [&str; 7] = ["g0", "g1", "g2", "g3", "g4", "g5", "g6"];
+            uniforms.push(Uniform::new(NAMES[i], (v[0], v[1], v[2], v[3])));
+        }
+        uniforms
     }
 
     /// Text cells: the client damages cells in buffer coordinates, which on screen are

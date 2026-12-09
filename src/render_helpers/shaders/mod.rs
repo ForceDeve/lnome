@@ -119,9 +119,13 @@ impl Shaders {
                     UniformName::new("tinted", UniformType::_1f),
                     UniformName::new("mono", UniformType::_3f),
                     UniformName::new("nglyph", UniformType::_1f),
-                    UniformName::new("time", UniformType::_1f),
-                    UniformName::new("disk", UniformType::_2f),
-                    UniformName::new("look", UniformType::_3f),
+                    UniformName::new("g0", UniformType::_4f),
+                    UniformName::new("g1", UniformType::_4f),
+                    UniformName::new("g2", UniformType::_4f),
+                    UniformName::new("g3", UniformType::_4f),
+                    UniformName::new("g4", UniformType::_4f),
+                    UniformName::new("g5", UniformType::_4f),
+                    UniformName::new("g6", UniformType::_4f),
                 ],
             )
             .map_err(|err| {

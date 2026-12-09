@@ -33,7 +33,9 @@ typedef struct {
 
 typedef struct {
 	GtkWidget *row;
-	const Option *on; // the bool this row depends on
+	const Option *on; // the bool (or choice) this row depends on
+	char **values;    // a choice: shown while it's one of these (NULL = a bool: usable while on)
+	gboolean negate;  // shown while it's none of them
 } RowDep;
 
 static App app;
@@ -164,6 +166,12 @@ static void changed(const Option *o) {
 static void update_dependents(void) {
 	for (guint i = 0; i < app.dependents->len; i++) {
 		RowDep *d = g_ptr_array_index(app.dependents, i);
+		if (d->values) {
+			g_autofree char *cur = settings_get_string(app.kf, d->on->group, d->on->key);
+			gboolean match = cur && g_strv_contains((const char *const *)d->values, cur);
+			gtk_widget_set_visible(d->row, match != d->negate);
+			continue;
+		}
 		gboolean on = settings_get_bool(app.kf, d->on->group, d->on->key);
 		// A chain (clock-seconds → clock → enabled) needs every link on.
 		if (on && d->on->depends) {
@@ -185,6 +193,9 @@ static void on_switch(GObject *sw, GParamSpec *ps, gpointer data) {
 }
 
 static GtkWidget *pal_source_dd; // the wallpaper "Colours from" drop-down
+static GtkWidget *generated_dd;  // the wallpaper "Generated wallpaper" drop-down
+static void update_file_label(void);
+static void ensure_wallpaper(void);
 
 static gboolean is_key(const Option *o, const char *group, const char *key) {
 	return !strcmp(o->group, group) && !strcmp(o->key, key);
@@ -243,6 +254,11 @@ static void on_choice(GObject *dd, GParamSpec *ps, gpointer data) {
 		g_key_file_set_string(app.kf, o->group, o->key, ids[i]);
 		if (is_key(o, "wallpaper", "palette"))
 			set_palette_source("preset");
+		if (is_key(o, "wallpaper", "generated")) {
+			update_file_label();
+			ensure_wallpaper();
+		}
+		update_dependents();
 		changed(o);
 	}
 	g_strfreev(ids);
@@ -325,6 +341,8 @@ static GtkWidget *option_row(const Option *o) {
 		g_signal_connect(control, "notify::selected", G_CALLBACK(on_choice), (gpointer)o);
 		if (is_key(o, "wallpaper", "palette-source"))
 			pal_source_dd = control;
+		if (is_key(o, "wallpaper", "generated"))
+			generated_dd = control;
 		g_strfreev(ids);
 		g_strfreev(labels);
 		break;
@@ -343,6 +361,12 @@ static GtkWidget *option_row(const Option *o) {
 		g_auto(GStrv) parts = g_strsplit(o->depends, ".", 2);
 		RowDep *d = g_new0(RowDep, 1);
 		d->row = row;
+		char *eq = parts[1] ? strchr(parts[1], '=') : NULL;
+		if (eq) {
+			d->negate = eq > parts[1] && eq[-1] == '!';
+			d->values = g_strsplit(eq + 1, ",", -1);
+			*(d->negate ? eq - 1 : eq) = '\0';
+		}
 		d->on = settings_find(parts[0], parts[1]);
 		if (d->on)
 			g_ptr_array_add(app.dependents, d);
@@ -440,8 +464,17 @@ static void ensure_wallpaper(void) {
 static void update_file_label(void) {
 	g_autofree char *file = g_key_file_get_string(app.kf, "wallpaper", "file", NULL);
 	g_autofree char *gen = g_key_file_get_string(app.kf, "wallpaper", "generated", NULL);
-	if (gen && !g_strcmp0(gen, "blackhole")) {
-		gtk_label_set_text(GTK_LABEL(wp.file_label), "Black hole (generated)");
+	const Option *go = settings_find("wallpaper", "generated");
+	if (go && gen && *gen && g_strcmp0(gen, "none")) {
+		char **ids, **labels;
+		settings_choices(go, &ids, &labels);
+		for (guint i = 0; ids[i]; i++)
+			if (!g_strcmp0(ids[i], gen)) {
+				g_autofree char *t = g_strdup_printf("%s (generated)", labels[i]);
+				gtk_label_set_text(GTK_LABEL(wp.file_label), t);
+			}
+		g_strfreev(ids);
+		g_strfreev(labels);
 	} else if (file && *file) {
 		g_autofree char *base = g_path_get_basename(file);
 		gtk_label_set_text(GTK_LABEL(wp.file_label), base);
@@ -451,19 +484,14 @@ static void update_file_label(void) {
 }
 
 static void set_wallpaper_file(const char *path) {
-	g_key_file_remove_key(app.kf, "wallpaper", "generated", NULL);
+	g_key_file_set_string(app.kf, "wallpaper", "generated", "none");
+	if (generated_dd)
+		gtk_drop_down_set_selected(GTK_DROP_DOWN(generated_dd), 0);
+	update_dependents();
 	if (path)
 		g_key_file_set_string(app.kf, "wallpaper", "file", path);
 	else
 		g_key_file_remove_key(app.kf, "wallpaper", "file", NULL);
-	update_file_label();
-	changed(settings_find("wallpaper", "style"));
-	ensure_wallpaper();
-}
-
-// A generated wallpaper instead of a file (the file stays remembered for going back).
-static void on_use_black_hole(GtkButton *b, gpointer _) {
-	g_key_file_set_string(app.kf, "wallpaper", "generated", "blackhole");
 	update_file_label();
 	changed(settings_find("wallpaper", "style"));
 	ensure_wallpaper();
@@ -718,10 +746,6 @@ static GtkWidget *wallpaper_page(void) {
 	gtk_label_set_xalign(GTK_LABEL(wp.file_label), 0);
 	gtk_label_set_ellipsize(GTK_LABEL(wp.file_label), PANGO_ELLIPSIZE_MIDDLE);
 	gtk_widget_add_css_class(wp.file_label, "dim-label");
-	GtkWidget *bh = gtk_button_new_with_label("Black hole");
-	g_signal_connect(bh, "clicked", G_CALLBACK(on_use_black_hole), NULL);
-	gtk_list_box_append(GTK_LIST_BOX(list),
-		make_row("Generated", "A black hole bending its glowing disk's light, drawn by the GPU: almost no CPU (on lnome's niri; a still picture elsewhere)", bh));
 	gtk_list_box_append(GTK_LIST_BOX(list), make_row("Now showing", NULL, wp.file_label));
 	update_file_label();
 

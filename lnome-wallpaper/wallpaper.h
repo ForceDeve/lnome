@@ -21,7 +21,14 @@ typedef enum { STYLE_NORMAL, STYLE_DITHER, STYLE_ASCII } Style;
 
 typedef struct {
 	char *file; // path; NULL = GNOME's wallpaper
-	char *generated; // instead of a file: "blackhole"
+	char *generated; // instead of a file: blackhole aurora nebula starfield plasma
+	int gen_program; // 1..5 (the shader's numbering), 0 = off
+	int gen_variant; // the program's colour choice (<program>-color)
+	int gen_speed;   // % of normal
+	int gen_stars;   // % of normal, 0 = none
+	int gen_scale;   // % (nebula, plasma: size of the shapes)
+	gboolean gen_drift; // move the whole picture a few pixels, slowly (OLED care)
+	int bh_size, bh_x, bh_y, bh_tilt; // black hole: %, % across, % down, degrees
 	Fit fit;
 	Style style;
 	int resolution; // % of the screen's pixels (normal, dither)
@@ -62,6 +69,7 @@ Palette *palette_preset(const char *name);
 Palette *palette_parse(const char *list); // "#rrggbb;#rrggbb;…", NULL if empty
 void palette_free(Palette *p);
 int palette_colors(const Palette *p, const uint32_t **colors);
+int palette_spread(const Palette *p); // ordered dither strength (0..255)
 
 // Colour histogram of frames, for building a palette from the picture (median cut).
 typedef struct Hist Hist;
@@ -121,13 +129,20 @@ int ascii_render(const Ascii *a, const uint32_t *keys, int cols, int rows, Image
 #define BH_R_OUT 14.0
 #define BH_G_MIN 0.2 // Doppler factor range stored in the map
 #define BH_G_MAX 1.8
-#define BH_SPEED 0.26   // turns per second at r = 1 (Keplerian: ∝ r^-1.5)
+#define BH_SPEED 1.0    // turns per second at r = 1 (Keplerian: ∝ r^-1.5); ~15 s a turn mid-disk
 #define BH_BEAMING 0.6  // how much of the Doppler brightening to show (1 = physical)
-#define BH_EXPOSURE 3.2
+#define BH_EXPOSURE 4.2
 
 // Where every pixel's light ray ends, w × h texels (0xAARRGGBB): alpha 0 = sky, RGB its colour
 // (black = the hole); otherwise the disk: alpha = 1 + Doppler factor in 254 steps, RGB =
 // (1 + radius in 4094 steps) << 12 | angle in 4096 steps. Takes a second or so (all cores).
-uint32_t *bh_trace(int w, int h);
-// The picture at time t (seconds), on the CPU: `map` (mw × mh) scaled to `dst`.
-void bh_shade(const uint32_t *map, int mw, int mh, double t, Image *dst);
+typedef struct {
+	double size;  // 1 = normal; bigger = closer
+	double x, y;  // where the hole is, 0..1 across / down the screen
+	double tilt;  // degrees the camera sits above the disk
+	double stars; // 0 = none, 1 = normal
+} BhParams;
+uint32_t *bh_trace(int w, int h, const BhParams *p);
+// The picture at time t (seconds), on the CPU: `map` (mw × mh) scaled to `dst`. variant: 0 gold,
+// 1 white-hot, 2 blue, 3 ember.
+void bh_shade(const uint32_t *map, int mw, int mh, double t, int variant, double speed, Image *dst);

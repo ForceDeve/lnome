@@ -63,6 +63,10 @@ void palette_free(Palette *p) {
 	g_free(p);
 }
 
+int palette_spread(const Palette *p) {
+	return p->spread;
+}
+
 int palette_colors(const Palette *p, const uint32_t **colors) {
 	*colors = p->colors;
 	return p->n;

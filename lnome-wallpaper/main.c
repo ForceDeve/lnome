@@ -60,6 +60,19 @@ static gboolean kf_bool(GKeyFile *kf, const char *key, gboolean def) {
 	return v;
 }
 
+// Generated wallpapers, numbered as the shader numbers them (index + 1), with their colour
+// choices (the settings key <id>-color).
+static const struct {
+	const char *id;
+	const char *colors[4];
+} PROGRAMS[] = {
+	{"blackhole", {"gold", "white", "blue", "ember"}},
+	{"aurora", {"green", "teal", "pink", "fire"}},
+	{"nebula", {"violet", "teal", "crimson", "gold"}},
+	{"starfield", {NULL}},
+	{"plasma", {"sunset", "ocean", "neon", "candy"}},
+};
+
 // Defaults match lnome-settings' table.
 void config_load(Config *c) {
 	g_autoptr(GKeyFile) kf = g_key_file_new();
@@ -72,8 +85,27 @@ void config_load(Config *c) {
 		c->file = p;
 	}
 	c->generated = kf_str(kf, "generated", NULL);
-	if (c->generated && strcmp(c->generated, "blackhole"))
+	c->gen_program = 0;
+	for (int i = 0; i < (int)G_N_ELEMENTS(PROGRAMS); i++)
+		if (c->generated && !strcmp(c->generated, PROGRAMS[i].id)) {
+			c->gen_program = i + 1;
+			g_autofree char *key = g_strdup_printf("%s-color", PROGRAMS[i].id);
+			g_autofree char *v = kf_str(kf, key, NULL);
+			c->gen_variant = 0;
+			for (int k = 0; k < 4 && PROGRAMS[i].colors[k]; k++)
+				if (v && !strcmp(v, PROGRAMS[i].colors[k]))
+					c->gen_variant = k;
+		}
+	if (!c->gen_program)
 		g_clear_pointer(&c->generated, g_free);
+	c->gen_speed = kf_int(kf, "gen-speed", 100, 10, 400);
+	c->gen_stars = kf_int(kf, "gen-stars", 100, 0, 300);
+	c->gen_scale = kf_int(kf, "gen-scale", 100, 25, 400);
+	c->gen_drift = kf_bool(kf, "gen-drift", TRUE);
+	c->bh_size = kf_int(kf, "bh-size", 100, 30, 300);
+	c->bh_x = kf_int(kf, "bh-x", 50, 0, 100);
+	c->bh_y = kf_int(kf, "bh-y", 50, 0, 100);
+	c->bh_tilt = kf_int(kf, "bh-tilt", 5, 1, 60);
 	g_autofree char *fit = kf_str(kf, "fit", "fill"), *style = kf_str(kf, "style", "normal");
 	c->fit = !strcmp(fit, "fit") ? FIT_FIT : !strcmp(fit, "stretch") ? FIT_STRETCH : FIT_FILL;
 	c->style = !strcmp(style, "dither") ? STYLE_DITHER : !strcmp(style, "ascii") ? STYLE_ASCII : STYLE_NORMAL;
@@ -107,7 +139,10 @@ void config_clear(Config *c) {
 }
 
 gboolean config_equal(const Config *a, const Config *b) {
-	return !g_strcmp0(a->file, b->file) && !g_strcmp0(a->generated, b->generated) && a->fit == b->fit && a->style == b->style && a->resolution == b->resolution &&
+	return !g_strcmp0(a->file, b->file) && !g_strcmp0(a->generated, b->generated) && a->gen_variant == b->gen_variant &&
+	       a->gen_speed == b->gen_speed && a->gen_stars == b->gen_stars && a->gen_scale == b->gen_scale &&
+	       a->gen_drift == b->gen_drift && a->bh_size == b->bh_size && a->bh_x == b->bh_x && a->bh_y == b->bh_y &&
+	       a->bh_tilt == b->bh_tilt && a->fit == b->fit && a->style == b->style && a->resolution == b->resolution &&
 	       a->sharp == b->sharp && a->fps == b->fps && !g_strcmp0(a->palette, b->palette) && !g_strcmp0(a->palette_source, b->palette_source) &&
 	       a->colors == b->colors && !g_strcmp0(a->custom_palette, b->custom_palette) &&
 	       !g_strcmp0(a->dither, b->dither) && a->columns == b->columns && a->pixel_size == b->pixel_size && !g_strcmp0(a->charset, b->charset) &&
@@ -203,6 +238,7 @@ static struct {
 	// Generated (black hole): where each pixel's light ray ends, traced once in a thread.
 	uint32_t *bh_map;
 	int bh_w, bh_h;
+	BhParams bh_params; // what bh_map was traced with
 	guint bh_gen;       // bumped on every reload: a trace that finishes late is dropped
 	gint64 gen_t0;      // monotonic µs at time 0
 } W;
@@ -307,6 +343,7 @@ static Output *primary(void) {
 }
 
 static gboolean on_tick(gpointer data);
+static gboolean gen_ready(void);
 
 static void frame_done(void *data, struct wl_callback *cb, uint32_t t) {
 	Output *o = data;
@@ -321,7 +358,7 @@ static void frame_done(void *data, struct wl_callback *cb, uint32_t t) {
 			if (!W.tick)
 				W.tick = g_idle_add(on_tick, NULL);
 		}
-		if (W.cfg.generated && W.bh_map && !W.tick && !W.on_battery)
+		if (W.cfg.generated && gen_ready() && !W.tick && !W.on_battery)
 			W.tick = g_timeout_add(MAX(1000 / (W.cfg.fps > 0 ? W.cfg.fps : 30), 4), on_tick, NULL);
 	}
 }
@@ -547,59 +584,114 @@ static long draw_text_cells(Output *o, int pw, int ph, const char *color, gboole
 }
 
 #define GEN_MAGIC 0x4c4e47
+#define GEN_HEADER 28
+#define GEN_PALETTE_AT 32
 
-// Generated, on lnome's niri: the map goes up once; after that a frame is the time in the header
-// (one row of damage) and the GPU draws the rest.
+static gboolean gen_on_gpu(void) {
+	return W.lw && W.lw_version >= 2;
+}
+
+// Ready to draw: the black hole once its map is traced; the others straight away.
+static gboolean gen_ready(void) {
+	return W.cfg.gen_program && (W.cfg.gen_program != 1 || W.bh_map);
+}
+
+static void gen_layout(int pw, int ph, int *cols, int *rows, int *ox, int *oy) {
+	int cw = ascii_cell_w(W.ascii), ch = ascii_cell_h(W.ascii);
+	*cols = MAX(pw / cw, 1), *rows = MAX(ph / ch, 1);
+	*ox = (pw - *cols * cw) / 2, *oy = (ph - *rows * ch) / 2;
+}
+
+// Generated, on lnome's niri: the header (program, parameters, style), the black hole's map, and
+// for ASCII the font, go up once; after that a frame is the time in the header (one row of
+// damage) and the GPU draws the rest, working the picture out once per character or dithered
+// pixel in those styles.
 static gboolean draw_generated_gpu(Output *o, int pw, int ph) {
-	int w = MAX(W.bh_w, 10), h = W.bh_h + 1;
+	gboolean ascii = W.cfg.style == STYLE_ASCII && W.ascii;
+	gboolean dither = W.cfg.style == STYLE_DITHER && W.pal;
+	const uint32_t *pal = NULL;
+	int npal = (dither || (ascii && !g_strcmp0(W.cfg.ascii_color, "palette"))) && W.pal ? palette_colors(W.pal, &pal) : 0;
+	int map_w = W.cfg.gen_program == 1 ? W.bh_w : 0, map_h = W.cfg.gen_program == 1 ? W.bh_h : 0;
+	int cw = ascii ? ascii_cell_w(W.ascii) : 0, ch = ascii ? ascii_cell_h(W.ascii) : 0;
+	int nglyph = ascii ? ascii_glyph_count(W.ascii) : 0;
+	int w = MAX(MAX(map_w, GEN_PALETTE_AT + npal), MAX(nglyph * cw, GEN_HEADER));
+	int h = 1 + map_h + ch;
 	Buffer *b = get_buffer_fmt(o, w, h, WL_SHM_FORMAT_ARGB8888);
 	if (!b)
 		return FALSE;
 	set_scaling(o, LNOME_WALLPAPER_V1_SCALING_GENERATED, 0, 0);
 	uint32_t *hdr = (uint32_t *)b->data;
 	uint32_t ms = (uint32_t)((g_get_monotonic_time() - W.gen_t0) / 1000) & 0xffffff;
-	uint64_t layout = (uint64_t)W.bh_gen << 32 | 2;
+	uint64_t layout = (uint64_t)W.bh_gen << 32 | 3;
 	gboolean full = b->layout != layout;
 	if (full) {
 		memset(b->data, 0, b->size);
-		for (int y = 0; y < W.bh_h; y++)
+		for (int y = 0; y < map_h; y++)
 			memcpy(b->data + (size_t)(y + 1) * b->stride, W.bh_map + (size_t)y * W.bh_w, (size_t)W.bh_w * 4);
-		uint32_t vals[10] = {GEN_MAGIC, 1, ms, (uint32_t)W.bh_w, (uint32_t)W.bh_h, (uint32_t)lround(BH_R_IN * 1000),
-			(uint32_t)lround(BH_R_OUT * 1000), (uint32_t)lround(BH_SPEED * 100000), (uint32_t)lround(BH_BEAMING * 1000),
-			(uint32_t)lround(BH_EXPOSURE * 1000)};
-		for (int i = 0; i < 10; i++)
+		int cols = 0, rows = 0, ox = 0, oy = 0;
+		uint32_t mono = 0;
+		if (ascii) {
+			gen_layout(pw, ph, &cols, &rows, &ox, &oy);
+			const char *color = W.cfg.ascii_color;
+			mono = !g_strcmp0(color, "green") ? 0x33ff66 : !g_strcmp0(color, "amber") ? 0xffb000
+				: !g_strcmp0(color, "white") ? 0xe8e8e8 : 0;
+			for (int i = 0; i < nglyph; i++) {
+				const uint8_t *g = ascii_glyph(W.ascii, i);
+				for (int y = 0; y < ch; y++) {
+					uint32_t *row = (uint32_t *)(b->data + (size_t)(1 + map_h + y) * b->stride) + i * cw;
+					for (int x = 0; x < cw; x++)
+						row[x] = 0xff000000 | (uint32_t)g[y * cw + x] << 16;
+				}
+			}
+		}
+		const char *dm = W.cfg.dither;
+		uint32_t matrix = !g_strcmp0(dm, "none") ? 0 : !g_strcmp0(dm, "bayer4") ? 4 : 8; // diffusion: 8 (per pixel only)
+		uint32_t flags = (W.cfg.ascii_bg ? 1u : 0u) | (ascii && npal ? 2u : 0u);
+		uint32_t vals[GEN_HEADER] = {
+			GEN_MAGIC, (uint32_t)W.cfg.gen_program, ms, (uint32_t)map_w, (uint32_t)map_h,
+			(uint32_t)lround(BH_R_IN * 1000), (uint32_t)lround(BH_R_OUT * 1000),
+			(uint32_t)lround(BH_SPEED * W.cfg.gen_speed * 1000), (uint32_t)lround(BH_BEAMING * 1000),
+			(uint32_t)lround(BH_EXPOSURE * 1000), (uint32_t)W.cfg.gen_variant, (uint32_t)(W.cfg.gen_stars * 10),
+			(uint32_t)(W.cfg.gen_scale * 10), W.cfg.gen_drift ? 6u : 0u,
+			ascii ? 2u : dither ? 1u : 0u, (uint32_t)MAX(W.cfg.pixel_size, 1), matrix, (uint32_t)npal, (uint32_t)nglyph,
+			(uint32_t)cw, (uint32_t)ch, (uint32_t)ox & 0xffffff, (uint32_t)oy & 0xffffff, (uint32_t)cols, (uint32_t)rows,
+			flags, mono, W.pal ? (uint32_t)CLAMP(palette_spread(W.pal), 0, 255) : 0};
+		for (int i = 0; i < GEN_HEADER; i++)
 			hdr[i] = vals[i] | 0xff000000;
+		for (int i = 0; i < npal; i++)
+			hdr[GEN_PALETTE_AT + i] = pal[i] | 0xff000000;
 		b->layout = layout;
 	}
 	hdr[2] = ms | 0xff000000;
 	if (!full)
-		wl_surface_damage_buffer(o->surface, 0, 0, 10, 1);
+		wl_surface_damage_buffer(o->surface, 0, 0, GEN_HEADER, 1);
 	commit(o, b, full);
 	W.st_damage_px += (long)pw * ph;
 	return TRUE;
 }
 
-// Generated, anywhere else: one still frame drawn on the CPU (a frame costs ~0.3 s there).
+// Generated, anywhere else: the black hole as one still frame drawn on the CPU (a frame costs
+// ~0.3 s there); the others need lnome's niri and show black.
 static gboolean draw_generated_cpu(Output *o, int pw, int ph) {
+	if (W.cfg.gen_program != 1) {
+		draw_plain(o);
+		return TRUE;
+	}
 	Buffer *b = get_buffer(o, pw, ph);
 	if (!b)
 		return FALSE;
 	set_scaling(o, LNOME_WALLPAPER_V1_SCALING_SMOOTH, 0, 0);
 	Image dst = {b->data, b->w, b->h, b->stride};
-	bh_shade(W.bh_map, W.bh_w, W.bh_h, 30.0, &dst);
+	bh_shade(W.bh_map, W.bh_w, W.bh_h, 30.0, W.cfg.gen_variant, BH_SPEED * W.cfg.gen_speed / 100.0, &dst);
 	commit(o, b, TRUE);
 	W.st_damage_px += (long)pw * ph;
 	return TRUE;
 }
 
-static gboolean gen_on_gpu(void) {
-	return W.lw && W.lw_version >= 2;
-}
-
 // Draws the current frame on `o`. Returns FALSE if it has to wait (buffers busy).
 static gboolean draw_output(Output *o) {
 	if (W.cfg.generated) {
-		if (!W.bh_map) {
+		if (!gen_ready()) {
 			draw_plain(o);
 			return TRUE;
 		}
@@ -968,7 +1060,7 @@ static gboolean loop_tick(void) {
 
 static gboolean on_tick(gpointer _) {
 	if (W.cfg.generated) {
-		if (!W.bh_map || W.on_battery) {
+		if (!gen_ready() || W.on_battery) {
 			W.tick = 0;
 			return G_SOURCE_REMOVE;
 		}
@@ -1290,25 +1382,30 @@ static void stop_playback(void) {
 typedef struct {
 	guint gen;
 	int w, h;
+	BhParams params;
 	uint32_t *map;
 	gint64 started;
 } BhTrace;
 
+static void gen_go(void) {
+	mark_all_dirty();
+	draw_dirty();
+	if (!W.tick && !W.on_battery && gen_on_gpu()) {
+		int fps = W.cfg.fps > 0 ? W.cfg.fps : 30;
+		W.tick = g_timeout_add(MAX(1000 / fps, 4), on_tick, NULL);
+	}
+}
+
 static gboolean bh_traced(gpointer data) {
 	BhTrace *t = data;
-	if (t->gen == W.bh_gen && W.cfg.generated) {
+	if (t->gen == W.bh_gen && W.cfg.gen_program == 1) {
 		g_free(W.bh_map);
-		W.bh_map = t->map, W.bh_w = t->w, W.bh_h = t->h;
+		W.bh_map = t->map, W.bh_w = t->w, W.bh_h = t->h, W.bh_params = t->params;
 		t->map = NULL;
 		if (W.debug)
 			g_printerr("lnome-wallpaper: black hole traced at %dx%d in %.2f s%s\n", W.bh_w, W.bh_h,
 				(g_get_monotonic_time() - t->started) / 1e6, gen_on_gpu() ? ", drawn by niri" : ", still picture (CPU)");
-		mark_all_dirty();
-		draw_dirty();
-		if (!W.tick && !W.on_battery && gen_on_gpu()) {
-			int fps = W.cfg.fps > 0 ? W.cfg.fps : 30;
-			W.tick = g_timeout_add(MAX(1000 / fps, 4), on_tick, NULL);
-		}
+		gen_go();
 	}
 	g_free(t->map);
 	g_free(t);
@@ -1317,28 +1414,66 @@ static gboolean bh_traced(gpointer data) {
 
 static gpointer bh_thread(gpointer data) {
 	BhTrace *t = data;
-	t->map = bh_trace(t->w, t->h);
+	t->map = bh_trace(t->w, t->h, &t->params);
 	g_idle_add(bh_traced, t);
 	return NULL;
+}
+
+// Built from the picture, for generated wallpapers: a palette chosen for each.
+static Palette *gen_auto_palette(void) {
+	static const uint32_t bh[] = {0x000000, 0x0b0604, 0x1d0d06, 0x34160a, 0x52200c, 0x75300f, 0x9a4312, 0xbd5a18,
+		0xd9772a, 0xeb9443, 0xf5b062, 0xfac888, 0xfddcae, 0xfeedd2, 0xffffff, 0x8890a8};
+	static const uint32_t aurora[] = {0x000208, 0x020a1a, 0x06152e, 0x0b2540, 0x0f3d3a, 0x10603f, 0x13894a, 0x1cb35a,
+		0x3fd47a, 0x7ff0a8, 0xc3ffd9, 0x3a1e5c, 0x5c2d8a, 0x8a44b8, 0xb67be0, 0xffffff};
+	static const uint32_t nebula[] = {0x000000, 0x0a0514, 0x170a2a, 0x2a0f45, 0x45155e, 0x661c72, 0x8c2a80, 0xb3418a,
+		0xd76a99, 0xf09ab0, 0x2a3f8f, 0x3f6fd0, 0x6fa8ff, 0xb0d4ff, 0xfff0f5, 0xffffff};
+	static const uint32_t stars[] = {0x000000, 0x101018, 0x202434, 0x3a4058, 0x5a6480, 0x8090b0, 0xb0c0e0, 0xe0e8ff,
+		0xffffff, 0xffe8c0};
+	switch (W.cfg.gen_program) {
+	case 1: return palette_new(bh, G_N_ELEMENTS(bh));
+	case 2: return palette_new(aurora, G_N_ELEMENTS(aurora));
+	case 3: return palette_new(nebula, G_N_ELEMENTS(nebula));
+	case 4: return palette_new(stars, G_N_ELEMENTS(stars));
+	default: return palette_preset("pico8");
+	}
+}
+
+// Dithered / ASCII on a generated wallpaper: the font and the palette.
+static void gen_setup_style(int pw) {
+	if (W.cfg.style == STYLE_ASCII) {
+		int cw = MAX(2, (pw + W.cfg.columns / 2) / W.cfg.columns);
+		W.ascii = ascii_new(2 * cw, W.cfg.charset);
+	}
+	gboolean wants = W.cfg.style == STYLE_DITHER || (W.cfg.style == STYLE_ASCII && !g_strcmp0(W.cfg.ascii_color, "palette"));
+	if (!wants)
+		return;
+	if (!g_strcmp0(W.cfg.palette_source, "preset"))
+		W.pal = palette_preset(W.cfg.palette);
+	else if (!g_strcmp0(W.cfg.palette_source, "custom"))
+		W.pal = palette_parse(W.cfg.custom_palette);
+	if (!W.pal)
+		W.pal = gen_auto_palette();
 }
 
 static void start_generated(Output *p) {
 	int pw, ph;
 	phys_size(p, &pw, &ph);
 	W.gen_t0 = g_get_monotonic_time();
-	if (W.bh_map && W.bh_w == pw && W.bh_h == ph) { // same screen: keep the map
-		W.bh_gen++;
-		mark_all_dirty();
-		draw_dirty();
-		if (!W.on_battery && gen_on_gpu()) {
-			int fps = W.cfg.fps > 0 ? W.cfg.fps : 30;
-			W.tick = g_timeout_add(MAX(1000 / fps, 4), on_tick, NULL);
-		}
+	W.bh_gen++;
+	gen_setup_style(pw);
+	if (W.cfg.gen_program != 1) {
+		g_clear_pointer(&W.bh_map, g_free);
+		gen_go();
+		return;
+	}
+	BhParams bp = {W.cfg.bh_size / 100.0, W.cfg.bh_x / 100.0, W.cfg.bh_y / 100.0, W.cfg.bh_tilt, W.cfg.gen_stars / 100.0};
+	if (W.bh_map && W.bh_w == pw && W.bh_h == ph && !memcmp(&bp, &W.bh_params, sizeof bp)) {
+		gen_go(); // same screen and camera: keep the map
 		return;
 	}
 	g_clear_pointer(&W.bh_map, g_free);
 	BhTrace *t = g_new0(BhTrace, 1);
-	t->gen = ++W.bh_gen, t->w = pw, t->h = ph, t->started = g_get_monotonic_time();
+	t->gen = W.bh_gen, t->w = pw, t->h = ph, t->params = bp, t->started = g_get_monotonic_time();
 	g_thread_unref(g_thread_new("lnome-bh-trace", bh_thread, t));
 	draw_dirty(); // black meanwhile
 }

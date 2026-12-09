@@ -31,7 +31,9 @@ typedef struct {
 	const char *subtitle; // may be NULL
 	const char *unit;     // shown after numbers, may be NULL
 	const char *section;  // heading of the box it's shown in
-	const char *depends;  // "group.key" of a bool that must be on for this row to be usable
+	// "group.key" of a bool that must be on for this row to be usable; or "group.key=a,b" /
+	// "group.key!=a,b": shown only while that choice is (isn't) one of those.
+	const char *depends;
 	// OPT_CHOICE: "id=Label|id=Label|…". A label with a '%' is a strftime format, shown
 	// formatted with the current time (date formats show today's date).
 	const char *choices;

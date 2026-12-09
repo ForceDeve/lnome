@@ -78,6 +78,39 @@ const Option OPTIONS[] = {
 
 	// [wallpaper]: read by lnome-wallpaper (it watches this file). "file" is set by the chooser
 	// on the Wallpaper page; no file = GNOME's wallpaper.
+	// Generated wallpapers: drawn by niri's GPU from a few numbers (lnome-wallpaper sends only
+	// the time each frame). Each one's settings show up when it's picked.
+	{"wallpaper", "generated", OPT_CHOICE, "none", 0, 0, 0, "Generated wallpaper",
+	 "Instead of the picture above. Drawn by the graphics card: almost no CPU, and always moving (kind to "
+	 "OLED screens). Works with the styles below", NULL, "Generated", NULL,
+	 "none=Off (show the picture above)|blackhole=Black hole|aurora=Aurora|nebula=Nebula|starfield=Starfield|"
+	 "plasma=Plasma"},
+	{"wallpaper", "blackhole-color", OPT_CHOICE, "gold", 0, 0, 0, "Disk colour", NULL, NULL, "Generated",
+	 "wallpaper.generated=blackhole", "gold=Gold|white=White-hot|blue=Blue|ember=Ember red"},
+	{"wallpaper", "bh-size", OPT_INT, "100", 30, 300, 10, "Size", "How close the camera is", "%", "Generated",
+	 "wallpaper.generated=blackhole", NULL},
+	{"wallpaper", "bh-x", OPT_INT, "50", 0, 100, 5, "Position across", "0 = left edge, 100 = right edge", "%",
+	 "Generated", "wallpaper.generated=blackhole", NULL},
+	{"wallpaper", "bh-y", OPT_INT, "50", 0, 100, 5, "Position down", "0 = top, 100 = bottom", "%", "Generated",
+	 "wallpaper.generated=blackhole", NULL},
+	{"wallpaper", "bh-tilt", OPT_INT, "5", 1, 60, 1, "Viewing angle", "How far above the disk you look from",
+	 "°", "Generated", "wallpaper.generated=blackhole", NULL},
+	{"wallpaper", "aurora-color", OPT_CHOICE, "green", 0, 0, 0, "Colours", NULL, NULL, "Generated",
+	 "wallpaper.generated=aurora", "green=Green and violet|teal=Teal and blue|pink=Pink and purple|fire=Gold and red"},
+	{"wallpaper", "nebula-color", OPT_CHOICE, "violet", 0, 0, 0, "Colours", NULL, NULL, "Generated",
+	 "wallpaper.generated=nebula", "violet=Violet|teal=Teal|crimson=Crimson|gold=Gold"},
+	{"wallpaper", "plasma-color", OPT_CHOICE, "sunset", 0, 0, 0, "Colours", NULL, NULL, "Generated",
+	 "wallpaper.generated=plasma", "sunset=Sunset|ocean=Ocean|neon=Neon|candy=Candy"},
+	{"wallpaper", "gen-scale", OPT_INT, "100", 25, 400, 25, "Shape size", "Bigger = broader, slower-looking shapes",
+	 "%", "Generated", "wallpaper.generated=nebula,plasma", NULL},
+	{"wallpaper", "gen-stars", OPT_INT, "100", 0, 300, 10, "Stars", "0 = no stars", "%", "Generated",
+	 "wallpaper.generated=blackhole,aurora,nebula,starfield", NULL},
+	{"wallpaper", "gen-speed", OPT_INT, "100", 10, 400, 10, "Speed", NULL, "%", "Generated",
+	 "wallpaper.generated!=none", NULL},
+	{"wallpaper", "gen-drift", OPT_BOOL, "true", 0, 0, 0, "Drift slowly",
+	 "Moves the whole picture a few pixels over minutes, so nothing stays on the same pixels (OLED care)", NULL,
+	 "Generated", "wallpaper.generated!=none"},
+
 	{"wallpaper", "style", OPT_CHOICE, "normal", 0, 0, 0, "Style", NULL, NULL, "Look", NULL,
 	 "normal=Normal|dither=Dithered (limited palette)|ascii=ASCII, true colour"},
 	{"wallpaper", "fit", OPT_CHOICE, "fill", 0, 0, 0, "Fit", NULL, NULL, "Look", NULL,

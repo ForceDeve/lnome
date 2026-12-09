@@ -15,9 +15,8 @@
 #include <string.h>
 
 #define CAM_DIST 26.0
-#define CAM_ELEV (4.5 * G_PI / 180.0) // above the disk plane
 #define CAM_ROLL (-7.0 * G_PI / 180.0)
-#define FOV_Y (30.0 * G_PI / 180.0)
+#define FOV_Y (30.0 * G_PI / 180.0) // at size 1
 
 typedef struct {
 	double x, y, z;
@@ -53,12 +52,12 @@ static inline uint32_t hash32(uint32_t x) {
 
 // The stars behind the hole, for a ray leaving in direction d: a grid of cells on the sky, some
 // holding a star (a small disc at a random spot in the cell); plus a faint band of the galaxy.
-static uint32_t sky(V3 d) {
+static uint32_t sky(V3 d, double density) {
 	const double k = 260.0, radius = 1.1e-3;
 	int cx = (int)floor(d.x * k), cy = (int)floor(d.y * k), cz = (int)floor(d.z * k);
 	uint32_t h = hash32((uint32_t)cx * 73856093u ^ (uint32_t)cy * 19349663u ^ (uint32_t)cz * 83492791u);
 	double r = 0, g = 0, b = 0;
-	if (h % 100 < 9) {
+	if (h % 1000 < (uint32_t)(90 * density)) {
 		uint32_t h2 = hash32(h), h3 = hash32(h2);
 		V3 c = norm(v3((cx + 0.2 + 0.6 * (h2 & 1023) / 1023.0) / k, (cy + 0.2 + 0.6 * (h2 >> 10 & 1023) / 1023.0) / k,
 			(cz + 0.2 + 0.6 * (h2 >> 20 & 1023) / 1023.0) / k));
@@ -70,7 +69,7 @@ static uint32_t sky(V3 d) {
 	}
 	// Galactic band: a great circle tilted against the disk.
 	V3 pole = norm(v3(0.35, 0.8, 0.5));
-	double band = exp(-pow(dot(d, pole) / 0.18, 2.0)) * 0.035;
+	double band = exp(-pow(dot(d, pole) / 0.18, 2.0)) * 0.035 * MIN(density, 1.0);
 	r += band * 0.9, g += band * 0.85, b += band;
 	int R = (int)fmin(255, r * 255 + 0.5), G = (int)fmin(255, g * 255 + 0.5), B = (int)fmin(255, b * 255 + 0.5);
 	return (uint32_t)R << 16 | (uint32_t)G << 8 | (uint32_t)B; // alpha 0 = sky
@@ -82,7 +81,7 @@ static inline V3 accel(V3 x, double h2) {
 }
 
 // One ray from the camera. Returns its map texel (see wallpaper.h).
-static uint32_t trace(V3 pos, V3 dir) {
+static uint32_t trace(V3 pos, V3 dir, double stars) {
 	V3 hv = cross(pos, dir);
 	double h2 = dot(hv, hv);
 	for (int i = 0; i < 4000; i++) {
@@ -90,7 +89,7 @@ static uint32_t trace(V3 pos, V3 dir) {
 		if (r < 1.0)
 			return 0; // fell in: black
 		if (r > CAM_DIST * 1.6 && dot(pos, dir) > 0)
-			return sky(norm(dir));
+			return sky(norm(dir), stars);
 		// Smaller steps near the hole, where paths bend hard.
 		double dt = CLAMP(0.06 * (r - 0.9) * r / 2.0, 0.004, 1.5);
 		// RK4.
@@ -129,7 +128,7 @@ typedef struct {
 	int w, h;
 	gint next_row;
 	V3 cam, fwd, right, up;
-	double tan_half;
+	double tan_half, px, py, stars;
 } Job;
 
 static gpointer worker(gpointer data) {
@@ -137,24 +136,27 @@ static gpointer worker(gpointer data) {
 	int y;
 	while ((y = g_atomic_int_add(&j->next_row, 1)) < j->h) {
 		for (int x = 0; x < j->w; x++) {
-			double sx = (2.0 * (x + 0.5) / j->w - 1.0) * j->tan_half * j->w / j->h;
-			double sy = (1.0 - 2.0 * (y + 0.5) / j->h) * j->tan_half;
+			// Off-centre projection: the hole lands at (px, py) on the screen.
+			double sx = (2.0 * (x + 0.5) / j->w - 2.0 * j->px) * j->tan_half * j->w / j->h;
+			double sy = (2.0 * j->py - 2.0 * (y + 0.5) / j->h) * j->tan_half;
 			V3 dir = norm(add(j->fwd, add(mul(j->right, sx), mul(j->up, sy))));
-			j->map[(size_t)y * j->w + x] = trace(j->cam, dir);
+			j->map[(size_t)y * j->w + x] = trace(j->cam, dir, j->stars);
 		}
 	}
 	return NULL;
 }
 
-uint32_t *bh_trace(int w, int h) {
+uint32_t *bh_trace(int w, int h, const BhParams *p) {
 	Job j = {.map = g_new(uint32_t, (size_t)w * h), .w = w, .h = h};
-	j.cam = v3(0, CAM_DIST * sin(CAM_ELEV), -CAM_DIST * cos(CAM_ELEV));
+	double elev = CLAMP(p->tilt, 0.5, 80.0) * G_PI / 180.0;
+	j.cam = v3(0, CAM_DIST * sin(elev), -CAM_DIST * cos(elev));
+	j.px = p->x, j.py = p->y, j.stars = MAX(p->stars, 0.0);
 	j.fwd = norm(mul(j.cam, -1));
 	V3 right = norm(cross(v3(0, 1, 0), j.fwd));
 	V3 up = cross(j.fwd, right);
 	j.right = add(mul(right, cos(CAM_ROLL)), mul(up, sin(CAM_ROLL)));
 	j.up = add(mul(up, cos(CAM_ROLL)), mul(right, -sin(CAM_ROLL)));
-	j.tan_half = tan(FOV_Y / 2);
+	j.tan_half = tan(FOV_Y / 2) / CLAMP(p->size, 0.1, 10.0);
 	int n = CLAMP((int)g_get_num_processors(), 1, 16);
 	GThread *t[16];
 	for (int i = 0; i < n; i++)
@@ -188,36 +190,50 @@ static double vnoise(double x, double y, double per) {
 	return mixd(mixd(a, b, ux), mixd(c, d, ux), uy);
 }
 
-void bh_disk_color(double r, double phi, double g, double t, double rgb[3]) {
-	// Keplerian: inner rings turn faster (period ∝ r^1.5).
-	double turns = fract(t * BH_SPEED * pow(r, -1.5));
-	double a = fract(phi - turns);
-	double n = 0.55 * vnoise(a * 48.0, r * 2.2, 48.0) + 0.3 * vnoise(a * 128.0, r * 6.0, 128.0) +
-		   0.15 * vnoise(a * 300.0, r * 13.0, 300.0);
-	double rings = 0.65 + 0.35 * vnoise(0.5, r * 3.1, 1e9);
-	double dens = (0.5 + 0.5 * n * n * 1.8) * rings;
-	// Brightness of a thin disk, ∝ r⁻³ (1 - √(r_in/r)), 1 at its peak; fade out at the rim.
+static double disk_tex(double a, double r) {
+	double n = 0.5 * vnoise(a * 24.0, r * 1.6, 24.0) + 0.3 * vnoise(a * 64.0, r * 4.0, 64.0) +
+		   0.2 * vnoise(a * 160.0, r * 9.0, 160.0);
+	double clumps = vnoise(a * 9.0, r * 0.7, 9.0);
+	double rings = 0.7 + 0.3 * vnoise(0.5, r * 3.1, 1e4);
+	return (0.35 + 0.65 * n * n * 1.8) * rings * (0.2 + 1.9 * clumps * clumps * clumps);
+}
+
+static void hot_ramp(double t, int variant, double out[3]) {
+	static const double stops[4][3][3] = {
+		{{0.55, 0.12, 0.03}, {1.0, 0.45, 0.1}, {1.0, 0.9, 0.68}},  // gold
+		{{0.6, 0.35, 0.2}, {1.0, 0.8, 0.6}, {1.0, 0.98, 0.95}},    // white-hot
+		{{0.05, 0.1, 0.45}, {0.25, 0.5, 1.0}, {0.85, 0.93, 1.0}},  // blue
+		{{0.35, 0.02, 0.01}, {0.9, 0.18, 0.04}, {1.0, 0.6, 0.25}}, // ember
+	};
+	const double(*s)[3] = stops[CLAMP(variant, 0, 3)];
+	for (int i = 0; i < 3; i++)
+		out[i] = t < 0.5 ? mixd(s[0][i], s[1][i], CLAMP(t / 0.5, 0.0, 1.0)) : mixd(s[1][i], s[2][i], CLAMP((t - 0.5) / 0.6, 0.0, 1.0));
+}
+
+// Same as gen_black_hole in niri's shader.
+static void bh_disk_color(double r, double phi, double g, double t, int variant, double speed, double rgb[3]) {
+	// The whole disk turns at the speed of its middle; the faster inner part runs in two layers
+	// that take turns, so the pattern never winds up into rings.
+	double wref = speed * pow(6.0, -1.5), dw = speed * pow(r, -1.5) - wref;
+	double base = phi - fract(t * wref);
+	const double P = 24.0;
+	double c0 = fract(t / P), c1 = fract(t / P + 0.5);
+	double d0 = disk_tex(fract(base - dw * c0 * P), r), d1 = disk_tex(fract(base - dw * c1 * P), r);
+	double dens = mixd(d1, d0, 1.0 - fabs(2.0 * c0 - 1.0));
 	double x = r / BH_R_IN;
 	double prof = pow(x, -3.0) * (1.0 - 1.0 / sqrt(x)) / 0.0566;
-	prof *= smooth(BH_R_OUT, BH_R_OUT * 0.7, r);
+	prof *= 1.0 - smooth(BH_R_OUT * 0.7, BH_R_OUT, r);
 	double gb = mixd(1.0, g, BH_BEAMING);
 	double I = prof * dens * gb * gb * gb;
 	double temp = CLAMP(0.28 + 0.62 * pow(prof, 0.45) * gb, 0.0, 1.2);
-	// Ember red → orange → pale gold → white as it gets hotter.
 	double c[3];
-	if (temp < 0.5) {
-		double k = temp / 0.5;
-		c[0] = mixd(0.55, 1.0, k), c[1] = mixd(0.12, 0.45, k), c[2] = mixd(0.03, 0.1, k);
-	} else {
-		double k = CLAMP((temp - 0.5) / 0.6, 0.0, 1.0);
-		c[0] = 1.0, c[1] = mixd(0.45, 0.9, k), c[2] = mixd(0.1, 0.68, k);
-	}
+	hot_ramp(temp, variant, c);
 	double e = 1.0 - exp(-I * BH_EXPOSURE);
 	for (int i = 0; i < 3; i++)
 		rgb[i] = c[i] * e;
 }
 
-void bh_shade(const uint32_t *map, int mw, int mh, double t, Image *dst) {
+void bh_shade(const uint32_t *map, int mw, int mh, double t, int variant, double speed, Image *dst) {
 	for (int y = 0; y < dst->h; y++) {
 		uint32_t *row = (uint32_t *)(dst->data + (size_t)y * dst->stride);
 		const uint32_t *src = map + (size_t)(y * mh / dst->h) * mw;
@@ -232,7 +248,7 @@ void bh_shade(const uint32_t *map, int mw, int mh, double t, Image *dst) {
 			double phi = (v & 4095) / 4096.0;
 			double g = BH_G_MIN + (gc - 1) / 254.0 * (BH_G_MAX - BH_G_MIN);
 			double c[3];
-			bh_disk_color(r, phi, g, t, c);
+			bh_disk_color(r, phi, g, t, variant, speed, c);
 			row[x] = 0xff000000 | (uint32_t)lround(fmin(c[0], 1) * 255) << 16 |
 				 (uint32_t)lround(fmin(c[1], 1) * 255) << 8 | (uint32_t)lround(fmin(c[2], 1) * 255);
 		}

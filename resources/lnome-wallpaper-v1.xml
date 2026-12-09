@@ -36,12 +36,21 @@
         next cell-height rows: the font, glyph i at x = i * cell width, coverage in red.
 
         generated buffer layout (ARGB8888; header texels read as 0x00RRGGBB):
-        row 0: [0] 0x4c4e47 magic, [1] program (1 = black hole), [2] time in ms modulo 2^24,
-        [3] map width, [4] map height, [5] disk inner radius * 1000, [6] disk outer radius *
-        1000, [7] rotation speed * 100000, [8] Doppler beaming * 1000, [9] exposure * 1000.
+        row 0: [0] 0x4c4e47 magic, [1] program (1 black hole, 2 aurora, 3 nebula, 4 starfield,
+        5 plasma), [2] time in ms modulo 2^24, [3] map width, [4] map height (0 = no map),
+        [5] disk inner radius * 1000, [6] disk outer radius * 1000, [7] speed * 100000,
+        [8] Doppler beaming * 1000, [9] exposure * 1000, [10] colour variant, [11] stars * 1000,
+        [12] scale * 1000, [13] drift in px, [14] style (0 normal, 1 dithered, 2 ASCII),
+        [15] dithered pixel size, [16] dither matrix (0, 4, 8), [17] palette size, [18] glyphs,
+        [19] cell width, [20] cell height, [21] grid x, [22] grid y (signed 24-bit), [23] columns,
+        [24] rows, [25] flags (bit 0 tinted cell background, bit 1 characters in palette
+        colours), [26] fixed character colour (0 = own), [27] dither spread (0..255);
+        [32 + i] palette colour i.
         rows 1 to map height: the black hole map, one texel per screen pixel: alpha 0 = sky,
         RGB its colour; otherwise alpha = 1 + Doppler factor (0.2 to 1.8) in 254 steps, RGB =
         (1 + disk radius in 4094 steps) * 4096 + disk angle in 4096 steps.
+        ASCII: the next cell-height rows hold the font, glyph i at x = i * cell width, coverage
+        in red.
         Any commit redraws the whole surface: a client typically rewrites the time and damages
         row 0 only, so the map is uploaded once.
       </description>
