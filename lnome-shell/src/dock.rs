@@ -12,6 +12,7 @@ use tracing::{info, warn};
 use crate::apps::{exec_to_shell, AppDb};
 use crate::icons::IconCache;
 use crate::ipc;
+use crate::theme;
 
 // Geometry, in logical pixels.
 pub const EDGE_GAP: u32 = 8; // between the screen edge and the panel
@@ -287,12 +288,12 @@ impl Dock {
 
         // Panel.
         let panel = rounded_rect(l.panel, RADIUS);
-        pm.fill_path(&panel, &paint(Color::from_rgba8(24, 24, 28, 200)), FillRule::Winding, t, None);
+        pm.fill_path(&panel, &paint(theme::panel(200)), FillRule::Winding, t, None);
         let stroke = Stroke {
             width: 1.,
             ..Default::default()
         };
-        pm.stroke_path(&panel, &paint(Color::from_rgba8(255, 255, 255, 36)), &stroke, t, None);
+        pm.stroke_path(&panel, &paint(theme::tint(36)), &stroke, t, None);
 
         let icon_px = ((l.cell * ICON_RATIO) * s).round() as u32;
         for (i, item) in self.items.iter().enumerate() {
@@ -307,7 +308,7 @@ impl Dock {
             if let Some(a) = highlight {
                 let r = cell.width() * 0.22;
                 let bg = rounded_rect(inset(cell, 2.), r);
-                pm.fill_path(&bg, &paint(Color::from_rgba8(255, 255, 255, a)), FillRule::Winding, t, None);
+                pm.fill_path(&bg, &paint(theme::tint(a)), FillRule::Winding, t, None);
             }
 
             // Icon, centred in the cell, drawn at device resolution.
@@ -332,7 +333,7 @@ impl Dock {
                     let r = Rect::from_xywh(ix / s, iy / s, l.cell * ICON_RATIO, l.cell * ICON_RATIO).unwrap();
                     let p = rounded_rect(r, 8.);
                     let ts = Transform::from_scale(s, s);
-                    pm.fill_path(&p, &paint(Color::from_rgba8(120, 120, 130, 255)), FillRule::Winding, ts, None);
+                    pm.fill_path(&p, &paint(theme::raised(0.3, 255)), FillRule::Winding, ts, None);
                 }
             }
 
@@ -343,9 +344,9 @@ impl Dock {
             for d in 0..dots {
                 let dy = (d as f32 - (dots as f32 - 1.) / 2.) * 7.;
                 let color = if item.focused {
-                    Color::from_rgba8(255, 255, 255, 255)
+                    theme::tint(255)
                 } else {
-                    Color::from_rgba8(255, 255, 255, 150)
+                    theme::tint(150)
                 };
                 if let Some(c) = PathBuilder::from_circle(dot_x, cy + dy, 2.) {
                     pm.fill_path(&c, &paint(color), FillRule::Winding, t, None);
@@ -359,14 +360,14 @@ impl Dock {
         let cell = Rect::from_xywh(l.panel.left() + PANEL_PAD as f32, y, l.cell, l.cell).unwrap();
         if hover == Some(i) {
             let bg = rounded_rect(inset(cell, 2.), cell.width() * 0.22);
-            pm.fill_path(&bg, &paint(Color::from_rgba8(255, 255, 255, 56)), FillRule::Winding, t, None);
+            pm.fill_path(&bg, &paint(theme::tint(56)), FillRule::Winding, t, None);
         }
         let step = l.cell * 0.16;
         let (cx, cy) = (cell.left() + l.cell / 2., cell.top() + l.cell / 2.);
         for dx in [-1., 0., 1.] {
             for dy in [-1., 0., 1.] {
                 if let Some(c) = PathBuilder::from_circle(cx + dx * step, cy + dy * step, l.cell * 0.045) {
-                    pm.fill_path(&c, &paint(Color::from_rgba8(235, 235, 240, 230)), FillRule::Winding, t, None);
+                    pm.fill_path(&c, &paint(theme::tint(230)), FillRule::Winding, t, None);
                 }
             }
         }

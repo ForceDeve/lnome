@@ -25,6 +25,7 @@ use crate::apps::{data_dirs, exec_to_shell, AppDb};
 use crate::dock::{paint, rounded_rect};
 use crate::icons::IconCache;
 use crate::text::{self, Line};
+use crate::theme;
 
 /// Items per page, as in GNOME (8×3, 6×4, … depending on the screen's shape).
 pub const PAGE: usize = 24;
@@ -39,8 +40,6 @@ const SEARCH_H: f32 = 40.;
 const SEARCH_Y: f32 = 56.;
 const DOTS_FROM_BOTTOM: f32 = 46.;
 
-const BG: [u8; 4] = [12, 12, 16, 215];
-const PANEL: [u8; 4] = [44, 44, 52, 250];
 const DIM: [u8; 4] = [0, 0, 0, 110];
 
 pub struct App {
@@ -93,7 +92,7 @@ fn label(name: &str, scale: u32) -> Option<Line> {
     if name.chars().count() > LABEL_CHARS {
         s.push('…');
     }
-    text::render(&s, LABEL_SIZE, [235, 235, 240, 255], false, scale as f32)
+    text::render(&s, LABEL_SIZE, theme::text(), false, scale as f32)
 }
 
 /// Loads the apps and GNOME's layout and renders every icon and name. Slow (hundreds of ms the
@@ -761,32 +760,32 @@ impl AppGrid {
             return Outcome::Nothing;
         };
         let t = Transform::from_scale(s, s);
-        base.fill(rgba(BG));
+        base.fill(theme::backdrop(215));
 
         // Search field.
         let sx = ((w - SEARCH_W) / 2.).round();
         if let Some(field) = Rect::from_xywh(sx, SEARCH_Y, SEARCH_W, SEARCH_H) {
-            let p = paint(Color::from_rgba8(255, 255, 255, 30));
+            let p = paint(theme::tint(30));
             base.fill_path(&rounded_rect(field, SEARCH_H / 2.), &p, FillRule::Winding, t, None);
         }
         let (text_, color) = if self.searching() {
-            (self.query.clone(), [245, 245, 250, 255])
+            (self.query.clone(), theme::text())
         } else {
-            ("Type to search apps".to_owned(), [170, 170, 180, 255])
+            ("Type to search apps".to_owned(), theme::text_dim())
         };
         if let Some(line) = self.text(&text_, 15., color, false) {
             let tx = sx + 20.;
             blit(&mut base, &line.pixmap, tx, SEARCH_Y + (SEARCH_H - line.height) / 2., s);
             let cx = if self.searching() { tx + line.width + 2. } else { tx };
             if let Some(caret) = Rect::from_xywh(cx, SEARCH_Y + 10., 1.5, SEARCH_H - 20.) {
-                base.fill_rect(caret, &paint(Color::from_rgba8(245, 245, 250, 220)), t, None);
+                base.fill_rect(caret, &paint(theme::tint(220)), t, None);
             }
         }
 
         let main = self.main_geom();
         let main_items = self.main_items();
         if self.searching() && self.results.is_empty() {
-            if let Some(l) = self.text("No apps found", 15., [170, 170, 180, 255], false) {
+            if let Some(l) = self.text("No apps found", 15., theme::text_dim(), false) {
                 blit(&mut base, &l.pixmap, (w - l.width) / 2., main.y + 20., s);
             }
         }
@@ -806,8 +805,8 @@ impl AppGrid {
                 }
                 base.fill_rect(Rect::from_xywh(0., 0., w, h).unwrap(), &paint(rgba(DIM)), t, None);
                 let (panel, g) = self.folder_geom();
-                base.fill_path(&rounded_rect(panel, 28.), &paint(rgba(PANEL)), FillRule::Winding, t, None);
-                if let Some(l) = self.text(&self.data.folders[f].name.clone(), 18., [240, 240, 245, 255], true) {
+                base.fill_path(&rounded_rect(panel, 28.), &paint(theme::raised(0.03, 250)), FillRule::Winding, t, None);
+                if let Some(l) = self.text(&self.data.folders[f].name.clone(), 18., theme::text(), true) {
                     blit(&mut base, &l.pixmap, panel.left() + (panel.width() - l.width) / 2., panel.top() + 22., s);
                 }
                 let (cx, cy) = (panel.left() + panel.width() / 2., panel.bottom() - 24.);
@@ -879,7 +878,7 @@ impl AppGrid {
         let t = Transform::from_scale(s, s);
         if lit {
             if let Some(r) = Rect::from_xywh(cell.left() + 6., cell.top() + 4., cell.width() - 12., cell.height() - 8.) {
-                let p = paint(Color::from_rgba8(255, 255, 255, 40));
+                let p = paint(theme::tint(40));
                 pm.fill_path(&rounded_rect(r, 18.), &p, FillRule::Winding, t, None);
             }
         }
@@ -895,7 +894,7 @@ impl AppGrid {
             }
             Item::Folder(f) => {
                 let tile = Rect::from_xywh(ix, iy, size, size).unwrap();
-                let p = paint(Color::from_rgba8(255, 255, 255, 34));
+                let p = paint(theme::tint(34));
                 pm.fill_path(&rounded_rect(tile, size * 0.22), &p, FillRule::Winding, t, None);
                 // 3×3 preview of the folder's apps, like GNOME's.
                 let pad = size * 0.12;
@@ -949,7 +948,7 @@ fn dots(pm: &mut Pixmap, pages: usize, current: usize, cx: f32, cy: f32, s: f32)
         let x = x0 + gap * p as f32;
         let (r, a) = if p == current { (4.5, 235) } else { (3.5, 110) };
         if let Some(c) = tiny_skia::PathBuilder::from_circle(x, cy, r) {
-            pm.fill_path(&c, &paint(Color::from_rgba8(255, 255, 255, a)), FillRule::Winding, t, None);
+            pm.fill_path(&c, &paint(theme::tint(a)), FillRule::Winding, t, None);
         }
         out.push((Rect::from_xywh(x - gap / 2., cy - 14., gap, 28.).unwrap(), p));
     }

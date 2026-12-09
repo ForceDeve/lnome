@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include "settings.h"
+#include "../lnome-common/theme.h"
 
 #define APP_ID "dev.lnome.Settings"
 
@@ -475,18 +476,67 @@ static GtkWidget *options_page(const char *group) {
 	return scroll;
 }
 
-// ---- Appearance (GNOME's keys) -------------------------------------------------------------
+// ---- Appearance: lnome's theme, GNOME's keys ---------------------------------------------------
+// The theme (lnome-common/theme.h, FHI's file format) colours lnome-shell, lnome's dialogs, niri's
+// focus ring (settings.kdl) and this window. Picking one also sets GNOME's dark style to match.
 
-static void apply_dark(GSettings *gs) {
-	g_autofree char *scheme = g_settings_get_string(gs, "color-scheme");
-	g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", !g_strcmp0(scheme, "prefer-dark"), NULL);
+static struct {
+	GtkCssProvider *css;
+	GPtrArray *themes;   // LnomeTheme*, in the order of the drop-down
+	GtkWidget *dark;     // the Dark style switch
+	GSettings *iface;
+} th;
+
+// This window in theme `id` (from app.kf, so before it's saved too).
+static void apply_theme(void) {
+	g_autofree char *id = g_key_file_get_string(app.kf, "appearance", "theme", NULL);
+	LnomeTheme t;
+	lnome_theme_load(&t, id);
+	g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", t.dark, NULL);
+	g_autofree char *css = lnome_theme_gtk_css(&t);
+	if (!th.css) {
+		th.css = gtk_css_provider_new();
+		// Under the window's own CSS (APPLICATION), above GTK's theme.
+		gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(th.css),
+			GTK_STYLE_PROVIDER_PRIORITY_APPLICATION - 1);
+	}
+	gtk_css_provider_load_from_data(th.css, css, -1);
+	lnome_theme_clear(&t);
+}
+
+static void on_theme(GObject *dd, GParamSpec *ps, gpointer data) {
+	(void)ps;
+	(void)data;
+	guint i = gtk_drop_down_get_selected(GTK_DROP_DOWN(dd));
+	if (!th.themes || i >= th.themes->len)
+		return;
+	const LnomeTheme *t = g_ptr_array_index(th.themes, i);
+	g_autofree char *cur = g_key_file_get_string(app.kf, "appearance", "theme", NULL);
+	if (!g_strcmp0(cur, t->id))
+		return;
+	g_key_file_set_string(app.kf, "appearance", "theme", t->id);
+	apply_theme();
+	if (th.iface)
+		g_settings_set_string(th.iface, "color-scheme", t->dark ? "prefer-dark" : "default");
+	if (th.dark)
+		gtk_switch_set_active(GTK_SWITCH(th.dark), t->dark);
+	if (app.save_id)
+		g_source_remove(app.save_id);
+	app.save_id = g_timeout_add(250, do_save, NULL);
+}
+
+static void on_themes_folder(GtkButton *b, gpointer data) {
+	(void)data;
+	g_autofree char *dir = g_build_filename(g_get_user_config_dir(), "lnome", "themes", NULL);
+	g_mkdir_with_parents(dir, 0755);
+	g_autofree char *uri = g_filename_to_uri(dir, NULL, NULL);
+	gtk_show_uri(GTK_WINDOW(gtk_widget_get_root(GTK_WIDGET(b))), uri, GDK_CURRENT_TIME);
 }
 
 static void on_dark(GObject *sw, GParamSpec *ps, gpointer data) {
 	(void)ps;
 	GSettings *gs = data;
 	g_settings_set_string(gs, "color-scheme", gtk_switch_get_active(GTK_SWITCH(sw)) ? "prefer-dark" : "default");
-	apply_dark(gs);
 }
 
 // ---- Wallpaper ------------------------------------------------------------------------------
@@ -827,10 +877,39 @@ static GtkWidget *appearance_page(void) {
 	GtkWidget *scroll = new_page(&column);
 	GSettings *iface = g_settings_new("org.gnome.desktop.interface"); // lives as long as the app
 
+	th.iface = iface;
+	add_heading(column, "Theme");
+	GtkWidget *tlist = new_list();
+	gtk_box_append(GTK_BOX(column), tlist);
+	th.themes = lnome_theme_list();
+	g_autofree char *cur = g_key_file_get_string(app.kf, "appearance", "theme", NULL);
+	if (!cur)
+		cur = g_strdup(LNOME_THEME_DEFAULT);
+	GtkStringList *names = gtk_string_list_new(NULL);
+	guint sel = GTK_INVALID_LIST_POSITION;
+	for (guint i = 0; i < th.themes->len; i++) {
+		const LnomeTheme *t = g_ptr_array_index(th.themes, i);
+		gtk_string_list_append(names, t->name);
+		if (!g_strcmp0(t->id, cur))
+			sel = i;
+	}
+	GtkWidget *dd = gtk_drop_down_new(G_LIST_MODEL(names), NULL);
+	gtk_widget_set_valign(dd, GTK_ALIGN_CENTER);
+	if (sel != GTK_INVALID_LIST_POSITION)
+		gtk_drop_down_set_selected(GTK_DROP_DOWN(dd), sel);
+	g_signal_connect(dd, "notify::selected", G_CALLBACK(on_theme), NULL);
+	gtk_list_box_append(GTK_LIST_BOX(tlist), make_row("Theme",
+		"Colours of the top bar, dock, pop-ups, lnome's windows and the focus ring. Same files as FHI", dd));
+	GtkWidget *folder = gtk_button_new_with_label("Open Folder");
+	gtk_widget_set_valign(folder, GTK_ALIGN_CENTER);
+	g_signal_connect(folder, "clicked", G_CALLBACK(on_themes_folder), NULL);
+	gtk_list_box_append(GTK_LIST_BOX(tlist), make_row("Your themes",
+		"Put .ini theme files in ~/.config/lnome/themes; FHI's from ~/.config/fhi/themes show up too", folder));
+
 	add_heading(column, "Style");
 	GtkWidget *list = new_list();
 	gtk_box_append(GTK_BOX(column), list);
-	GtkWidget *dark = gtk_switch_new();
+	GtkWidget *dark = th.dark = gtk_switch_new();
 	g_autofree char *scheme = g_settings_get_string(iface, "color-scheme");
 	gtk_switch_set_active(GTK_SWITCH(dark), !g_strcmp0(scheme, "prefer-dark"));
 	g_signal_connect(dark, "notify::active", G_CALLBACK(on_dark), iface);
@@ -842,7 +921,6 @@ static GtkWidget *appearance_page(void) {
 	g_signal_connect(scale, "value-changed", G_CALLBACK(on_text_scale), iface);
 	gtk_list_box_append(GTK_LIST_BOX(list), make_row("Text size", "Scales the text in apps; 1 = normal", scale));
 
-	apply_dark(iface);
 	return scroll;
 }
 
@@ -953,6 +1031,7 @@ static void build_window(GtkApplication *gapp) {
 	gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css),
 		GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 	g_object_unref(css);
+	apply_theme();
 
 	GtkWidget *win = gtk_application_window_new(gapp);
 	app.window = GTK_WINDOW(win);

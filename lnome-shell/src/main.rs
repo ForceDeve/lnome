@@ -19,6 +19,7 @@ mod settings;
 mod sources;
 mod status;
 mod text;
+mod theme;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -273,6 +274,7 @@ fn main() -> anyhow::Result<()> {
     } else {
         settings::Settings::load()
     };
+    theme::set(theme::load(&initial.theme));
     // Quick settings: state reads and changes run on a worker thread.
     let (quick_tx, quick_rx) = channel::channel::<quick::Reply>();
     handle
@@ -753,6 +755,9 @@ impl Shell {
             return;
         }
         info!("settings changed");
+        if theme::set(theme::load(&new.theme)) {
+            info!("theme {:?}", new.theme);
+        }
         self.settings = new.clone();
         self.dock.show_dots = new.dock_running_dots;
         self.status.cfg = new.clone();

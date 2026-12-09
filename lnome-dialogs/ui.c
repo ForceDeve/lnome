@@ -7,12 +7,7 @@
 #include <string.h>
 
 void ui_init(void) {
-	g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", TRUE, NULL);
-	GtkCssProvider *css = gtk_css_provider_new();
-	gtk_css_provider_load_from_data(css, LNOME_DIALOG_CSS, -1);
-	gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css),
-		GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-	g_object_unref(css);
+	lnome_dialog_style_apply();
 }
 
 Card card_new(const char *title) {

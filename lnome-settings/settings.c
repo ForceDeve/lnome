@@ -1,5 +1,6 @@
 // lnome-settings: the options table, loading/saving, and the niri config generator.
 #include "settings.h"
+#include "../lnome-common/theme.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -12,7 +13,10 @@ const Option OPTIONS[] = {
 	{"windows", "focus-ring", OPT_BOOL, "true", 0, 0, 0, "Focus ring",
 	 "Coloured outline around the focused window", NULL, "Focus ring", NULL},
 	{"windows", "focus-ring-width", OPT_INT, "4", 1, 16, 1, "Width", NULL, "px", "Focus ring", "windows.focus-ring"},
-	{"windows", "focus-ring-color", OPT_COLOR, "#7fc8ff", 0, 0, 0, "Colour", NULL, NULL, "Focus ring", "windows.focus-ring"},
+	{"windows", "focus-ring-theme", OPT_BOOL, "true", 0, 0, 0, "Theme colour",
+	 "The accent colour of the theme (Appearance)", NULL, "Focus ring", "windows.focus-ring"},
+	{"windows", "focus-ring-color", OPT_COLOR, "#7fc8ff", 0, 0, 0, "Colour", NULL, NULL, "Focus ring",
+	 "windows.focus-ring=true&windows.focus-ring-theme=false"},
 	{"windows", "focus-ring-inactive-color", OPT_COLOR, "#505050", 0, 0, 0, "Colour on other monitors",
 	 "The focused window of a monitor you're not using", NULL, "Focus ring", "windows.focus-ring"},
 
@@ -317,6 +321,15 @@ char *settings_generate_kdl(GKeyFile *kf) {
 	char num[G_ASCII_DTOSTR_BUF_SIZE];
 
 	g_autofree char *ring = color(kf, "windows", "focus-ring-color");
+	if (settings_get_bool(kf, "windows", "focus-ring-theme")) {
+		g_autofree char *id = g_key_file_get_string(kf, "appearance", "theme", NULL);
+		LnomeTheme t;
+		lnome_theme_load(&t, id);
+		g_free(ring);
+		ring = g_malloc(8);
+		lnome_theme_hex(t.accent, ring);
+		lnome_theme_clear(&t);
+	}
 	g_autofree char *ring_in = color(kf, "windows", "focus-ring-inactive-color");
 	g_autofree char *bord = color(kf, "windows", "border-active-color");
 	g_autofree char *bord_in = color(kf, "windows", "border-inactive-color");

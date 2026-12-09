@@ -4,10 +4,20 @@
 # of them caused it; changing anything in lnome Settings applies settings.ini again.
 #
 # Gives up after 5 crashes within a minute. Stops when the shell quits normally, is stopped
-# (SIGTERM/SIGINT), or the Wayland session is gone.
+# (SIGTERM/SIGINT), or the niri it started under is gone (NIRI_SOCKET names niri's pid; the
+# Wayland socket name gets reused by the next session, so it can't tell).
+#
+# One per display: a second lnome-shell-run for the same WAYLAND_DISPLAY exits (after 5 s, time for
+# an old session's to notice its niri is gone), so the top bar is never doubled.
 
 dir=$(dirname "$(readlink -f "$0")")
-sock="${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY:-wayland-0}"
+sock="${NIRI_SOCKET:-${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY:-wayland-0}}"
+
+exec 9>"${XDG_RUNTIME_DIR}/lnome-shell-${WAYLAND_DISPLAY:-wayland-0}.lock"
+if ! flock -w 5 9; then
+    echo "lnome-shell-run: lnome-shell already runs on ${WAYLAND_DISPLAY:-wayland-0}" >&2
+    exit 0
+fi
 safe=
 crashes=0
 since=0
@@ -17,7 +27,7 @@ notify() {
 }
 
 while :; do
-    LNOME_SHELL_SAFE=$safe "$dir/lnome-shell" "$@"
+    LNOME_SHELL_SAFE=$safe "$dir/lnome-shell" "$@" 9>&-
     code=$?
     case $code in
         0 | 130 | 143) exit "$code" ;;

@@ -29,6 +29,11 @@ for f in lnome-session lnome-lock lnome-shell-run; do
     install -m755 "$REPO/resources/$f" "$BIN/$f"
 done
 
+echo "==> Themes (FHI's format; lnome Settings → Appearance → Theme)"
+THEMES="$HOME/.local/lnome/share/themes"
+mkdir -p "$THEMES"
+install -m644 "$REPO"/resources/themes/*.ini "$THEMES/"
+
 echo "==> lnome Settings (C/GTK4)"
 cmake -S "$REPO/lnome-settings" -B "$TARGET/lnome-settings" -G Ninja >/dev/null
 ninja -C "$TARGET/lnome-settings"

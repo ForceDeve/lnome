@@ -66,9 +66,9 @@ impl IconCache {
         }
     }
 
-    /// A symbolic icon (`*-symbolic`) recoloured to white, for drawing on dark backgrounds.
+    /// A symbolic icon (`*-symbolic`) recoloured to the theme's text colour.
     pub fn get_symbolic(&mut self, name: &str, size: u32) -> Option<&Pixmap> {
-        self.get_symbolic_tinted(name, size, [255, 255, 255, 255])
+        self.get_symbolic_tinted(name, size, crate::theme::text())
     }
 
     /// A symbolic icon recoloured to `rgba`.

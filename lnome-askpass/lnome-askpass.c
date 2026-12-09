@@ -215,12 +215,7 @@ static GtkWidget *label(const char *text, const char *css, gboolean wrap) {
 
 
 static void activate(GtkApplication *gapp, gpointer _) {
-	g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", TRUE, NULL);
-	GtkCssProvider *css = gtk_css_provider_new();
-	gtk_css_provider_load_from_data(css, LNOME_DIALOG_CSS, -1);
-	gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css),
-		GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-	g_object_unref(css);
+	lnome_dialog_style_apply();
 
 	Prompt *p = &app.p;
 	GtkWidget *win = app.window = gtk_application_window_new(gapp);

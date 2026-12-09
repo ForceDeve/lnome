@@ -13,6 +13,7 @@ use crate::icons::IconCache;
 use crate::ipc;
 use crate::sources::{self, Battery, Charge, Net, Update};
 use crate::text;
+use crate::theme;
 
 pub const STRIP_H: u32 = 38;
 const PILL_H: f32 = 28.;
@@ -290,8 +291,8 @@ impl Status {
         });
         let time = self.cfg.clock.then(|| clock_text(self.cfg.clock_24h, self.cfg.clock_seconds));
         (
-            date.and_then(|d| text::cached(&d, FONT, [200, 200, 208, 255], false, s)),
-            time.and_then(|tm| text::cached(&tm, FONT, [240, 240, 245, 255], true, s)),
+            date.and_then(|d| text::cached(&d, FONT, theme::text_soft(), false, s)),
+            time.and_then(|tm| text::cached(&tm, FONT, theme::text(), true, s)),
         )
     }
 
@@ -321,7 +322,7 @@ impl Status {
         match self.mark() {
             Some(Mark::Dot) => {
                 if let Some(c) = tiny_skia::PathBuilder::from_circle(tx + 10., y + PILL_H / 2., 4.) {
-                    pm.fill_path(&c, &paint(Color::from_rgba8(53, 132, 228, 255)), FillRule::Winding, Transform::from_scale(s, s), None);
+                    pm.fill_path(&c, &paint(theme::accent(255)), FillRule::Winding, Transform::from_scale(s, s), None);
                 }
             }
             Some(Mark::Dnd) => {
@@ -340,7 +341,7 @@ impl Status {
         } else {
             format!("{}:{:02}", secs / 60, secs % 60)
         };
-        text::cached(&t, FONT, [240, 240, 245, 255], true, s)
+        text::cached(&t, FONT, theme::text(), true, s)
     }
 
     fn record_width(&self, s: f32) -> Option<f32> {
@@ -369,7 +370,7 @@ impl Status {
     }
 
     fn bell_label(&self, s: f32) -> Option<Rc<text::Line>> {
-        (self.notify.total > 0).then(|| text::cached(&self.notify.total.to_string(), FONT, [240, 240, 245, 255], true, s)).flatten()
+        (self.notify.total > 0).then(|| text::cached(&self.notify.total.to_string(), FONT, theme::text(), true, s)).flatten()
     }
 
     fn bell_width(&self, s: f32) -> Option<f32> {
@@ -387,7 +388,7 @@ impl Status {
         }
         if self.notify.unread > 0 && !self.notify.dnd {
             if let Some(c) = tiny_skia::PathBuilder::from_circle(ix + ICON - 1., y + (PILL_H - ICON) / 2. + 2., 3.5) {
-                pm.fill_path(&c, &paint(Color::from_rgba8(53, 132, 228, 255)), FillRule::Winding, Transform::from_scale(s, s), None);
+                pm.fill_path(&c, &paint(theme::accent(255)), FillRule::Winding, Transform::from_scale(s, s), None);
             }
         }
         if let Some(l) = self.bell_label(s) {
@@ -502,7 +503,7 @@ impl Status {
 
     /// The status pill's segments (icon name, rendered label), left to right.
     fn right_segments(&mut self, s: f32) -> Vec<Part> {
-        let white = [240, 240, 245, 255];
+        let white = theme::text();
         // (segment, icon, label, label kept at least as wide as this text)
         let mut parts: Vec<(Seg, Option<String>, String, &str)> = Vec::new();
         let cfg = &self.cfg;
@@ -598,7 +599,7 @@ impl Status {
             let r = Rect::from_xywh(x - SEG_GAP / 2., y, w + SEG_GAP, PILL_H).unwrap();
             if hover == Some(part.seg) {
                 let hr = Rect::from_xywh(x - 6., y + 3., w + 12., PILL_H - 6.).unwrap();
-                pm.fill_path(&rounded_rect(hr, 9.), &paint(Color::from_rgba8(255, 255, 255, 40)), FillRule::Winding, t, None);
+                pm.fill_path(&rounded_rect(hr, 9.), &paint(theme::tint(40)), FillRule::Winding, t, None);
             }
             let mut lx = x;
             if let Some(icon) = &part.icon {
@@ -633,7 +634,7 @@ impl Status {
     fn pill(&self, pm: &mut Pixmap, t: Transform, r: Rect, hover: bool) {
         let path = rounded_rect(r, PILL_H / 2.);
         let a = if hover { 225 } else { 200 };
-        pm.fill_path(&path, &paint(Color::from_rgba8(24, 24, 28, a)), FillRule::Winding, t, None);
+        pm.fill_path(&path, &paint(theme::panel(a)), FillRule::Winding, t, None);
     }
 }
 

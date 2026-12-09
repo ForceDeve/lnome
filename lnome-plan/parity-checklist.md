@@ -119,6 +119,15 @@ dock side/size, the cost view.
     Still to do: drag to reorder / make folders (and save back to GNOME's keys), drag to dock, page slide animation, glass.
 - [r] Status area: which stats show (CPU, RAM, GPU, temp, net), refresh rate, position
 - [r] Theme engine: accent, radius, fonts, opacity, glass strength/blur radius/tint, per-surface glass on/off
+    Done (2026-12-09): themes are FHI's theme files (`[theme]` window_bg / window_fg / panel_bg / accent /
+    remove / opacity / radius / scheme; `resources/themes/README.md`), shared by FHI and every lnome part:
+    lnome-shell (`theme.rs`: bar, dock, quick settings, notifications, menus, app grid), the C apps
+    (`lnome-common/theme.h`: Settings, dialogs, password prompt), niri's focus ring (settings.kdl, "Theme
+    colour" on). Picked in Settings → Appearance (also sets GNOME's dark style); `~/.config/lnome/themes`,
+    then FHI's `~/.config/fhi/themes`, then presets: gnomelike (default, the old look), blackhole (the
+    owner's FHI theme), GNOME Light, Nord, Dracula, Catppuccin Mocha, Gruvbox Dark, Solarized Light,
+    Tokyo Night, Rosé Pine, Everforest, Pastel Pink. Live in the shell. Not yet: fonts, glass/blur, the
+    lock screen (keeps its own look over the wallpaper), GTK apps other than lnome's.
 - [r] Animations: speed slider, per-animation off
 - [r] Workspaces: count, wrap-around, switch animation
 - [r] Screen recorder defaults (see section C)

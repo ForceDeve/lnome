@@ -1,10 +1,11 @@
 //! The dock's right-click menu: a list of text rows, drawn into an xdg_popup.
 
 use smithay_client_toolkit::shell::xdg::popup::Popup;
-use tiny_skia::{Color, FillRule, Pixmap, PixmapPaint, Rect, Stroke, Transform};
+use tiny_skia::{FillRule, Pixmap, PixmapPaint, Rect, Stroke, Transform};
 
 use crate::dock::{paint, rounded_rect, MenuAction};
 use crate::text::{self, Line};
+use crate::theme;
 
 const ROW_H: f32 = 34.;
 const PAD: f32 = 6.;
@@ -26,7 +27,7 @@ pub fn layout(entries: Vec<(String, MenuAction)>, scale: u32) -> (Vec<(Line, Men
     let rows: Vec<(Line, MenuAction)> = entries
         .into_iter()
         .filter_map(|(label, action)| {
-            text::render(&label, FONT, [235, 235, 240, 255], false, scale as f32).map(|l| (l, action))
+            text::render(&label, FONT, theme::text(), false, scale as f32).map(|l| (l, action))
         })
         .collect();
     let text_w = rows.iter().map(|(l, _)| l.width).fold(0., f32::max);
@@ -65,18 +66,18 @@ impl Menu {
         let t = Transform::from_scale(s, s);
         let bg = Rect::from_xywh(0.5, 0.5, self.width as f32 - 1., self.height as f32 - 1.)?;
         let bg = rounded_rect(bg, 12.);
-        pm.fill_path(&bg, &paint(Color::from_rgba8(34, 34, 38, 245)), FillRule::Winding, t, None);
+        pm.fill_path(&bg, &paint(theme::surface(245)), FillRule::Winding, t, None);
         let stroke = Stroke {
             width: 1.,
             ..Default::default()
         };
-        pm.stroke_path(&bg, &paint(Color::from_rgba8(255, 255, 255, 40)), &stroke, t, None);
+        pm.stroke_path(&bg, &paint(theme::tint(40)), &stroke, t, None);
 
         for (i, (line, _)) in self.rows.iter().enumerate() {
             let y = PAD + i as f32 * ROW_H;
             if self.hover == Some(i) {
                 let r = Rect::from_xywh(PAD, y, self.width as f32 - 2. * PAD, ROW_H)?;
-                pm.fill_path(&rounded_rect(r, 8.), &paint(Color::from_rgba8(255, 255, 255, 34)), FillRule::Winding, t, None);
+                pm.fill_path(&rounded_rect(r, 8.), &paint(theme::tint(34)), FillRule::Winding, t, None);
             }
             let ty = y + (ROW_H - line.height) / 2.;
             pm.draw_pixmap(

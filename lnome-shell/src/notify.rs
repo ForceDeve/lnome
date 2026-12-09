@@ -31,11 +31,8 @@ use crate::dock::{paint, rounded_rect};
 use crate::icons::IconCache;
 use crate::status::Seg;
 use crate::text;
+use crate::theme;
 
-const ACCENT: (u8, u8, u8) = (53, 132, 228);
-const WHITE: [u8; 4] = [242, 242, 246, 255];
-const SOFT: [u8; 4] = [212, 212, 220, 255];
-const DIM: [u8; 4] = [160, 160, 172, 255];
 
 // Cards.
 const PAD: f32 = 12.;
@@ -438,7 +435,7 @@ fn layout(item: &Item, w: f32, s: f32, body_lines: usize) -> Card {
 }
 
 fn text_width(t: &str, size: f32, bold: bool, s: f32) -> f32 {
-    text::cached(t, size, WHITE, bold, s).map_or(0., |l| l.width)
+    text::cached(t, size, theme::text(), bold, s).map_or(0., |l| l.width)
 }
 
 /// Greedy word wrap into at most `max_lines` lines; the last one ends in "…" if cut.
@@ -519,16 +516,16 @@ fn draw_card(
     if card_hover {
         pm.fill_path(
             &path,
-            &paint(Color::from_rgba8(255, 255, 255, 10)),
+            &paint(theme::tint(10)),
             FillRule::Winding,
             t,
             None,
         );
     }
     let border = if item.urgency == 2 {
-        Color::from_rgba8(224, 27, 36, 200)
+        theme::red(200)
     } else {
-        Color::from_rgba8(255, 255, 255, 16)
+        theme::tint(16)
     };
     pm.stroke_path(
         &path,
@@ -590,7 +587,7 @@ fn draw_card(
             {
                 pm.fill_path(
                     &c,
-                    &paint(Color::from_rgba8(255, 255, 255, 26)),
+                    &paint(theme::tint(26)),
                     FillRule::Winding,
                     t,
                     None,
@@ -621,14 +618,14 @@ fn draw_card(
         item.app.clone()
     };
     let head = format!("{app}  ·  {}", ago(item.time));
-    text_at(pm, &head, 12., DIM, false, tx, y, tw - CLOSE, s);
+    text_at(pm, &head, 12., theme::text_dim(), false, tx, y, tw - CLOSE, s);
     y += HEAD_H + 4.;
     for line in &card.summary {
-        text_at(pm, line, 14., WHITE, true, tx, y, tw, s);
+        text_at(pm, line, 14., theme::text(), true, tx, y, tw, s);
         y += SUM_H;
     }
     for line in &card.body {
-        text_at(pm, line, 13., SOFT, false, tx, y, tw, s);
+        text_at(pm, line, 13., theme::text_soft(), false, tx, y, tw, s);
         y += BODY_H;
     }
     if !card.actions.is_empty() {
@@ -638,7 +635,7 @@ fn draw_card(
         for (i, (_, label)) in card.actions.iter().enumerate() {
             let br = Rect::from_xywh(tx + i as f32 * (bw + 6.), y, bw, ACT_H).unwrap();
             let hov = hover == Some(CardHit::Action(id, i));
-            let c = Color::from_rgba8(255, 255, 255, if hov { 46 } else { 24 });
+            let c = theme::tint(if hov { 46 } else { 24 });
             pm.fill_path(
                 &rounded_rect(br, ACT_H / 2.),
                 &paint(c),
@@ -646,13 +643,13 @@ fn draw_card(
                 t,
                 None,
             );
-            if let Some(l) = text::cached(label, 13., WHITE, false, s) {
+            if let Some(l) = text::cached(label, 13., theme::text(), false, s) {
                 let lw = l.width.min(bw - 12.);
                 text_at(
                     pm,
                     label,
                     13.,
-                    WHITE,
+                    theme::text(),
                     false,
                     br.left() + (bw - lw) / 2.,
                     y + (ACT_H - l.height) / 2.,
@@ -679,7 +676,7 @@ fn draw_card(
         ) {
             pm.fill_path(
                 &c,
-                &paint(Color::from_rgba8(255, 255, 255, a)),
+                &paint(theme::tint(a)),
                 FillRule::Winding,
                 t,
                 None,
@@ -911,7 +908,7 @@ impl Toasts {
                 &card,
                 local,
                 self.hover,
-                Color::from_rgba8(38, 38, 44, 248),
+                theme::surface(248),
             );
             let cx = TOAST_SURF_W as f32 / 2.;
             let tr = Transform::from_translate(-cx * s, 0.)
@@ -1179,7 +1176,7 @@ impl Center {
         let path = rounded_rect(panel, radius);
         pm.fill_path(
             &path,
-            &paint(Color::from_rgba8(38, 38, 44, 250)),
+            &paint(theme::surface(250)),
             FillRule::Winding,
             t,
             None,
@@ -1214,7 +1211,7 @@ impl Center {
             };
             pm.stroke_path(
                 &path,
-                &paint(Color::from_rgba8(255, 255, 255, (18. * alpha) as u8)),
+                &paint(theme::tint((18. * alpha) as u8)),
                 &stroke,
                 t,
                 None,
@@ -1262,7 +1259,7 @@ impl Center {
             pm,
             "Notifications",
             15.,
-            WHITE,
+            theme::text(),
             true,
             PANEL_PAD + 4.,
             y + 4.,
@@ -1271,7 +1268,7 @@ impl Center {
         );
         if !notes.items.is_empty() {
             let n = notes.items.len().to_string();
-            if let Some(l) = text::cached(&n, 13., DIM, false, s) {
+            if let Some(l) = text::cached(&n, 13., theme::text_dim(), false, s) {
                 blit(pm, &l.pixmap, pw - PANEL_PAD - 4. - l.width, y + 6., s, 1.);
             }
         }
@@ -1283,7 +1280,7 @@ impl Center {
             if let Some(ic) = icons.get_symbolic("preferences-system-notifications-symbolic", px) {
                 blit(pm, ic, (pw - 32.) / 2., y + 18., s, 0.45);
             }
-            if let Some(l) = text::cached("No notifications", 14., DIM, false, s) {
+            if let Some(l) = text::cached("No notifications", 14., theme::text_dim(), false, s) {
                 blit(pm, &l.pixmap, (pw - l.width) / 2., y + 62., s, 1.);
             }
             self.max_scroll = 0.;
@@ -1314,7 +1311,7 @@ impl Center {
                             &card,
                             r,
                             hover,
-                            Color::from_rgba8(52, 52, 60, 255),
+                            theme::raised(0.07, 255),
                         );
                         for (hr, h) in hits {
                             if let Some(vis) =
@@ -1335,7 +1332,7 @@ impl Center {
                     let br = Rect::from_xywh(pw - 6., by, 3., bar_h).unwrap();
                     pm.fill_path(
                         &rounded_rect(br, 1.5),
-                        &paint(Color::from_rgba8(255, 255, 255, 60)),
+                        &paint(theme::tint(60)),
                         FillRule::Winding,
                         t,
                         None,
@@ -1351,9 +1348,9 @@ impl Center {
         let sw = Rect::from_xywh(PANEL_PAD + 4., y + (BOTTOM_H - 22.) / 2., 40., 22.).unwrap();
         let on = smoothstep(self.dnd_shown);
         let track = Color::from_rgba8(
-            lerp_u8(80, ACCENT.0, on),
-            lerp_u8(80, ACCENT.1, on),
-            lerp_u8(90, ACCENT.2, on),
+            lerp_u8(80, theme::get().accent[0], on),
+            lerp_u8(80, theme::get().accent[1], on),
+            lerp_u8(90, theme::get().accent[2], on),
             255,
         );
         pm.fill_path(
@@ -1379,9 +1376,9 @@ impl Center {
             "Do Not Disturb",
             13.,
             if self.hov(Hit::Dnd) > 0.5 {
-                WHITE
+                theme::text()
             } else {
-                SOFT
+                theme::text_soft()
             },
             false,
             sw.right() + 10.,
@@ -1392,7 +1389,7 @@ impl Center {
         self.hits.push((row, Hit::Dnd));
 
         let any = !notes.items.is_empty();
-        if let Some(l) = text::cached("Clear all", 13., WHITE, false, s) {
+        if let Some(l) = text::cached("Clear all", 13., theme::text(), false, s) {
             let bw = l.width + 28.;
             let br = Rect::from_xywh(pw - PANEL_PAD - bw, y, bw, BOTTOM_H).unwrap();
             let a = if any {
@@ -1402,7 +1399,7 @@ impl Center {
             };
             pm.fill_path(
                 &rounded_rect(br, BOTTOM_H / 2.),
-                &paint(Color::from_rgba8(255, 255, 255, a as u8)),
+                &paint(theme::tint(a as u8)),
                 FillRule::Winding,
                 t,
                 None,

@@ -28,6 +28,7 @@ use crate::dock::{paint, rounded_rect};
 use crate::icons::IconCache;
 use crate::status::Seg;
 use crate::text;
+use crate::theme;
 
 const WIDTH: f32 = 384.;
 const PAD: f32 = 14.;
@@ -43,7 +44,6 @@ const SUB_TITLE_H: f32 = 42.;
 const SUB_PAD: f32 = 8.;
 const MAX_ROWS: usize = 6;
 const ARROW_W: f32 = 44.;
-const ACCENT: (u8, u8, u8) = (53, 132, 228);
 
 const OPEN_SECS: f32 = 0.22;
 const HOVER_SECS: f32 = 0.09;
@@ -1110,7 +1110,7 @@ impl Quick {
         let panel = lerp_rect(pill, full, e);
         let radius = HEADER_H / 2. + (22. - HEADER_H / 2.) * e;
         let path = rounded_rect(panel, radius);
-        pm.fill_path(&path, &paint(Color::from_rgba8(38, 38, 44, 250)), FillRule::Winding, t, None);
+        pm.fill_path(&path, &paint(theme::surface(250)), FillRule::Winding, t, None);
         self.hits.clear();
         let alpha = ((e - 0.35) / 0.65).clamp(0., 1.);
         if e >= 1. {
@@ -1128,7 +1128,7 @@ impl Quick {
         }
         if alpha > 0. {
             let stroke = Stroke { width: 1., ..Default::default() };
-            pm.stroke_path(&path, &paint(Color::from_rgba8(255, 255, 255, (18. * alpha) as u8)), &stroke, t, None);
+            pm.stroke_path(&path, &paint(theme::tint((18. * alpha) as u8)), &stroke, t, None);
         }
         if alpha < 0.3 || self.open_target == 0. {
             self.hits.clear(); // nothing clickable until it's visible, or once it's closing
@@ -1217,7 +1217,7 @@ impl Quick {
         for (hit, icon) in [(Hit::Power, "system-shutdown-symbolic"), (Hit::Lock, "system-lock-screen-symbolic"), (Hit::Settings, "emblem-system-symbolic")] {
             let r = rect(x, y, BUTTON, BUTTON);
             let on = hit == Hit::Power && self.sub == Some(Sub::Power);
-            let c = if on { accent(255) } else { Color::from_rgba8(255, 255, 255, (26. + 34. * self.hov(hit)) as u8) };
+            let c = if on { accent(255) } else { theme::tint((26. + 34. * self.hov(hit)) as u8) };
             pm.fill_path(&rounded_rect(r, BUTTON / 2.), &paint(c), FillRule::Winding, t, None);
             icon_at(pm, &mut self.icons, icon, x + (BUTTON - 16.) / 2., y + (BUTTON - 16.) / 2., 16., s, 1.);
             self.hits.push((r, hit));
@@ -1240,7 +1240,7 @@ impl Quick {
         if which == Slider::Volume && enabled {
             let h = self.hov(Hit::Mute);
             if h > 0. {
-                pm.fill_path(&rounded_rect(ib, 17.), &paint(Color::from_rgba8(255, 255, 255, (30. * h) as u8)), FillRule::Winding, t, None);
+                pm.fill_path(&rounded_rect(ib, 17.), &paint(theme::tint((30. * h) as u8)), FillRule::Winding, t, None);
             }
             self.hits.push((ib, Hit::Mute));
         }
@@ -1252,16 +1252,16 @@ impl Quick {
         let hover = self.hov(Hit::Slider(which)).max(if dragging { 1. } else { 0. });
         let bar_h = 6. + 2. * hover;
         let bar = rect(inner.left(), y + (SLIDER_H - bar_h) / 2., inner.width(), bar_h);
-        pm.fill_path(&rounded_rect(bar, bar_h / 2.), &paint(Color::from_rgba8(255, 255, 255, 40)), FillRule::Winding, t, None);
+        pm.fill_path(&rounded_rect(bar, bar_h / 2.), &paint(theme::tint(40)), FillRule::Winding, t, None);
         let fx = inner.left() + inner.width() * value.clamp(0., 1.);
         let fill = rect(inner.left(), bar.top(), (fx - inner.left()).max(bar_h), bar_h);
-        let c = if enabled && !(which == Slider::Volume && self.muted) { accent(255) } else { Color::from_rgba8(255, 255, 255, 70) };
+        let c = if enabled && !(which == Slider::Volume && self.muted) { accent(255) } else { theme::tint(70) };
         pm.fill_path(&rounded_rect(fill, bar_h / 2.), &paint(c), FillRule::Winding, t, None);
         if enabled {
             let kr = 9. + 1.5 * hover;
             if hover > 0. {
                 if let Some(halo) = tiny_skia::PathBuilder::from_circle(fx, y + SLIDER_H / 2., kr + 5.) {
-                    pm.fill_path(&halo, &paint(Color::from_rgba8(255, 255, 255, (28. * hover) as u8)), FillRule::Winding, t, None);
+                    pm.fill_path(&halo, &paint(theme::tint((28. * hover) as u8)), FillRule::Winding, t, None);
                 }
             }
             if let Some(knob) = tiny_skia::PathBuilder::from_circle(fx, y + SLIDER_H / 2., kr) {
@@ -1275,7 +1275,7 @@ impl Quick {
             let ar = rect(row.right() - 34., y + (SLIDER_H - 34.) / 2., 34., 34.);
             let open = self.sub == Some(Sub::Output);
             let h = self.hov(Hit::Arrow(Sub::Output));
-            let c = if open { Color::from_rgba8(255, 255, 255, (40. + 30. * h) as u8) } else { Color::from_rgba8(255, 255, 255, (30. * h) as u8) };
+            let c = if open { theme::tint((40. + 30. * h) as u8) } else { theme::tint((30. * h) as u8) };
             pm.fill_path(&rounded_rect(ar, 17.), &paint(c), FillRule::Winding, t, None);
             icon_at(pm, &mut self.icons, if open { "go-down-symbolic" } else { "go-next-symbolic" }, ar.left() + 9., ar.top() + 9., 16., s, 1.);
             self.hits.push((ar, Hit::Arrow(Sub::Output)));
@@ -1297,9 +1297,9 @@ impl Quick {
         let lighten = 22. * h;
         let mix = |a: f32, b: f32| a + (b - a) * on;
         let c = Color::from_rgba8(
-            mix(255., (ACCENT.0 as f32 + lighten).min(255.)) as u8,
-            mix(255., (ACCENT.1 as f32 + lighten).min(255.)) as u8,
-            mix(255., (ACCENT.2 as f32 + lighten).min(255.)) as u8,
+            mix(theme::get().fg[0] as f32, (theme::get().accent[0] as f32 + lighten).min(255.)) as u8,
+            mix(theme::get().fg[1] as f32, (theme::get().accent[1] as f32 + lighten).min(255.)) as u8,
+            mix(theme::get().fg[2] as f32, (theme::get().accent[2] as f32 + lighten).min(255.)) as u8,
             mix(off_a, 255.) as u8,
         );
         pm.fill_path(&rounded_rect(r, TILE_H / 2.), &paint(c), FillRule::Winding, t, None);
@@ -1307,12 +1307,14 @@ impl Quick {
         let main_right = if sub.is_some() { r.right() - ARROW_W } else { r.right() };
         let main = Rect::from_ltrb(r.left(), r.top(), main_right, r.bottom()).unwrap();
         let alpha = if enabled { 1. } else { 0.45 };
-        icon_at(pm, &mut self.icons, &icon, r.left() + 18., r.top() + (TILE_H - 18.) / 2., 18., s, alpha);
+        // Text and icons: the theme's on the panel, white (or dark) on the accent colour.
+        let ink = if on > 0.5 { theme::on_accent() } else { theme::text() };
+        icon_tinted_at(pm, &mut self.icons, &icon, r.left() + 18., r.top() + (TILE_H - 18.) / 2., 18., s, alpha, ink);
         let tx = r.left() + 48.;
         let max_w = main_right - tx - 6.;
         let a = (255. * alpha) as u8;
-        text_at(pm, title, 13.5, [250, 250, 252, a], true, tx, r.top() + 9., max_w, s);
-        text_at(pm, &subtitle, 12., [232, 232, 238, (a as f32 * 0.85) as u8], false, tx, r.top() + 29., max_w, s);
+        text_at(pm, title, 13.5, [ink[0], ink[1], ink[2], a], true, tx, r.top() + 9., max_w, s);
+        text_at(pm, &subtitle, 12., [ink[0], ink[1], ink[2], (a as f32 * 0.85) as u8], false, tx, r.top() + 29., max_w, s);
         if enabled {
             self.hits.push((main, Hit::Tile(tile)));
         }
@@ -1323,10 +1325,10 @@ impl Quick {
             // A darker shade marks the arrow as its own button (as in GNOME); clipped to the tile.
             let shade = (30. * on + 24. * ha + if open { 22. } else { 0. }) as u8;
             if shade > 0 {
-                let c = if on > 0.5 { Color::from_rgba8(0, 0, 0, shade) } else { Color::from_rgba8(255, 255, 255, shade) };
+                let c = if on > 0.5 { Color::from_rgba8(0, 0, 0, shade) } else { theme::tint(shade) };
                 pm.fill_path(&right_rounded(arrow, TILE_H / 2.), &paint(c), FillRule::Winding, t, None);
             }
-            icon_at(pm, &mut self.icons, if open { "go-down-symbolic" } else { "go-next-symbolic" }, arrow.left() + (ARROW_W - 16.) / 2. - 3., r.top() + (TILE_H - 16.) / 2., 16., s, 1.);
+            icon_tinted_at(pm, &mut self.icons, if open { "go-down-symbolic" } else { "go-next-symbolic" }, arrow.left() + (ARROW_W - 16.) / 2. - 3., r.top() + (TILE_H - 16.) / 2., 16., s, 1., ink);
             self.hits.push((arrow, Hit::Arrow(sub)));
         }
     }
@@ -1342,15 +1344,15 @@ impl Quick {
         let t = Transform::from_scale(s, s);
         let mut hits = Vec::new();
         let card = rect(PAD, GAP, pw - 2. * PAD, full - GAP);
-        spm.fill_path(&rounded_rect(card, 18.), &paint(Color::from_rgba8(255, 255, 255, 14)), FillRule::Winding, t, None);
+        spm.fill_path(&rounded_rect(card, 18.), &paint(theme::tint(14)), FillRule::Winding, t, None);
 
         // Title: icon in an accent circle, bold name.
         let cy = GAP + SUB_PAD + SUB_TITLE_H / 2.;
         if let Some(c) = tiny_skia::PathBuilder::from_circle(PAD + 26., cy, 15.) {
             spm.fill_path(&c, &paint(accent(255)), FillRule::Winding, t, None);
         }
-        icon_at(&mut spm, &mut self.icons, &icon, PAD + 18., cy - 8., 16., s, 1.);
-        text_at(&mut spm, title, 15., [250, 250, 252, 255], true, PAD + 50., cy - 11., pw - 2. * PAD - 60., s);
+        icon_tinted_at(&mut spm, &mut self.icons, &icon, PAD + 18., cy - 8., 16., s, 1., theme::on_accent());
+        text_at(&mut spm, title, 15., theme::text(), true, PAD + 50., cy - 11., pw - 2. * PAD - 60., s);
 
         let mut ry = GAP + SUB_PAD + SUB_TITLE_H;
         let row_x = PAD + 6.;
@@ -1362,9 +1364,9 @@ impl Quick {
                     let r = rect(row_x, ry, row_w, rh);
                     let hv = self.hov(*hit);
                     if *danger {
-                        spm.fill_path(&rounded_rect(r, 12.), &paint(Color::from_rgba8(192, 28, 40, 255)), FillRule::Winding, t, None);
+                        spm.fill_path(&rounded_rect(r, 12.), &paint(theme::red_strong(255)), FillRule::Winding, t, None);
                     } else if hv > 0. {
-                        spm.fill_path(&rounded_rect(r, 12.), &paint(Color::from_rgba8(255, 255, 255, (30. * hv) as u8)), FillRule::Winding, t, None);
+                        spm.fill_path(&rounded_rect(r, 12.), &paint(theme::tint((30. * hv) as u8)), FillRule::Winding, t, None);
                     }
                     icon_at(&mut spm, &mut self.icons, icon, r.left() + 12., ry + (rh - 16.) / 2., 16., s, 1.);
                     let mut right_x = r.right() - 10.;
@@ -1374,7 +1376,7 @@ impl Quick {
                         right_x -= 8.;
                     }
                     if let Some(txt) = right {
-                        if let Some(l) = text::cached(txt, 12., [210, 210, 218, 255], false, s) {
+                        if let Some(l) = text::cached(txt, 12., theme::text_soft(), false, s) {
                             right_x -= l.width;
                             blit(&mut spm, &l.pixmap, right_x, ry + (rh - l.height) / 2., s, 1.);
                             right_x -= 8.;
@@ -1385,20 +1387,20 @@ impl Quick {
                         icon_at(&mut spm, &mut self.icons, "network-wireless-encrypted-symbolic", right_x, ry + (rh - 14.) / 2., 14., s, 0.7);
                         right_x -= 6.;
                     }
-                    text_at(&mut spm, label, 13.5, [245, 245, 248, 255], *check || *danger, r.left() + 40., ry + (rh - 20.) / 2., right_x - r.left() - 44., s);
+                    text_at(&mut spm, label, 13.5, theme::text(), *check || *danger, r.left() + 40., ry + (rh - 20.) / 2., right_x - r.left() - 44., s);
                     hits.push((r, *hit));
                 }
                 Row::Note(txt, err) => {
-                    let c = if *err { [255, 140, 140, 255] } else { [200, 200, 208, 255] };
+                    let c = if *err { theme::text_error() } else { theme::text_soft() };
                     text_at(&mut spm, txt, 13., c, false, row_x + 12., ry + (rh - 20.) / 2., row_w - 24., s);
                 }
                 Row::Link(txt, hit) => {
                     let r = rect(row_x, ry, row_w, rh);
                     let hv = self.hov(*hit);
                     if hv > 0. {
-                        spm.fill_path(&rounded_rect(r, 12.), &paint(Color::from_rgba8(255, 255, 255, (30. * hv) as u8)), FillRule::Winding, t, None);
+                        spm.fill_path(&rounded_rect(r, 12.), &paint(theme::tint((30. * hv) as u8)), FillRule::Winding, t, None);
                     }
-                    text_at(&mut spm, txt, 13., [220, 220, 228, 255], false, r.left() + 12., ry + (rh - 20.) / 2., row_w - 24., s);
+                    text_at(&mut spm, txt, 13., theme::text_soft(), false, r.left() + 12., ry + (rh - 20.) / 2., row_w - 24., s);
                     hits.push((r, *hit));
                 }
                 Row::Entry => {
@@ -1410,7 +1412,7 @@ impl Quick {
                     let mut cx = r.left() + 12.;
                     if n > 0 {
                         let dots: String = "●".repeat(n.min(40));
-                        if let Some(l) = text::cached(&dots, 11., [245, 245, 248, 255], false, s) {
+                        if let Some(l) = text::cached(&dots, 11., theme::text(), false, s) {
                             blit(&mut spm, &l.pixmap, cx, r.top() + (r.height() - l.height) / 2., s, 1.);
                             cx += l.width + 2.;
                         }
@@ -1418,7 +1420,7 @@ impl Quick {
                     let caret = rect(cx, r.top() + 9., 1.5, r.height() - 18.);
                     spm.fill_rect(caret, &paint(Color::from_rgba8(245, 245, 248, 255)), t, None);
                     if let Some(err) = self.entry.as_ref().and_then(|e| e.error.as_ref()) {
-                        if let Some(l) = text::cached(err, 11.5, [255, 140, 140, 255], false, s) {
+                        if let Some(l) = text::cached(err, 11.5, theme::text_error(), false, s) {
                             blit(&mut spm, &l.pixmap, r.right() - l.width - 10., r.top() + (r.height() - l.height) / 2., s, 1.);
                         }
                     }
@@ -1429,9 +1431,10 @@ impl Quick {
                     for (i, (label, hit)) in [("Cancel", Hit::EntryCancel), ("Connect", Hit::EntryConnect)].into_iter().enumerate() {
                         let r = rect(row_x + 6. + i as f32 * (bw + 8.), ry + 4., bw, rh - 8.);
                         let hv = self.hov(hit);
-                        let c = if hit == Hit::EntryConnect { accent(255) } else { Color::from_rgba8(255, 255, 255, (30. + 30. * hv) as u8) };
+                        let c = if hit == Hit::EntryConnect { accent(255) } else { theme::tint((30. + 30. * hv) as u8) };
                         spm.fill_path(&rounded_rect(r, r.height() / 2.), &paint(c), FillRule::Winding, t, None);
-                        if let Some(l) = text::cached(label, 13., [250, 250, 252, 255], true, s) {
+                        let ink = if hit == Hit::EntryConnect { theme::on_accent() } else { theme::text() };
+                        if let Some(l) = text::cached(label, 13., ink, true, s) {
                             blit(&mut spm, &l.pixmap, r.left() + (r.width() - l.width) / 2., r.top() + (r.height() - l.height) / 2., s, 1.);
                         }
                         hits.push((r, hit));
@@ -1538,7 +1541,7 @@ fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
 }
 
 fn accent(a: u8) -> Color {
-    Color::from_rgba8(ACCENT.0, ACCENT.1, ACCENT.2, a)
+    Color::from_rgba8(theme::get().accent[0], theme::get().accent[1], theme::get().accent[2], a)
 }
 
 /// Linear approach of `v` to `target` by at most `step`.
@@ -1582,15 +1585,20 @@ fn blit(pm: &mut Pixmap, src: &Pixmap, x: f32, y: f32, s: f32, opacity: f32) {
 
 #[allow(clippy::too_many_arguments)]
 fn icon_at(pm: &mut Pixmap, icons: &mut IconCache, name: &str, x: f32, y: f32, size: f32, s: f32, alpha: f32) {
+    icon_tinted_at(pm, icons, name, x, y, size, s, alpha, theme::text());
+}
+
+#[allow(clippy::too_many_arguments)]
+fn icon_tinted_at(pm: &mut Pixmap, icons: &mut IconCache, name: &str, x: f32, y: f32, size: f32, s: f32, alpha: f32, rgba: [u8; 4]) {
     let px = (size * s).round() as u32;
-    if icons.get_symbolic(name, px).is_none() {
+    if icons.get_symbolic_tinted(name, px, rgba).is_none() {
         // Unknown device icons and the like.
-        if let Some(ic) = icons.get_symbolic("bluetooth-active-symbolic", px) {
+        if let Some(ic) = icons.get_symbolic_tinted("bluetooth-active-symbolic", px, rgba) {
             blit(pm, ic, x, y, s, alpha);
         }
         return;
     }
-    if let Some(ic) = icons.get_symbolic(name, px) {
+    if let Some(ic) = icons.get_symbolic_tinted(name, px, rgba) {
         blit(pm, ic, x, y, s, alpha);
     }
 }
