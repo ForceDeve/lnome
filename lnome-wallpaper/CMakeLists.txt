@@ -17,7 +17,8 @@ find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 set(PROTOS
 	"${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-layer-shell-unstable-v1.xml"
 	"${WL_PROTOCOLS}/stable/xdg-shell/xdg-shell.xml"
-	"${WL_PROTOCOLS}/stable/viewporter/viewporter.xml")
+	"${WL_PROTOCOLS}/stable/viewporter/viewporter.xml"
+	"${CMAKE_CURRENT_SOURCE_DIR}/../resources/lnome-wallpaper-v1.xml")
 set(PROTO_SRCS)
 foreach(xml ${PROTOS})
 	get_filename_component(name ${xml} NAME_WE)

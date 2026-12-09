@@ -14,6 +14,7 @@ pub struct Shaders {
     pub border: Option<ShaderProgram>,
     pub shadow: Option<ShaderProgram>,
     pub clipped_surface: Option<GlesTexProgram>,
+    pub scaled_surface: Option<GlesTexProgram>,
     pub postprocess_and_clip: Option<GlesTexProgram>,
     pub resize: Option<ShaderProgram>,
     pub gradient_fade: Option<GlesTexProgram>,
@@ -104,6 +105,27 @@ impl Shaders {
             })
             .ok();
 
+        let scaled_surface = renderer
+            .compile_custom_texture_shader(
+                include_str!("scaled_surface.frag"),
+                &[
+                    UniformName::new("mode", UniformType::_1f),
+                    UniformName::new("tex_size", UniformType::_2f),
+                    UniformName::new("elem_size", UniformType::_2f),
+                    UniformName::new("input_to_geo", UniformType::Matrix3x3),
+                    UniformName::new("grid", UniformType::_2f),
+                    UniformName::new("cell", UniformType::_2f),
+                    UniformName::new("origin", UniformType::_2f),
+                    UniformName::new("tinted", UniformType::_1f),
+                    UniformName::new("mono", UniformType::_3f),
+                    UniformName::new("nglyph", UniformType::_1f),
+                ],
+            )
+            .map_err(|err| {
+                warn!("error compiling scaled surface shader: {err:?}");
+            })
+            .ok();
+
         let postprocess_and_clip = renderer
             .compile_custom_texture_shader(
                 concat!(
@@ -152,6 +174,7 @@ impl Shaders {
             border,
             shadow,
             clipped_surface,
+            scaled_surface,
             postprocess_and_clip,
             resize,
             gradient_fade,

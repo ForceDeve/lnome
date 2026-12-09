@@ -65,6 +65,10 @@ dock side/size, the cost view.
   per character, redraws only changed cells, damages only changed rows. Videos decoded small enough are pre-rendered
   once to `~/.local/state/lnome/wallpaper/` (VP8). Pauses when covered / on battery; still pictures stop the decoder.
   Settings shows the measured CPU/memory cost. No file chosen = GNOME's wallpaper.
+  On lnome's niri (private protocol `lnome_wallpaper_v1`, resources/lnome-wallpaper-v1.xml) the GPU does the
+  last step: ASCII sends one texel per character cell + the font once and niri's shader draws the characters
+  (text-mode style), pixel size / sharp send only the small picture and niri scales it with sharp pixels. Other
+  compositors (or an older niri) get the CPU-drawn frames.
 - [r] **Multitasking** — hot corner, active screen edges (tiling), fixed vs dynamic workspaces + count, workspaces on primary only vs all displays, Alt+Tab current workspace only
 - [r] **Notifications** — Do Not Disturb, lock-screen notifications, per-app on/off/banners/lock-screen
 - [ ] **Search** — providers on/off and order, search locations

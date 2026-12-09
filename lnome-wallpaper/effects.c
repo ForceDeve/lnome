@@ -497,6 +497,21 @@ static void draw_cell(const Ascii *a, Image *dst, int x0, int y0, uint32_t key, 
 	}
 }
 
+uint32_t ascii_cell_key(const Ascii *a, const uint8_t *c) {
+#define Q(v) ((uint32_t)(((v) >> 4) << 1 | ((v) >> 7)))
+	uint32_t gi = (uint32_t)(luma(c) * a->n / 256);
+	return gi << 15 | Q(c[2]) << 10 | Q(c[1]) << 5 | Q(c[0]);
+#undef Q
+}
+
+int ascii_glyph_count(const Ascii *a) {
+	return a->n;
+}
+
+const uint8_t *ascii_glyph(const Ascii *a, int i) {
+	return a->glyphs + (size_t)a->cw * a->ch * i;
+}
+
 int ascii_render(const Ascii *a, const Image *grid, Image *dst, int off_x, int off_y, const char *color,
 	gboolean colored_bg, uint32_t *drawn, uint32_t *shown, DamageFn damage, void *data) {
 	uint32_t mono = 0;

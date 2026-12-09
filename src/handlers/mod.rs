@@ -866,6 +866,7 @@ impl OutputManagementHandler for State {
 delegate_output_management!(State);
 
 impl MutterX11InteropHandler for State {}
+crate::delegate_lnome_wallpaper!(State);
 delegate_mutter_x11_interop!(State);
 
 delegate_single_pixel_buffer!(State);

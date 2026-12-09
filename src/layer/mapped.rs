@@ -12,7 +12,9 @@ use crate::animation::Clock;
 use crate::layout::shadow::Shadow;
 use crate::niri_render_elements;
 use crate::render_helpers::background_effect::BackgroundEffectElement;
+use crate::protocols::lnome_wallpaper::surface_scaling;
 use crate::render_helpers::renderer::NiriRenderer;
+use crate::render_helpers::scaled_surface::ScaledSurfaceRenderElement;
 use crate::render_helpers::shadow::ShadowRenderElement;
 use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
 use crate::render_helpers::surface::push_elements_from_surface_tree;
@@ -58,6 +60,7 @@ pub struct MappedLayer {
 niri_render_elements! {
     LayerSurfaceRenderElement<R> => {
         Wayland = WaylandSurfaceRenderElement<R>,
+        Scaled = ScaledSurfaceRenderElement<R>,
         SolidColor = SolidColorRenderElement,
         Shadow = ShadowRenderElement,
         BackgroundEffect = BackgroundEffectElement,
@@ -218,6 +221,13 @@ impl MappedLayer {
             // Layer surfaces don't have extra geometry like windows.
             let buf_pos = location;
 
+            // lnome_wallpaper_v1: the GPU scales sharp pixels / draws text cells.
+            let scaling = surface_scaling(surface);
+            let program = if scaling == Default::default() {
+                None
+            } else {
+                ScaledSurfaceRenderElement::shader(ctx.renderer)
+            };
             push_elements_from_surface_tree(
                 ctx.renderer,
                 surface,
@@ -225,7 +235,12 @@ impl MappedLayer {
                 scale,
                 alpha,
                 Kind::ScanoutCandidate,
-                &mut |elem| push(elem.into()),
+                &mut |elem| {
+                    match ScaledSurfaceRenderElement::new(elem, program.clone(), scaling, scale) {
+                        Ok(scaled) => push(scaled.into()),
+                        Err(elem) => push(elem.into()),
+                    }
+                },
             );
         }
 

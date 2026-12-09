@@ -21,6 +21,7 @@
 #include <wayland-client.h>
 
 #include "viewporter-client-protocol.h"
+#include "lnome-wallpaper-v1-client-protocol.h"
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 
 // ---- config ---------------------------------------------------------------------------------
@@ -119,6 +120,7 @@ typedef struct {
 	gboolean busy;
 	uint32_t *cells; // ASCII: what this buffer holds
 	int ncells;
+	uint64_t layout; // GPU text cells: the header + font this buffer holds (0 = none)
 } Buffer;
 
 typedef struct {
@@ -136,6 +138,8 @@ typedef struct {
 	uint32_t *shown; // ASCII: what's on screen
 	int nshown;
 	gboolean dirty; // has content it hasn't shown yet
+	int scaling;    // lnome_wallpaper_v1 scaling asked for this surface
+	gboolean cropped; // viewport source set (sharp pixel-size blocks)
 } Output;
 
 static struct {
@@ -145,6 +149,7 @@ static struct {
 	struct wl_shm *shm;
 	struct zwlr_layer_shell_v1 *layer_shell;
 	struct wp_viewporter *viewporter;
+	struct lnome_wallpaper_v1 *lw; // niri draws text cells / sharp pixels on the GPU (lnome's niri)
 	GList *outputs;
 
 	Config cfg;
@@ -181,6 +186,7 @@ static struct {
 	gint64 loop_t0;         // monotonic µs when the loop (virtually) started
 	gint64 loop_hidden_at;
 	guint loop_idx;
+	guint ascii_gen;    // new font/grid each reload (GPU text cells re-send the font)
 	gboolean busy;      // Normal/Dithered: most of the picture changed last time we checked
 	guint busy_frames;
 } W;
@@ -310,6 +316,24 @@ static void add_damage(void *data, int x, int y, int w, int h) {
 	d->px += (long)w * h;
 }
 
+// How niri should scale this surface's next buffer, and which part of it to show.
+static void set_scaling(Output *o, int scaling, double src_w, double src_h) {
+	if (!W.lw)
+		return;
+	if (o->scaling != scaling) {
+		lnome_wallpaper_v1_set_scaling(W.lw, o->surface, (uint32_t)scaling);
+		o->scaling = scaling;
+	}
+	if (src_w > 0) {
+		wp_viewport_set_source(o->viewport, 0, 0, wl_fixed_from_double(src_w), wl_fixed_from_double(src_h));
+		o->cropped = TRUE;
+	} else if (o->cropped) {
+		wp_viewport_set_source(o->viewport, wl_fixed_from_int(-1), wl_fixed_from_int(-1), wl_fixed_from_int(-1),
+			wl_fixed_from_int(-1));
+		o->cropped = FALSE;
+	}
+}
+
 static void commit(Output *o, Buffer *b, gboolean full_damage) {
 	wl_surface_attach(o->surface, b->wl, 0, 0);
 	if (full_damage)
@@ -327,6 +351,7 @@ static void draw_plain(Output *o) {
 	Buffer *b = get_buffer(o, 1, 1);
 	if (!b)
 		return;
+	set_scaling(o, LNOME_WALLPAPER_V1_SCALING_SMOOTH, 0, 0);
 	*(uint32_t *)b->data = 0xff303030;
 	commit(o, b, TRUE);
 	o->dirty = FALSE;
@@ -411,6 +436,93 @@ static long blit_changed(Output *o, Buffer *b, const Image *canvas, int f) {
 	return px;
 }
 
+// ASCII on lnome's niri: like a text-mode video card. The buffer holds one texel per character
+// cell (glyph << 15 | rgb555), a header and the font; niri's shader draws the characters. A
+// frame costs a few kB of upload instead of a full screen of pixels. Returns damaged screen px.
+static long draw_text_cells(Output *o, const Image *grid, int pw, int ph, const char *color, gboolean *ok) {
+	const Ascii *a = W.ascii;
+	int cw = ascii_cell_w(a), ch = ascii_cell_h(a), n = ascii_glyph_count(a);
+	int gw = grid->w, gh = grid->h;
+	int bw = MAX(MAX(gw, n * cw), 9), bh = 1 + gh + ch;
+	Buffer *b = get_buffer(o, bw, bh);
+	if (!b) {
+		*ok = FALSE;
+		return 0;
+	}
+	int ox = (pw - gw * cw) / 2, oy = (ph - gh * ch) / 2;
+	uint32_t mono = !g_strcmp0(color, "green")   ? 0x33ff66
+			: !g_strcmp0(color, "amber") ? 0xffb000
+			: !g_strcmp0(color, "white") ? 0xe8e8e8
+						     : 0;
+	set_scaling(o, LNOME_WALLPAPER_V1_SCALING_TEXT_CELLS, 0, 0);
+
+	g_autofree char *desc =
+		g_strdup_printf("%u %d %d %d %d %d %d %d %u %d", W.ascii_gen, gw, gh, cw, ch, ox, oy, W.cfg.ascii_bg, mono, n);
+	uint64_t layout = g_str_hash(desc) | 1ull << 40;
+	gboolean full = b->layout != layout;
+	int ncells = gw * gh;
+	if (full) {
+		// Header, then the font below the grid (coverage in red); the grid follows below.
+		memset(b->data, 0, b->size);
+		uint32_t *hdr = (uint32_t *)b->data;
+		uint32_t vals[9] = {0x4c4e4d, (uint32_t)gw, (uint32_t)gh, (uint32_t)(cw << 8 | ch), (uint32_t)ox & 0xffffff,
+			(uint32_t)oy & 0xffffff, W.cfg.ascii_bg ? 1u : 0u, mono, (uint32_t)n};
+		for (int i = 0; i < 9; i++)
+			hdr[i] = vals[i] | 0xff000000;
+		for (int i = 0; i < n; i++) {
+			const uint8_t *g = ascii_glyph(a, i);
+			for (int y = 0; y < ch; y++) {
+				uint32_t *row = (uint32_t *)(b->data + (size_t)(1 + gh + y) * b->stride) + i * cw;
+				for (int x = 0; x < cw; x++)
+					row[x] = 0xff000000 | (uint32_t)g[y * cw + x] << 16;
+			}
+		}
+		b->layout = layout;
+		cells_reset(&b->cells, &b->ncells, ncells);
+	}
+	if (b->ncells != ncells)
+		cells_reset(&b->cells, &b->ncells, ncells);
+	if (o->nshown != ncells)
+		cells_reset(&o->shown, &o->nshown, ncells);
+
+	long cells = 0;
+	for (int gy = 0; gy < gh; gy++) {
+		const uint8_t *src = grid->data + (size_t)gy * grid->stride;
+		uint32_t *row = (uint32_t *)(b->data + (size_t)(1 + gy) * b->stride);
+		uint32_t *held = b->cells + (size_t)gy * gw, *shown = o->shown + (size_t)gy * gw;
+		int first = -1, last = -1;
+		for (int gx = 0; gx < gw; gx++) {
+			uint32_t key = ascii_cell_key(a, src + 4 * gx);
+			gboolean differs = FALSE;
+			if (held[gx] != key) {
+				held[gx] = key;
+				row[gx] = key | 0xff000000;
+				differs = TRUE;
+			}
+			if (shown[gx] != key) {
+				shown[gx] = key;
+				differs = TRUE;
+			}
+			if (differs) {
+				if (first < 0)
+					first = gx;
+				last = gx;
+			}
+		}
+		if (first >= 0 && !full) {
+			wl_surface_damage_buffer(o->surface, first, 1 + gy, last - first + 1, 1);
+			cells += last - first + 1;
+		}
+	}
+	if (full) {
+		commit(o, b, TRUE);
+		return (long)pw * ph;
+	}
+	if (cells > 0)
+		commit(o, b, FALSE);
+	return cells * cw * ch;
+}
+
 // Draws the current frame on `o`. Returns FALSE if it has to wait (buffers busy).
 static gboolean draw_output(Output *o) {
 	if (!W.last) {
@@ -433,6 +545,21 @@ static gboolean draw_output(Output *o) {
 
 	if (W.cfg.style == STYLE_ASCII) {
 		int cw = ascii_cell_w(W.ascii), ch = ascii_cell_h(W.ascii);
+		const char *color = W.cfg.ascii_color;
+		Image grid = src;
+		if (!g_strcmp0(color, "palette") && W.pal) {
+			// Characters in the palette's colours: snap the (tiny) grid to it first.
+			grid = (Image){scratch_px((size_t)src.w * src.h * 4), src.w, src.h, src.w * 4};
+			for (int y = 0; y < src.h; y++)
+				memcpy(grid.data + (size_t)y * grid.stride, src.data + (size_t)y * src.stride, (size_t)src.w * 4);
+			effect_dither(&grid, W.pal, "none");
+			color = "true";
+		}
+		if (W.lw) {
+			W.st_damage_px += draw_text_cells(o, &grid, pw, ph, color, &ok);
+			goto counted;
+		}
+		set_scaling(o, LNOME_WALLPAPER_V1_SCALING_SMOOTH, 0, 0);
 		Buffer *b = get_buffer(o, pw, ph);
 		if (!b) {
 			ok = FALSE;
@@ -446,16 +573,6 @@ static gboolean draw_output(Output *o) {
 		Image dst = {b->data, b->w, b->h, b->stride};
 		int ox = (pw - src.w * cw) / 2, oy = (ph - src.h * ch) / 2;
 		DamageCtx d = {o, 0};
-		const char *color = W.cfg.ascii_color;
-		Image grid = src;
-		if (!g_strcmp0(color, "palette") && W.pal) {
-			// Characters in the palette's colours: snap the (tiny) grid to it first.
-			grid = (Image){scratch_px((size_t)src.w * src.h * 4), src.w, src.h, src.w * 4};
-			for (int y = 0; y < src.h; y++)
-				memcpy(grid.data + (size_t)y * grid.stride, src.data + (size_t)y * src.stride, (size_t)src.w * 4);
-			effect_dither(&grid, W.pal, "none");
-			color = "true";
-		}
 		int n = ascii_render(W.ascii, &grid, &dst, ox, oy, color, W.cfg.ascii_bg, b->cells, o->shown,
 			add_damage, &d);
 		if (n > 0) {
@@ -466,6 +583,30 @@ static gboolean draw_output(Output *o) {
 		int cw, chh, k = W.cfg.style == STYLE_DITHER ? W.cfg.pixel_size : 0;
 		render_size(pw, ph, &cw, &chh);
 		gboolean upscale = k > 1 || (k == 0 && W.cfg.sharp && (cw < pw || chh < ph));
+		if (W.lw && upscale) {
+			// lnome's niri scales it with sharp pixels on the GPU: send just the small picture.
+			// Pixel size: show exactly pw/k × ph/k of it, so every pixel is exactly k × k.
+			Buffer *b = get_buffer(o, cw, chh);
+			if (!b) {
+				ok = FALSE;
+				goto out;
+			}
+			if (k > 1)
+				set_scaling(o, LNOME_WALLPAPER_V1_SCALING_SHARP, (double)pw / k, (double)ph / k);
+			else
+				set_scaling(o, LNOME_WALLPAPER_V1_SCALING_SHARP, 0, 0);
+			Image canvas = {scratch_px((size_t)cw * chh * 4), cw, chh, cw * 4};
+			effect_place(&src, &canvas, W.cfg.fit);
+			if (W.cfg.style == STYLE_DITHER)
+				effect_dither(&canvas, W.pal, W.cfg.dither);
+			long px = blit_changed(o, b, &canvas, 1);
+			if (px > 0) {
+				commit(o, b, FALSE);
+				W.st_damage_px += px * ((long)pw * ph) / ((long)cw * chh);
+			}
+			goto counted;
+		}
+		set_scaling(o, LNOME_WALLPAPER_V1_SCALING_SMOOTH, 0, 0);
 		Buffer *b = get_buffer(o, upscale ? pw : cw, upscale ? ph : chh);
 		if (!b) {
 			ok = FALSE;
@@ -507,6 +648,7 @@ static gboolean draw_output(Output *o) {
 			}
 		}
 	}
+counted:
 	W.st_frames++;
 out:
 	W.st_render_us += g_get_monotonic_time() - t0;
@@ -970,6 +1112,7 @@ static gboolean reload(gpointer _) {
 		// Characters across → character width; height is twice that.
 		int cw = MAX(2, (pw + W.cfg.columns / 2) / W.cfg.columns);
 		W.ascii = ascii_new(2 * cw, W.cfg.charset);
+		W.ascii_gen++;
 		unit_w = ascii_cell_w(W.ascii), unit_h = ascii_cell_h(W.ascii);
 	} else {
 		render_size(pw, ph, &tw, &th);
@@ -1120,6 +1263,8 @@ static void registry_global(void *data, struct wl_registry *r, uint32_t name, co
 		W.layer_shell = wl_registry_bind(r, name, &zwlr_layer_shell_v1_interface, MIN(version, 4));
 	} else if (!strcmp(iface, wp_viewporter_interface.name)) {
 		W.viewporter = wl_registry_bind(r, name, &wp_viewporter_interface, 1);
+	} else if (!strcmp(iface, lnome_wallpaper_v1_interface.name) && !g_getenv("LNOME_WALLPAPER_NO_GPU")) {
+		W.lw = wl_registry_bind(r, name, &lnome_wallpaper_v1_interface, 1);
 	} else if (!strcmp(iface, wl_output_interface.name)) {
 		Output *o = g_new0(Output, 1);
 		o->name = name;

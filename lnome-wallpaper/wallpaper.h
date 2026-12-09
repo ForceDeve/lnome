@@ -88,6 +88,11 @@ typedef struct Ascii Ascii;
 Ascii *ascii_new(int cell_h, const char *charset);
 void ascii_free(Ascii *a);
 int ascii_cell_w(const Ascii *a);
+// For drawing on the GPU (lnome_wallpaper_v1 text cells): a cell's key (glyph << 15 | rgb555),
+// the number of glyphs, and glyph i's coverage (cell_w × cell_h bytes).
+uint32_t ascii_cell_key(const Ascii *a, const uint8_t *bgrx);
+int ascii_glyph_count(const Ascii *a);
+const uint8_t *ascii_glyph(const Ascii *a, int i);
 int ascii_cell_h(const Ascii *a);
 // Per-cell state, to redraw only what changed: one key (glyph + colour) per cell.
 #define ASCII_UNKNOWN 0xffffffffu
