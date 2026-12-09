@@ -265,9 +265,10 @@ dock side/size, the cost view.
 - [x] Desktop portals: lnome-portal does the file chooser, screenshots + colour picker, permission questions and
   settings (dark style, accent); the GNOME and GTK backends do the rest (`resources/portals/`). Idle inhibitors
   reach niri (lnome-dialogs), so they hold off swayidle
-- [x] `org.freedesktop.FileManager1` ("Show in folder" from browsers/apps) → FHI, through lnome-files
-- [x] `inode/directory` default handler → FHI (lnome only). What FHI itself lacks: fhi-file-manager-gaps.md
-- [ ] Trash (gvfs `trash://`), network shares (smb/sftp via gvfs), thumbnails — decide what FHI covers
+- [x] `org.freedesktop.FileManager1` ("Show in folder" from browsers/apps) → FHI (`FHI --service`, 0.1.7)
+- [x] `inode/directory` default handler → FHI (lnome only)
+- [x] Trash → FHI 0.1.7
+- [ ] Drives, phones, network shares: in FHI 0.1.7 (Places), not tested yet. Thumbnails: not in FHI yet
 - [x] Housekeeping: low disk space warning, thumbnail cache cleanup
 - [x/r] Automatic timezone (geoclue)
 

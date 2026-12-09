@@ -305,8 +305,8 @@ spawn-at-startup "lnome-notifyd"            // notifications (lnome-shell shows 
 // Admin password prompts (polkit agent), apps' "unsaved work" logout inhibitors and the
 // Log Out / Restart / Power Off dialog. Replaces polkit-gnome-authentication-agent-1.
 spawn-at-startup "lnome-dialogs" "--service"
-// lnome: "Show in folder" opens FHI in that folder.
-spawn-at-startup "lnome-files" "--service"
+// lnome: "Show in folder" from other apps (org.freedesktop.FileManager1) opens FHI.
+spawn-at-startup "FHI" "--service"
 // lnome: SSH agent (git push etc.; SSH_AUTH_SOCK already points here). gnome-session starts it in
 // GNOME; systemd's autostart skips that entry. Debian 12 workaround #9.
 spawn-at-startup "/usr/bin/gnome-keyring-daemon" "--start" "--components=ssh"

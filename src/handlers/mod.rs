@@ -89,7 +89,7 @@ use crate::protocols::virtual_pointer::{
     VirtualPointerInputBackend, VirtualPointerManagerState, VirtualPointerMotionAbsoluteEvent,
     VirtualPointerMotionEvent,
 };
-use crate::utils::{output_size, send_scale_transform};
+use crate::utils::{output_size, send_scale_transform, with_toplevel_role};
 use crate::{
     delegate_ext_workspace, delegate_foreign_toplevel, delegate_gamma_control,
     delegate_mutter_x11_interop, delegate_output_management, delegate_screencopy,
@@ -791,6 +791,20 @@ impl XdgActivationHandler for State {
     }
 
     fn token_created(&mut self, _token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
+        // lnome: FHI, the file manager, raises its window only when asked to show a folder, often by
+        // an app that passes no token; its own has no (recent) serial to show for it.
+        let from_file_manager = data.surface.as_ref().is_some_and(|surface| {
+            let window = self.niri.layout.find_window_and_output(surface);
+            window.is_some_and(|(mapped, _)| {
+                with_toplevel_role(mapped.toplevel(), |role| {
+                    role.app_id.as_deref() == Some("dev.forcedev.myterm")
+                })
+            })
+        });
+        if from_file_manager {
+            return true;
+        }
+
         // Tokens without a serial are urgency-only. This is not specified, but it seems to be the
         // common client behavior.
         //

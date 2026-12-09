@@ -66,13 +66,7 @@ install -m644 "$REPO"/resources/portals/*.portal "$REPO/resources/lnome-portals.
 sed "s|@HOME@|$HOME|" "$REPO/resources/org.freedesktop.impl.portal.desktop.lnome.service.in" \
     >"$DBUS/org.freedesktop.impl.portal.desktop.lnome.service"
 
-echo "==> lnome-files (C): folders open in FHI (lnome only; GNOME keeps its own default)"
-cmake -S "$REPO/lnome-files" -B "$TARGET/lnome-files" -G Ninja >/dev/null
-ninja -C "$TARGET/lnome-files"
-install -m755 "$TARGET/lnome-files/lnome-files" "$BIN/.lnome-files.new" && mv -f "$BIN/.lnome-files.new" "$BIN/lnome-files"
-mkdir -p "$PREFIX/share/fhi-zsh"
-install -m644 "$REPO/resources/fhi-zsh/.zshenv" "$PREFIX/share/fhi-zsh/"
-install -m644 "$REPO/resources/lnome-files.desktop" "$APPS/"
+# Folders open in FHI (>= 0.1.7), in lnome only: GNOME keeps its own default.
 MIME="${XDG_CONFIG_HOME:-$HOME/.config}/lnome-mimeapps.list"
 if [ ! -e "$MIME" ]; then
     install -m644 "$REPO/resources/lnome-mimeapps.list" "$MIME"
