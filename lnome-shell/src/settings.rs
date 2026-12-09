@@ -29,6 +29,10 @@ pub struct Settings {
     pub cpu: bool,
     pub ram: bool,
     pub disk: bool,
+    /// Notifications in their own pill (bell) instead of a dot next to the clock.
+    pub notify_pill: bool,
+    /// How long a notification pops up.
+    pub notify_secs: u64,
 }
 
 /// `topbar.date-format` ids (lnome-settings' table) → strftime.
@@ -99,6 +103,8 @@ impl Settings {
             cpu: b("topbar.cpu", false),
             ram: b("topbar.ram", false),
             disk: b("topbar.disk", false),
+            notify_pill: kv.get("topbar.notifications").is_some_and(|v| v == "pill"),
+            notify_secs: n("topbar.notification-seconds", 5, 60).max(1),
         }
     }
 }

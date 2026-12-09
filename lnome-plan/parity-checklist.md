@@ -136,7 +136,7 @@ dock side/size, the cost view.
     the layout segment still switches layouts). Animated open/close, hover, toggles, submenus, sliders.
     Volume slider (continuous, mute button, sound-output submenu when there are several sinks) and brightness;
     tiles Wi-Fi (network list + password entry), Bluetooth (paired devices, connect/disconnect), Airplane, Dark
-    Style, Power Mode (submenu), Do Not Disturb (mako mode); Settings / Lock / Power (submenu: Suspend,
+    Style, Power Mode (submenu), Do Not Disturb (lnome-notifyd); Settings / Lock / Power (submenu: Suspend,
     Restart…, Power Off…, Log Out…, second click within 6 s confirms). State comes from D-Bus/sysfs on a
     worker thread (≈50 ms), cached, so opening is instant; slider commands are coalesced.
     `lnome-shell --toggle-quick [wifi|bluetooth|output|profile|power]` for tests.
@@ -198,6 +198,11 @@ dock side/size, the cost view.
 
 ### Everyday plumbing
 - [r] **Notification daemon** (org.freedesktop.Notifications) + history
+  Done: lnome-notifyd (C/GIO) is the server (replaces mako) and keeps the history (50); lnome-shell
+  shows a short pop-up under the top bar (paused while pointed at, then it shrinks back into the
+  bar), a dot next to the clock or its own bell pill (Settings → Top Bar), and the list that grows
+  out of it like quick settings: action buttons, dismiss, Clear all, Do Not Disturb (critical ones
+  still pop up). Screenshots show as thumbnails. Not yet: per-app settings, lock-screen notifications.
 - [r] **OSD popups**: volume, brightness, keyboard backlight, mic mute, caps lock
 - [x] Media keys: volume, brightness, play/pause/next (MPRIS), calculator, screenshot
 - [r/x] Media controls widget (MPRIS: now playing)

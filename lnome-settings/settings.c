@@ -68,6 +68,12 @@ const Option OPTIONS[] = {
 	{"topbar", "ram", OPT_BOOL, "false", 0, 0, 0, "Memory usage", "RAM in use", NULL, "Status pill", "topbar.enabled"},
 	{"topbar", "disk", OPT_BOOL, "false", 0, 0, 0, "Disk usage", "Space used on the system disk (/)", NULL, "Status pill",
 	 "topbar.enabled"},
+	{"topbar", "notifications", OPT_CHOICE, "dot", 0, 0, 0, "Unread notifications",
+	 "Click it (or the clock) for the list", NULL, "Notifications", "topbar.enabled",
+	 "dot=A dot next to the clock|pill=Their own pill, with a bell"},
+	{"topbar", "notification-seconds", OPT_INT, "5", 1, 60, 1, "Pop-up time",
+	 "How long a new notification shows before it goes into the list. Critical ones stay until closed; "
+	 "the pointer on one keeps it", "s", "Notifications", NULL},
 
 	{"idle", "lock-after", OPT_INT, "5", 0, 240, 1, "Lock the screen after",
 	 "Minutes without input; 0 = never", "min", "When idle", NULL},

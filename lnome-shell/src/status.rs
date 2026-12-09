@@ -33,6 +33,15 @@ pub enum Seg {
     Cpu,
     Ram,
     Disk,
+    /// The notifications' own pill (bell), when that's chosen over the dot.
+    Notify,
+}
+
+/// Next to the time, in dot mode.
+#[derive(Clone, Copy, PartialEq)]
+enum Mark {
+    Dot,
+    Dnd,
 }
 
 /// One segment of the status pill: an icon and/or a label.
@@ -76,6 +85,8 @@ pub struct Status {
     icons: IconCache,
     /// What to show (lnome Settings → Top Bar).
     pub cfg: crate::settings::Settings,
+    /// Notifications: unread ones, Do Not Disturb.
+    pub notify: crate::notify::Badge,
 }
 
 impl Status {
@@ -96,6 +107,7 @@ impl Status {
             pill_rect: None,
             icons: IconCache::new(),
             cfg: crate::settings::Settings::default(),
+            notify: crate::notify::Badge::default(),
         }
     }
 
@@ -178,17 +190,128 @@ impl Status {
 
     /// The pills' outlines, for the input region.
     pub fn pill_rects(&self) -> Vec<Rect> {
-        let mut out: Vec<Rect> = Vec::new();
+        let centre = |s: &Seg| matches!(s, Seg::Clock | Seg::Notify);
+        let mut out: Vec<(Rect, bool)> = Vec::new();
         for (r, s) in &self.segs {
-            // Segments of the status pill share one outline; the clock is its own.
+            // Segments of the status pill share one outline; the clock and the bell are their own.
             match out.last_mut() {
-                Some(last) if *s != Seg::Clock && (r.left() - last.right()).abs() < 2. * SEG_GAP => {
+                Some((last, false)) if !centre(s) && (r.left() - last.right()).abs() < 2. * SEG_GAP => {
                     *last = Rect::from_ltrb(last.left(), last.top(), r.right(), last.bottom()).unwrap_or(*last);
                 }
-                _ => out.push(*r),
+                _ => out.push((*r, centre(s))),
             }
         }
-        out
+        out.into_iter().map(|(r, _)| r).collect()
+    }
+
+    /// Where a pill (the clock, the bell) is, from the last draw.
+    pub fn pill_of(&self, seg: Seg) -> Option<Rect> {
+        self.segs.iter().find(|(_, s)| *s == seg).map(|(r, _)| *r)
+    }
+
+    /// A centre pill's contents without its background (the notification list grows out of it).
+    pub fn render_pill(&mut self, seg: Seg, scale: u32) -> Option<Pixmap> {
+        let s = scale as f32;
+        let w = match seg {
+            Seg::Clock => self.clock_width(s)?,
+            Seg::Notify => self.bell_width(s)?,
+            _ => return None,
+        };
+        let mut pm = Pixmap::new((w * s).ceil() as u32, (PILL_H * s).ceil() as u32)?;
+        if seg == Seg::Clock {
+            self.draw_clock(&mut pm, s, 0., 0.);
+        } else {
+            self.draw_bell(&mut pm, s, 0., 0.);
+        }
+        Some(pm)
+    }
+
+    fn mark(&self) -> Option<Mark> {
+        let n = &self.notify;
+        if self.cfg.notify_pill || !n.live {
+            None
+        } else if n.dnd {
+            Some(Mark::Dnd)
+        } else {
+            (n.unread > 0).then_some(Mark::Dot)
+        }
+    }
+
+    fn clock_lines(&self, s: f32) -> (Option<Rc<text::Line>>, Option<Rc<text::Line>>) {
+        let date = self.cfg.date.then(|| {
+            let (d, _) = sources::local_time(self.cfg.date_format);
+            d.split_whitespace().collect::<Vec<_>>().join(" ")
+        });
+        let time = self.cfg.clock.then(|| clock_text(self.cfg.clock_24h, self.cfg.clock_seconds));
+        (
+            date.and_then(|d| text::cached(&d, FONT, [200, 200, 208, 255], false, s)),
+            time.and_then(|tm| text::cached(&tm, FONT, [240, 240, 245, 255], true, s)),
+        )
+    }
+
+    fn clock_width(&self, s: f32) -> Option<f32> {
+        let (date, time) = self.clock_lines(s);
+        if date.is_none() && time.is_none() {
+            return None;
+        }
+        let gap = if date.is_some() && time.is_some() { 8. } else { 0. };
+        let mark = if self.mark().is_some() { 14. } else { 0. };
+        Some(PILL_PAD * 2. + date.as_ref().map_or(0., |d| d.width) + gap + time.as_ref().map_or(0., |t| t.width) + mark)
+    }
+
+    /// The clock pill's contents with its left edge at `x`.
+    fn draw_clock(&mut self, pm: &mut Pixmap, s: f32, x: f32, y: f32) {
+        let (date, time) = self.clock_lines(s);
+        let gap = if date.is_some() && time.is_some() { 8. } else { 0. };
+        let mut tx = x + PILL_PAD;
+        if let Some(d) = &date {
+            blit(pm, &d.pixmap, tx, y + (PILL_H - d.height) / 2., s);
+            tx += d.width + gap;
+        }
+        if let Some(tm) = &time {
+            blit(pm, &tm.pixmap, tx, y + (PILL_H - tm.height) / 2., s);
+            tx += tm.width;
+        }
+        match self.mark() {
+            Some(Mark::Dot) => {
+                if let Some(c) = tiny_skia::PathBuilder::from_circle(tx + 10., y + PILL_H / 2., 4.) {
+                    pm.fill_path(&c, &paint(Color::from_rgba8(53, 132, 228, 255)), FillRule::Winding, Transform::from_scale(s, s), None);
+                }
+            }
+            Some(Mark::Dnd) => {
+                if let Some(ic) = self.icons.get_symbolic("notifications-disabled-symbolic", (12. * s).round() as u32) {
+                    blit(pm, ic, tx + 4., y + (PILL_H - 12.) / 2., s);
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn bell_label(&self, s: f32) -> Option<Rc<text::Line>> {
+        (self.notify.total > 0).then(|| text::cached(&self.notify.total.to_string(), FONT, [240, 240, 245, 255], true, s)).flatten()
+    }
+
+    fn bell_width(&self, s: f32) -> Option<f32> {
+        if !self.cfg.notify_pill || !self.notify.live {
+            return None;
+        }
+        Some(PILL_PAD * 2. + ICON + self.bell_label(s).map_or(0., |l| 6. + l.width))
+    }
+
+    fn draw_bell(&mut self, pm: &mut Pixmap, s: f32, x: f32, y: f32) {
+        let icon = if self.notify.dnd { "notifications-disabled-symbolic" } else { "preferences-system-notifications-symbolic" };
+        let ix = x + PILL_PAD;
+        if let Some(ic) = self.icons.get_symbolic(icon, (ICON * s).round() as u32) {
+            blit(pm, ic, ix, y + (PILL_H - ICON) / 2., s);
+        }
+        if self.notify.unread > 0 && !self.notify.dnd {
+            if let Some(c) = tiny_skia::PathBuilder::from_circle(ix + ICON - 1., y + (PILL_H - ICON) / 2. + 2., 3.5) {
+                pm.fill_path(&c, &paint(Color::from_rgba8(53, 132, 228, 255)), FillRule::Winding, Transform::from_scale(s, s), None);
+            }
+        }
+        if let Some(l) = self.bell_label(s) {
+            blit(pm, &l.pixmap, ix + ICON + 6., y + (PILL_H - l.height) / 2., s);
+        }
     }
 
     pub fn click(&mut self, seg: Seg, button: u32) {
@@ -203,7 +326,7 @@ impl Status {
             }),
             (Seg::Battery, _) => spawn("gnome-control-center power"),
             (Seg::Cpu | Seg::Ram | Seg::Disk, _) => spawn("gnome-system-monitor"),
-            (Seg::Clock, _) => {}
+            (Seg::Clock | Seg::Notify, _) => {} // the notification list (main.rs)
         }
     }
 
@@ -226,32 +349,27 @@ impl Status {
         if !self.cfg.topbar {
             return;
         }
-        let white = [240, 240, 245, 255];
-        let dim = [200, 200, 208, 255];
-
-        // Centre: date and/or time, as set in lnome Settings → Top Bar.
-        let date = self.cfg.date.then(|| {
-            let (d, _) = sources::local_time(self.cfg.date_format);
-            d.split_whitespace().collect::<Vec<_>>().join(" ")
-        });
-        let time = self.cfg.clock.then(|| clock_text(self.cfg.clock_24h, self.cfg.clock_seconds));
-        let date = date.and_then(|d| text::cached(&d, FONT, dim, false, s));
-        let time = time.and_then(|tm| text::cached(&tm, FONT, white, true, s));
-        if date.is_some() || time.is_some() {
-            let gap = if date.is_some() && time.is_some() { 8. } else { 0. };
-            let w = PILL_PAD * 2. + date.as_ref().map_or(0., |d| d.width) + gap + time.as_ref().map_or(0., |t| t.width);
-            let x = ((width as f32 - w) / 2.).round();
+        // Centre: date and/or time (lnome Settings → Top Bar), with the notifications' dot; or
+        // the notifications' own pill just right of the clock, which stays centred.
+        let clock_w = self.clock_width(s);
+        let bell_w = self.bell_width(s);
+        let mut x = match (clock_w, bell_w) {
+            (Some(c), _) => ((width as f32 - c) / 2.).round(),
+            (None, Some(b)) => ((width as f32 - b) / 2.).round(),
+            (None, None) => 0.,
+        };
+        if let Some(w) = clock_w {
             let rect = Rect::from_xywh(x, PILL_Y, w, PILL_H).unwrap();
             self.pill(pm, t, rect, self.hover == Some(Seg::Clock));
-            let mut tx = x + PILL_PAD;
-            if let Some(d) = &date {
-                blit(pm, &d.pixmap, tx, PILL_Y + (PILL_H - d.height) / 2., s);
-                tx += d.width + gap;
-            }
-            if let Some(tm) = &time {
-                blit(pm, &tm.pixmap, tx, PILL_Y + (PILL_H - tm.height) / 2., s);
-            }
+            self.draw_clock(pm, s, x, PILL_Y);
             self.segs.push((rect, Seg::Clock));
+            x += w + 8.;
+        }
+        if let Some(w) = bell_w {
+            let rect = Rect::from_xywh(x, PILL_Y, w, PILL_H).unwrap();
+            self.pill(pm, t, rect, self.hover == Some(Seg::Notify));
+            self.draw_bell(pm, s, x, PILL_Y);
+            self.segs.push((rect, Seg::Notify));
         }
 
         // Right corner: segments laid out right to left.

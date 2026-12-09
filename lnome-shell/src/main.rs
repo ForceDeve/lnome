@@ -12,6 +12,7 @@ mod ipc;
 mod lock;
 mod menu;
 mod monitors;
+mod notify;
 mod pam;
 mod quick;
 mod settings;
@@ -129,6 +130,12 @@ struct Shell {
     settings: settings::Settings,
     /// Quick settings / power menu (from the status pill).
     quick: quick::Quick,
+    /// Notifications (lnome-notifyd's state), their pop-ups, and the list (from the clock/bell).
+    notes: notify::Notes,
+    toasts: notify::Toasts,
+    toast_timer: Option<RegistrationToken>,
+    center: notify::Center,
+    note_icons: IconCache,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -179,6 +186,12 @@ fn main() -> anyhow::Result<()> {
             Ok(()) => println!("ok (PAM service {})", pam::service()),
             Err(e) => println!("rejected: {e} (PAM service {})", pam::service()),
         }
+        return Ok(());
+    }
+    // Client mode: open/close the notification list (tests, shortcuts).
+    if args.get(1).map(String::as_str) == Some("--toggle-notifications") {
+        let mut sock = std::os::unix::net::UnixStream::connect(control_socket_path())?;
+        std::io::Write::write_all(&mut sock, b"toggle-notifications\n")?;
         return Ok(());
     }
     // Client mode: ask the running shell to open/close the app grid (Super+D).
@@ -272,6 +285,9 @@ fn main() -> anyhow::Result<()> {
         })
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let quick = quick::Quick::new(quick::spawn_worker(quick_tx));
+    // Notifications: lnome-notifyd's state, on a reader thread.
+    let (notes_tx, notes_rx) = channel::channel::<Option<notify::Snapshot>>();
+    let notes = notify::Notes::new(notify::spawn_client(notes_tx));
     let status_layer = status_layer(&layer_shell, &compositor, &qh, None, reserve_top(&initial));
 
     let pool = SlotPool::new((dock::SURFACE_W * 1080 * 4) as usize, &shm)?;
@@ -346,7 +362,20 @@ fn main() -> anyhow::Result<()> {
         autohide: dock_autohide(&initial),
         settings: initial.clone(),
         quick,
+        notes,
+        toasts: notify::Toasts::new(),
+        toast_timer: None,
+        center: notify::Center::new(),
+        note_icons: IconCache::new(),
     };
+    shell
+        .handle
+        .insert_source(notes_rx, |event, _, shell: &mut Shell| {
+            if let channel::Event::Msg(snap) = event {
+                shell.on_notes(snap);
+            }
+        })
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     shell.dock.show_dots = initial.dock_running_dots;
     shell.status.cfg = initial;
     if !shell.autohide {
@@ -430,6 +459,10 @@ fn main() -> anyhow::Result<()> {
                             }
                         }
                         "toggle-quick" => shell.toggle_quick(None),
+                        "toggle-notifications" => {
+                            let which = if shell.settings.notify_pill { status::Seg::Notify } else { status::Seg::Clock };
+                            shell.toggle_center(None, which);
+                        }
                         cmd if cmd.starts_with("toggle-quick ") => {
                             if !shell.quick.is_open() {
                                 shell.toggle_quick(None);
@@ -796,6 +829,11 @@ impl Shell {
             self.draw_quick();
             return;
         }
+        if self.center.is_open() {
+            // Gone at once: only one grabbing popup may exist.
+            self.center.close();
+            self.center_gone();
+        }
         self.menu = None;
         let (Some(seat), Ok(positioner), Some(pill)) =
             (self.wl_seat.clone(), XdgPositioner::new(&self.xdg_shell), self.status.status_pill())
@@ -830,9 +868,266 @@ impl Shell {
     /// The popup is gone (collapsed, or dismissed by the compositor).
     fn quick_gone(&mut self) {
         self.quick.destroyed();
-        self.status_layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-        self.status_layer.commit();
+        if !self.center.is_open() {
+            self.status_layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            self.status_layer.commit();
+        }
         self.draw_status();
+    }
+
+    // ---- notifications ----
+
+    /// A new state from lnome-notifyd (`None`: it went away).
+    fn on_notes(&mut self, snap: Option<notify::Snapshot>) {
+        let was_dnd = self.notes.dnd == Some(true);
+        let new = self.notes.apply(snap);
+        let dnd = self.notes.dnd == Some(true);
+        for id in new {
+            let critical = self.notes.item(id).is_some_and(|i| i.urgency == 2);
+            // With the list open they're right there; with Do Not Disturb only critical ones pop up.
+            if (!dnd || critical) && !self.center.is_shown() {
+                self.toasts.push(id, self.settings.notify_secs, critical);
+            }
+        }
+        if dnd && !was_dnd {
+            self.toasts.leave_all();
+        }
+        self.toasts.sync(&self.notes);
+        if self.center.is_shown() && self.notes.badge().unread > 0 {
+            self.notes.send("read"); // it's open: they're seen
+        }
+        self.status.notify = self.notes.badge();
+        if self.quick.set_dnd(self.notes.dnd) {
+            self.draw_quick();
+        }
+        self.draw_status();
+        self.update_toasts();
+        self.draw_center();
+    }
+
+    fn note_act(&mut self, act: notify::NoteAct) {
+        match act {
+            notify::NoteAct::None => {}
+            notify::NoteAct::Redraw => {
+                self.draw_toasts();
+                self.draw_center();
+            }
+            // The new state comes back from the daemon.
+            notify::NoteAct::Send(cmd) => self.notes.send(&cmd),
+            notify::NoteAct::SendClose(cmd) => {
+                self.notes.send(&cmd);
+                self.center.close();
+                self.draw_center();
+            }
+            notify::NoteAct::Close => {
+                self.center.close();
+                self.draw_center();
+            }
+        }
+    }
+
+    /// Creates the pop-ups' surface when there are some, removes it when there are none.
+    fn update_toasts(&mut self) {
+        if self.toasts.is_empty() {
+            if self.toasts.layer.take().is_some() {
+                self.toasts.configured = false;
+                self.toasts.frame_pending = false;
+            }
+            if let Some(t) = self.toast_timer.take() {
+                self.handle.remove(t);
+            }
+            return;
+        }
+        if self.toasts.layer.is_none() {
+            // On the output niri picks (the focused one), just under the top bar.
+            let surface = self.compositor.create_surface(&self.qh);
+            let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("lnome-notifications"), None);
+            layer.set_anchor(Anchor::TOP);
+            layer.set_size(notify::TOAST_SURF_W, notify::TOAST_SURF_H);
+            layer.set_margin(if self.settings.topbar { status::STRIP_H as i32 } else { 4 }, 0, 0, 0);
+            layer.set_exclusive_zone(-1);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            if let Ok(region) = Region::new(&self.compositor) {
+                layer.wl_surface().set_input_region(Some(region.wl_region())); // nothing until drawn
+            }
+            layer.commit();
+            self.toasts.layer = Some(layer);
+            self.toasts.configured = false;
+            self.toasts.frame_pending = false;
+            return; // drawn once configured
+        }
+        self.draw_toasts();
+    }
+
+    fn schedule_toasts(&mut self, after: Duration) {
+        if let Some(t) = self.toast_timer.take() {
+            self.handle.remove(t);
+        }
+        self.toast_timer = self
+            .handle
+            .insert_source(Timer::from_duration(after), |_, _, shell: &mut Shell| {
+                shell.toast_timer = None;
+                shell.toasts_frame();
+                TimeoutAction::Drop
+            })
+            .ok();
+    }
+
+    fn draw_toasts(&mut self) {
+        let scale = self.scale;
+        let Some(layer) = &self.toasts.layer else { return };
+        if !self.toasts.configured {
+            return;
+        }
+        if self.toasts.frame_pending {
+            self.toasts.dirty = true;
+            return;
+        }
+        let surface = layer.wl_surface().clone();
+        let heights = self.toasts.heights(&self.notes, scale);
+        self.toasts.tick(heights);
+        let Some((pm, cards)) = self.toasts.draw(&self.notes, &mut self.note_icons, scale) else { return };
+        let (pw, ph) = (pm.width() as i32, pm.height() as i32);
+        let Ok((buffer, canvas)) = self.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Abgr8888) else {
+            return;
+        };
+        canvas[..pm.data().len()].copy_from_slice(pm.data());
+        // Only the cards take input; the rest of the strip lets clicks through.
+        if let Ok(region) = Region::new(&self.compositor) {
+            for r in cards {
+                region.add(r.left() as i32, r.top() as i32, r.width().ceil() as i32, r.height().ceil() as i32);
+            }
+            surface.set_input_region(Some(region.wl_region()));
+        }
+        surface.set_buffer_scale(scale as i32);
+        surface.damage_buffer(0, 0, pw, ph);
+        let _ = buffer.attach_to(&surface);
+        surface.commit();
+        self.toasts.frame_pending = true;
+        self.toasts.dirty = false;
+        // Timer-paced like the other popups (about one display frame).
+        self.schedule_toasts(Duration::from_millis(16));
+    }
+
+    /// One frame after a draw, or when a pop-up is due to leave.
+    fn toasts_frame(&mut self) {
+        self.toasts.frame_pending = false;
+        let heights = self.toasts.heights(&self.notes, self.scale);
+        self.toasts.tick(heights);
+        if self.toasts.is_empty() {
+            self.update_toasts();
+        } else if self.toasts.animating() || self.toasts.dirty {
+            self.draw_toasts();
+        } else if let Some(wait) = self.toasts.next_wake() {
+            self.schedule_toasts(wait + Duration::from_millis(5));
+        }
+    }
+
+    /// Opens the notification list by growing the clock (or bell) pill into it, or closes it.
+    fn toggle_center(&mut self, serial: Option<u32>, which: status::Seg) {
+        if self.center.is_open() {
+            self.center.close();
+            self.draw_center();
+            return;
+        }
+        if self.quick.is_open() {
+            // Gone at once: only one grabbing popup may exist.
+            self.quick.close();
+            self.quick_gone();
+        }
+        self.menu = None;
+        let (Some(seat), Ok(positioner), Some(pill)) =
+            (self.wl_seat.clone(), XdgPositioner::new(&self.xdg_shell), self.status.pill_of(which))
+        else {
+            return;
+        };
+        let (w, h) = notify::Center::popup_size(pill.width());
+        positioner.set_size(w, h);
+        // Centred on the pill, its top on the pill's: the pill is the panel's header.
+        positioner.set_anchor_rect(pill.left().round() as i32, pill.top().round() as i32, pill.width().round().max(1.) as i32, 1);
+        positioner.set_anchor(xdg_positioner::Anchor::Top);
+        positioner.set_gravity(xdg_positioner::Gravity::Bottom);
+        positioner.set_constraint_adjustment(xdg_positioner::ConstraintAdjustment::SlideX);
+        self.status_layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        self.status_layer.commit();
+        let surface = self.compositor.create_surface(&self.qh);
+        let Ok(popup) = Popup::from_surface(None, &positioner, &self.qh, surface, &self.xdg_shell) else {
+            warn!("could not create the notification list popup");
+            return;
+        };
+        self.status_layer.get_popup(popup.xdg_popup());
+        if let Some(serial) = serial {
+            popup.xdg_popup().grab(&seat, serial);
+        }
+        popup.wl_surface().commit();
+        self.center.begin(popup, pill.width(), which, self.notes.dnd == Some(true));
+        // Opened: everything counts as seen, and the pop-ups go into it.
+        if self.notes.badge().unread > 0 {
+            self.notes.send("read");
+        }
+        self.toasts.leave_all();
+        self.draw_toasts();
+    }
+
+    fn center_gone(&mut self) {
+        self.center.destroyed();
+        if !self.quick.is_open() {
+            self.status_layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            self.status_layer.commit();
+        }
+        self.draw_status();
+    }
+
+    fn draw_center(&mut self) {
+        let scale = self.scale;
+        let Some(open) = &mut self.center.open else { return };
+        if !open.configured {
+            return;
+        }
+        if open.frame_pending {
+            open.dirty = true;
+            return;
+        }
+        let which = open.which;
+        let header = self.status.render_pill(which, scale);
+        let Some((pm, panel)) = self.center.draw(&self.notes, &mut self.note_icons, scale, header) else { return };
+        let (pw, ph) = (pm.width() as i32, pm.height() as i32);
+        let Ok((buffer, canvas)) = self.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Abgr8888) else {
+            return;
+        };
+        canvas[..pm.data().len()].copy_from_slice(pm.data());
+        let Some(open) = &mut self.center.open else { return };
+        let surface = open.popup.wl_surface().clone();
+        if let Ok(region) = Region::new(&self.compositor) {
+            region.add(panel.left() as i32, panel.top() as i32, panel.width().ceil() as i32, panel.height().ceil() as i32);
+            surface.set_input_region(Some(region.wl_region()));
+        }
+        surface.set_buffer_scale(scale as i32);
+        surface.damage_buffer(0, 0, pw, ph);
+        open.frame_pending = true;
+        open.dirty = false;
+        let epoch = self.center.epoch();
+        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(16)), move |_, _, shell: &mut Shell| {
+            if shell.center.epoch() == epoch {
+                shell.center_frame();
+            }
+            TimeoutAction::Drop
+        });
+        let _ = buffer.attach_to(&surface);
+        surface.commit();
+    }
+
+    fn center_frame(&mut self) {
+        let Some(open) = &mut self.center.open else { return };
+        open.frame_pending = false;
+        let dirty = open.dirty;
+        let dnd = self.notes.dnd == Some(true);
+        let animating = self.center.animating(dnd);
+        if animating && self.center.tick(dnd) {
+            self.center_gone();
+        } else if animating || dirty {
+            self.draw_center();
+        }
     }
 
     fn quick_act(&mut self, act: quick::Act) {
@@ -851,6 +1146,10 @@ impl Shell {
             }
             quick::Act::SwitchLayout => {
                 self.status.click(status::Seg::Layout, BTN_LEFT);
+            }
+            quick::Act::Dnd(on) => {
+                self.notes.send(if on { "dnd 1" } else { "dnd 0" });
+                self.draw_quick();
             }
         }
     }
@@ -1099,6 +1398,13 @@ impl LayerShellHandler for Shell {
             self.close_app_grid();
             return;
         }
+        if self.toasts.layer.as_ref().is_some_and(|l| l.wl_surface() == layer.wl_surface()) {
+            // Its output went away: made again (on another one) for the next pop-up.
+            self.toasts.layer = None;
+            self.toasts.configured = false;
+            self.toasts.frame_pending = false;
+            return;
+        }
         // The dock or top bar's output went away: put them back right away (niri's choice) and
         // on the main display once the new layout is applied.
         info!("layer surface closed by the compositor; re-creating");
@@ -1115,6 +1421,11 @@ impl LayerShellHandler for Shell {
                 self.present_app_grid();
                 return;
             }
+        }
+        if self.toasts.layer.as_ref().is_some_and(|l| l.wl_surface() == layer.wl_surface()) {
+            self.toasts.configured = true;
+            self.draw_toasts();
+            return;
         }
         if layer.wl_surface() == self.status_layer.wl_surface() {
             self.status_width = cfg.new_size.0;
@@ -1199,6 +1510,11 @@ impl KeyboardHandler for Shell {
         if self.quick.is_shown() {
             let act = self.quick.key(event.keysym, event.utf8.as_deref());
             self.quick_act(act);
+            return;
+        }
+        if self.center.is_shown() {
+            let act = self.center.key(event.keysym);
+            self.note_act(act);
             return;
         }
         let Some(grid) = &mut self.app_grid else { return };
@@ -1297,6 +1613,54 @@ impl PointerHandler for Shell {
                 self.quick_act(act);
                 continue;
             }
+            if self.center.open.as_ref().is_some_and(|o| &ev.surface == o.popup.wl_surface()) {
+                let (x, y) = ev.position;
+                let act = match ev.kind {
+                    PointerEventKind::Enter { .. } => {
+                        if let Some(p) = &self.pointer {
+                            let _ = p.set_cursor(conn, CursorIcon::Default);
+                        }
+                        self.center.motion(x, y)
+                    }
+                    PointerEventKind::Motion { .. } => self.center.motion(x, y),
+                    PointerEventKind::Leave { .. } => self.center.leave(),
+                    PointerEventKind::Press { button: BTN_LEFT, .. } => self.center.press(x, y),
+                    PointerEventKind::Release { button: BTN_LEFT, .. } => self.center.release(x, y, &self.notes),
+                    PointerEventKind::Axis { vertical, .. } if vertical.discrete != 0 || vertical.absolute != 0. => {
+                        self.center.scroll(vertical.discrete, vertical.absolute)
+                    }
+                    _ => notify::NoteAct::None,
+                };
+                self.note_act(act);
+                continue;
+            }
+            if self.toasts.layer.as_ref().is_some_and(|l| &ev.surface == l.wl_surface()) {
+                let (x, y) = ev.position;
+                match ev.kind {
+                    PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                        if matches!(ev.kind, PointerEventKind::Enter { .. }) {
+                            if let Some(p) = &self.pointer {
+                                let _ = p.set_cursor(conn, CursorIcon::Default);
+                            }
+                        }
+                        if self.toasts.motion(x, y) {
+                            self.draw_toasts();
+                        }
+                    }
+                    PointerEventKind::Leave { .. } => {
+                        if self.toasts.leave_pointer() {
+                            self.draw_toasts();
+                        }
+                    }
+                    PointerEventKind::Press { button: BTN_LEFT, .. } => self.toasts.press(x, y),
+                    PointerEventKind::Release { button: BTN_LEFT, .. } => {
+                        let act = self.toasts.release(x, y, &self.notes);
+                        self.note_act(act);
+                    }
+                    _ => {}
+                }
+                continue;
+            }
             if matches!(ev.kind, PointerEventKind::Release { button: BTN_LEFT, .. }) && self.quick.end_drag() {
                 // A slider drag that ended outside the panel.
                 self.draw_quick();
@@ -1314,6 +1678,9 @@ impl PointerHandler for Shell {
                         }
                     }
                     PointerEventKind::Press { button, serial, .. } => match hover {
+                        Some(seg @ (status::Seg::Clock | status::Seg::Notify)) if button == BTN_LEFT => {
+                            self.toggle_center(Some(serial), seg);
+                        }
                         Some(seg) if button == BTN_LEFT && !matches!(seg, status::Seg::Layout | status::Seg::Clock) => {
                             self.toggle_quick(Some(serial));
                         }
@@ -1387,6 +1754,13 @@ impl WindowHandler for Shell {
 
 impl PopupHandler for Shell {
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, popup: &Popup, _: PopupConfigure) {
+        if let Some(open) = &mut self.center.open {
+            if open.popup.wl_surface() == popup.wl_surface() {
+                open.configured = true;
+                self.draw_center();
+                return;
+            }
+        }
         if let Some(open) = &mut self.quick.open {
             if open.popup.wl_surface() == popup.wl_surface() {
                 open.configured = true;
@@ -1403,6 +1777,10 @@ impl PopupHandler for Shell {
     }
 
     fn done(&mut self, _: &Connection, _: &QueueHandle<Self>, popup: &Popup) {
+        if self.center.open.as_ref().is_some_and(|o| o.popup.wl_surface() == popup.wl_surface()) {
+            self.center_gone();
+            return;
+        }
         if self.quick.open.as_ref().is_some_and(|o| o.popup.wl_surface() == popup.wl_surface()) {
             self.quick_gone();
             return;

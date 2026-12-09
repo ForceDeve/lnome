@@ -106,7 +106,7 @@ pub enum Job {
 }
 
 pub enum Reply {
-    State { state: QState, gen: u64, full: bool },
+    State { state: QState, gen: u64 },
     Wifi(Vec<WifiNet>),
     WifiDone { ssid: String, error: Option<String>, need_password: bool },
     BtDone { error: Option<String> },
@@ -178,9 +178,9 @@ fn worker(rx: mpsc::Receiver<Job>, tx: channel::Sender<Reply>) {
             }
         }
         if let Some((gen, full)) = refresh {
-            let state = read_state(full);
+            let state = read_state();
             let wifi = state.wifi == Some(true);
-            if tx.send(Reply::State { state, gen, full }).is_err() {
+            if tx.send(Reply::State { state, gen }).is_err() {
                 return;
             }
             if full && wifi {
@@ -249,6 +249,8 @@ pub enum Act {
     /// Run through the compositor (so it isn't the shell's child), then close.
     Spawn(String),
     SwitchLayout,
+    /// Do Not Disturb on/off (lnome-notifyd, through the shell's link to it).
+    Dnd(bool),
 }
 
 struct Entry {
@@ -439,6 +441,12 @@ impl Quick {
         }
     }
 
+    /// Do Not Disturb as lnome-notifyd has it (`None` while it isn't running). Returns whether
+    /// it changed.
+    pub fn set_dnd(&mut self, dnd: Option<bool>) -> bool {
+        std::mem::replace(&mut self.state.dnd, dnd) != dnd
+    }
+
     /// `lnome-shell --toggle-tiling` (keyboard shortcut).
     pub fn toggle_tiling(&mut self) {
         self.state.tiling = !saved_tiling();
@@ -447,13 +455,12 @@ impl Quick {
 
     pub fn on_reply(&mut self, reply: Reply) -> bool {
         match reply {
-            Reply::State { mut state, gen, full } => {
+            Reply::State { mut state, gen } => {
                 if gen < self.gen {
                     return false; // read before our latest change
                 }
-                if !full {
-                    state.dnd = self.state.dnd;
-                }
+                // Do Not Disturb comes from lnome-notifyd (set_dnd), not from this read.
+                state.dnd = self.state.dnd;
                 if self.holding() {
                     state.brightness = self.state.brightness.or(state.brightness);
                 }
@@ -906,7 +913,7 @@ impl Quick {
             Tile::Dnd => {
                 let on = !self.state.dnd.unwrap_or(false);
                 self.state.dnd = Some(on);
-                self.run("dnd", &["makoctl", "mode", if on { "-a" } else { "-r" }, "do-not-disturb"], false);
+                return Act::Dnd(on);
             }
             Tile::Tiling => {
                 self.state.tiling = !self.state.tiling;
@@ -1660,7 +1667,7 @@ pub fn set_tiling(on: bool) {
     send_tiling(on);
 }
 
-fn read_state(full: bool) -> QState {
+fn read_state() -> QState {
     let mut st = QState::default();
     st.tiling = saved_tiling();
 
@@ -1729,10 +1736,6 @@ fn read_state(full: bool) -> QState {
         if st.profiles.is_empty() && st.profile.is_some() {
             st.profiles = vec!["power-saver".into(), "balanced".into(), "performance".into()];
         }
-    }
-
-    if full {
-        st.dnd = run_capture(&["makoctl", "mode"]).ok().map(|o| o.lines().any(|l| l.trim() == "do-not-disturb"));
     }
 
     if let Ok(out) = run_capture(&["wpctl", "status"]) {

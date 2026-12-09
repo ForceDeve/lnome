@@ -314,7 +314,7 @@ fn avatar_path() -> Option<PathBuf> {
 }
 
 /// PNG or JPEG, by content.
-fn load_image(path: &std::path::Path) -> Option<Pixmap> {
+pub(crate) fn load_image(path: &std::path::Path) -> Option<Pixmap> {
     let data = fs::read(path).ok()?;
     let img = if data.starts_with(b"\x89PNG") {
         Pixmap::decode_png(&data).ok()

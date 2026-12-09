@@ -49,18 +49,15 @@ cmake -S "$REPO/lnome-dialogs" -B "$TARGET/lnome-dialogs" -G Ninja >/dev/null
 ninja -C "$TARGET/lnome-dialogs"
 install -m755 "$TARGET/lnome-dialogs/lnome-dialogs" "$BIN/.lnome-dialogs.new" && mv -f "$BIN/.lnome-dialogs.new" "$BIN/lnome-dialogs"
 
+echo "==> lnome-notifyd (C): notification server; lnome-shell shows the pop-ups and the list"
+cmake -S "$REPO/lnome-notifyd" -B "$TARGET/lnome-notifyd" -G Ninja >/dev/null
+ninja -C "$TARGET/lnome-notifyd"
+install -m755 "$TARGET/lnome-notifyd/lnome-notifyd" "$BIN/.lnome-notifyd.new" && mv -f "$BIN/.lnome-notifyd.new" "$BIN/lnome-notifyd"
+
 echo "==> lnome-wallpaper (C): pictures, animations and videos; normal, dithered or ASCII"
 cmake -S "$REPO/lnome-wallpaper" -B "$TARGET/lnome-wallpaper" -G Ninja >/dev/null
 ninja -C "$TARGET/lnome-wallpaper"
 install -m755 "$TARGET/lnome-wallpaper/lnome-wallpaper" "$BIN/.lnome-wallpaper.new" && mv -f "$BIN/.lnome-wallpaper.new" "$BIN/lnome-wallpaper"
-
-# Do Not Disturb (quick settings) = mako's "do-not-disturb" mode. Only written if you have no mako config.
-MAKO="${XDG_CONFIG_HOME:-$HOME/.config}/mako/config"
-if [ ! -e "$MAKO" ]; then
-    mkdir -p "$(dirname "$MAKO")"
-    printf '# Written by lnome install-local.sh\n[mode=do-not-disturb]\ninvisible=1\n' >"$MAKO"
-    makoctl reload 2>/dev/null || true
-fi
 
 echo "==> systemd user units in $UNITS"
 install -m644 "$REPO/resources/lnome.service" "$REPO/resources/lnome-shutdown.target" "$UNITS/"
