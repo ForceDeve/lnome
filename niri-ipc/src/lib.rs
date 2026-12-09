@@ -943,6 +943,21 @@ pub enum Action {
         #[cfg_attr(feature = "clap", arg(long))]
         path: Option<String>,
     },
+    /// Minimize (hide) a window. Focusing or activating it restores it.
+    MinimizeWindow {
+        /// Id of the window to minimize.
+        ///
+        /// If `None`, uses the focused window.
+        #[cfg_attr(feature = "clap", arg(long))]
+        id: Option<u64>,
+    },
+    /// Switch the lnome tiling mode: when on, the catch-all `open-floating true` window rule is
+    /// ignored and all windows move into the tiling layout; when off, they float again.
+    SetTilingMode {
+        /// `true` for tiling, `false` for floating.
+        #[cfg_attr(feature = "clap", arg(action = clap::ArgAction::Set))]
+        enabled: bool,
+    },
 }
 
 /// Change in window or column size.
@@ -1530,6 +1545,10 @@ pub struct Cast {
     /// This is `None` for wlr-screencopy casts, and also for PipeWire casts before the node is
     /// created (when the cast is just starting up).
     pub pw_node_id: Option<u32>,
+    /// lnome: whether the client asked for a recording (Mutter's `is-recording`) rather than
+    /// screen sharing. lnome-shell shows recordings as a red dot next to the clock.
+    #[serde(default)]
+    pub is_recording: bool,
 }
 
 /// Kind of screencast.

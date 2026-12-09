@@ -1,0 +1,1469 @@
+// lnome Settings: lnome's own settings app (C + GTK4).
+//
+//   lnome-settings              the window
+//   lnome-settings --apply      write settings.ini (defaults filled in) and settings.kdl, then exit
+//   lnome-settings --run-idle   exec swayidle with the [idle] settings (spawned at login)
+//
+// Pages built from the options table (settings.c) plus Appearance (GNOME's own keys: dark
+// style, text size), Wallpaper (options + file, palette editor, cost) and GNOME Settings (links to its panels for what lnome keeps
+// from GNOME: Wi-Fi, sound, users, …). Every change is saved and applied immediately.
+#define _GNU_SOURCE // memmem
+#include <gtk/gtk.h>
+#include <glib/gstdio.h>
+#include <stdlib.h>
+#include <errno.h>
+#include <signal.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "settings.h"
+#include "../lnome-common/theme.h"
+
+#define APP_ID "dev.lnome.Settings"
+
+typedef struct {
+	GKeyFile *kf;
+	guint save_id;
+	gboolean idle_dirty;
+	GPtrArray *dependents; // RowDep*
+	GPtrArray *sections;   // GtkListBox* whose "heading" hides with it when none of its rows show
+	GtkWidget *banner;
+	GtkWidget *banner_label;
+	GtkWidget *banner_button;
+	GtkWindow *window;
+} App;
+
+typedef struct {
+	GtkWidget *row;
+	const Option *on; // a bool: the row is usable while it's on
+	char *rule;       // or a rule on choices (see Option.depends): the row is shown while it holds
+} RowDep;
+
+static App app;
+
+// ---- applying -------------------------------------------------------------------------------
+
+static char *niri_binary(void) {
+	char *p = g_find_program_in_path("niri");
+	return p ? p : g_build_filename(g_get_home_dir(), ".local/lnome/bin/niri", NULL);
+}
+
+static char *config_path(void) {
+	g_autofree char *dir = settings_dir();
+	return g_build_filename(dir, "config.kdl", NULL);
+}
+
+static gboolean config_includes_settings(void) {
+	g_autofree char *path = config_path();
+	g_autofree char *text = NULL;
+	if (!g_file_get_contents(path, &text, NULL, NULL))
+		return TRUE; // no config yet: niri writes the default one, which includes it
+	return strstr(text, "\"settings.kdl\"") != NULL;
+}
+
+static void show_banner(const char *text, gboolean offer_fix) {
+	gtk_label_set_text(GTK_LABEL(app.banner_label), text);
+	gtk_widget_set_visible(app.banner_button, offer_fix);
+	gtk_revealer_set_reveal_child(GTK_REVEALER(app.banner), text != NULL);
+}
+
+static void check_include(void) {
+	if (!config_includes_settings())
+		show_banner("Your config.kdl doesn't include settings.kdl, so window settings have no effect.", TRUE);
+}
+
+static void on_add_include(GtkButton *b, gpointer _) {
+	(void)b;
+	g_autofree char *path = config_path();
+	g_autofree char *text = NULL;
+	if (!g_file_get_contents(path, &text, NULL, NULL))
+		return;
+	g_autofree char *new_text = g_strconcat(text, g_str_has_suffix(text, "\n") ? "" : "\n",
+		"\n// lnome Settings (lnome-settings) writes this file; keep this line last so it wins.\n"
+		"include optional=true \"settings.kdl\"\n",
+		NULL);
+	GError *err = NULL;
+	if (!g_file_set_contents(path, new_text, -1, &err)) {
+		show_banner(err->message, FALSE);
+		g_error_free(err);
+		return;
+	}
+	show_banner(NULL, FALSE);
+}
+
+static void on_validated(GObject *src, GAsyncResult *res, gpointer _) {
+	GSubprocess *p = G_SUBPROCESS(src);
+	g_autofree char *out = NULL;
+	if (!g_subprocess_communicate_utf8_finish(p, res, &out, NULL, NULL))
+		return;
+	if (g_subprocess_get_if_exited(p) && g_subprocess_get_exit_status(p) != 0) {
+		g_autofree char *msg = g_strdup_printf("niri rejected the generated settings (it keeps the old ones):\n%s",
+			out ? g_strstrip(out) : "");
+		show_banner(msg, FALSE);
+	} else if (config_includes_settings()) {
+		show_banner(NULL, FALSE);
+	}
+}
+
+/// Runs `niri validate` on the config (which includes settings.kdl) in the background.
+static void validate(void) {
+	g_autofree char *niri = niri_binary();
+	g_autofree char *cfg = config_path();
+	if (!g_file_test(cfg, G_FILE_TEST_EXISTS))
+		return;
+	GSubprocess *p = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_MERGE, NULL,
+		niri, "validate", "-c", cfg, NULL);
+	if (p) {
+		g_subprocess_communicate_utf8_async(p, NULL, NULL, on_validated, NULL);
+		g_object_unref(p);
+	}
+}
+
+static void spawn_detached(const char *const *argv) {
+	GError *err = NULL;
+	GSubprocessLauncher *l = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE);
+	GSubprocess *p = g_subprocess_launcher_spawnv(l, argv, &err);
+	if (!p) {
+		g_warning("cannot start %s: %s", argv[0], err->message);
+		g_error_free(err);
+	}
+	g_clear_object(&p);
+	g_object_unref(l);
+}
+
+/// swayidle reads its timeouts only at start: replace the running one.
+static void restart_idle(void) {
+	const char *pk[] = {"pkill", "-x", "swayidle", NULL};
+	g_spawn_sync(NULL, (char **)pk, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
+		NULL, NULL, NULL, NULL, NULL, NULL);
+	const char *argv[] = {"setsid", "-f", "lnome-settings", "--run-idle", NULL};
+	spawn_detached(argv);
+}
+
+static gboolean do_save(gpointer _) {
+	app.save_id = 0;
+	GError *err = NULL;
+	if (!settings_save(app.kf, &err)) {
+		show_banner(err->message, FALSE);
+		g_error_free(err);
+		return G_SOURCE_REMOVE;
+	}
+	validate();
+	if (app.idle_dirty) {
+		app.idle_dirty = FALSE;
+		restart_idle();
+	}
+	return G_SOURCE_REMOVE;
+}
+
+static void changed(const Option *o) {
+	if (!strcmp(o->group, "idle"))
+		app.idle_dirty = TRUE;
+	if (app.save_id)
+		g_source_remove(app.save_id);
+	app.save_id = g_timeout_add(250, do_save, NULL);
+}
+
+// "group.key=a,b" or "group.key!=a,b".
+static gboolean rule_term(const char *term) {
+	const char *eq = strchr(term, '=');
+	const char *dot = strchr(term, '.');
+	if (!eq || !dot || dot > eq)
+		return TRUE;
+	gboolean negate = eq > term && eq[-1] == '!';
+	g_autofree char *group = g_strndup(term, dot - term);
+	g_autofree char *key = g_strndup(dot + 1, (negate ? eq - 1 : eq) - dot - 1);
+	g_autofree char *cur = settings_get_string(app.kf, group, key);
+	g_auto(GStrv) values = g_strsplit(eq + 1, ",", -1);
+	gboolean match = cur && g_strv_contains((const char *const *)values, cur);
+	return match != negate;
+}
+
+// Terms joined with & and |, & binding tighter.
+static gboolean rule_holds(const char *rule) {
+	g_auto(GStrv) any = g_strsplit(rule, "|", -1);
+	for (guint i = 0; any[i]; i++) {
+		g_auto(GStrv) all = g_strsplit(any[i], "&", -1);
+		gboolean ok = TRUE;
+		for (guint j = 0; all[j] && ok; j++)
+			ok = rule_term(g_strstrip(all[j]));
+		if (ok)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static void add_rule(GtkWidget *row, const char *rule) {
+	RowDep *d = g_new0(RowDep, 1);
+	d->row = row;
+	d->rule = g_strdup(rule); // lives as long as the app
+	g_ptr_array_add(app.dependents, d);
+}
+
+static void update_dependents(void) {
+	for (guint i = 0; i < app.dependents->len; i++) {
+		RowDep *d = g_ptr_array_index(app.dependents, i);
+		if (d->rule) {
+			gtk_widget_set_visible(d->row, rule_holds(d->rule));
+			continue;
+		}
+		gboolean on = settings_get_bool(app.kf, d->on->group, d->on->key);
+		// A chain (clock-seconds → clock → enabled) needs every link on.
+		if (on && d->on->depends) {
+			g_auto(GStrv) parts = g_strsplit(d->on->depends, ".", 2);
+			on = settings_get_bool(app.kf, parts[0], parts[1]);
+		}
+		gtk_widget_set_sensitive(d->row, on);
+	}
+	// A section with nothing to show goes away with its heading.
+	for (guint i = 0; app.sections && i < app.sections->len; i++) {
+		GtkWidget *list = g_ptr_array_index(app.sections, i);
+		gboolean any = FALSE;
+		for (GtkWidget *c = gtk_widget_get_first_child(list); c && !any; c = gtk_widget_get_next_sibling(c))
+			any = gtk_widget_get_visible(c);
+		gtk_widget_set_visible(list, any);
+		GtkWidget *h = g_object_get_data(G_OBJECT(list), "heading");
+		if (h)
+			gtk_widget_set_visible(h, any);
+	}
+}
+
+// ---- rows -----------------------------------------------------------------------------------
+
+static void on_switch(GObject *sw, GParamSpec *ps, gpointer data) {
+	(void)ps;
+	const Option *o = data;
+	g_key_file_set_boolean(app.kf, o->group, o->key, gtk_switch_get_active(GTK_SWITCH(sw)));
+	update_dependents();
+	changed(o);
+}
+
+static GtkWidget *pal_source_dd; // the wallpaper "Colours from" drop-down
+static GtkWidget *generated_dd;  // the wallpaper "Generated wallpaper" drop-down
+static void update_file_label(void);
+static void ensure_wallpaper(void);
+
+static gboolean is_key(const Option *o, const char *group, const char *key) {
+	return !strcmp(o->group, group) && !strcmp(o->key, key);
+}
+
+// The palette in use follows what was touched last: a preset, the colour count (auto), My palette.
+static void set_palette_source(const char *id) {
+	const Option *src = settings_find("wallpaper", "palette-source");
+	g_autofree char *cur = settings_get_string(app.kf, "wallpaper", "palette-source");
+	if (!src || !g_strcmp0(cur, id))
+		return;
+	char **ids, **labels;
+	settings_choices(src, &ids, &labels);
+	for (guint i = 0; ids[i]; i++)
+		if (!strcmp(ids[i], id)) {
+			if (pal_source_dd)
+				gtk_drop_down_set_selected(GTK_DROP_DOWN(pal_source_dd), i); // saves, via on_choice
+			else
+				g_key_file_set_string(app.kf, "wallpaper", "palette-source", id);
+		}
+	g_strfreev(ids);
+	g_strfreev(labels);
+}
+
+static void on_spin(GtkSpinButton *spin, gpointer data) {
+	const Option *o = data;
+	if (o->type == OPT_INT)
+		g_key_file_set_integer(app.kf, o->group, o->key, gtk_spin_button_get_value_as_int(spin));
+	else {
+		char buf[G_ASCII_DTOSTR_BUF_SIZE];
+		g_key_file_set_value(app.kf, o->group, o->key, g_ascii_formatd(buf, sizeof buf, "%.2f", gtk_spin_button_get_value(spin)));
+	}
+	if (is_key(o, "wallpaper", "colors"))
+		set_palette_source("auto");
+	changed(o);
+}
+
+static void on_color(GObject *btn, GParamSpec *ps, gpointer data) {
+	(void)ps;
+	const Option *o = data;
+	GdkRGBA c;
+	gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(btn), &c);
+	int r = (int)(c.red * 255 + .5), g = (int)(c.green * 255 + .5), b = (int)(c.blue * 255 + .5), a = (int)(c.alpha * 255 + .5);
+	g_autofree char *hex = a >= 255 ? g_strdup_printf("#%02x%02x%02x", r, g, b) : g_strdup_printf("#%02x%02x%02x%02x", r, g, b, a);
+	g_key_file_set_string(app.kf, o->group, o->key, hex);
+	changed(o);
+}
+
+static void on_choice(GObject *dd, GParamSpec *ps, gpointer data) {
+	(void)ps;
+	const Option *o = data;
+	char **ids, **labels;
+	settings_choices(o, &ids, &labels);
+	guint i = gtk_drop_down_get_selected(GTK_DROP_DOWN(dd));
+	if (i < g_strv_length(ids)) {
+		g_key_file_set_string(app.kf, o->group, o->key, ids[i]);
+		if (is_key(o, "wallpaper", "palette"))
+			set_palette_source("preset");
+		if (is_key(o, "wallpaper", "generated")) {
+			update_file_label();
+			ensure_wallpaper();
+		}
+		update_dependents();
+		changed(o);
+	}
+	g_strfreev(ids);
+	g_strfreev(labels);
+}
+
+static GdkRGBA parse_hex(const char *hex) {
+	GdkRGBA c = {0, 0, 0, 1};
+	size_t n = strlen(hex);
+	if (n == 9) { // gdk_rgba_parse doesn't take #rrggbbaa in GTK 4.8
+		g_autofree char *rgb = g_strndup(hex, 7);
+		gdk_rgba_parse(&c, rgb);
+		c.alpha = g_ascii_strtoull(hex + 7, NULL, 16) / 255.0;
+	} else {
+		gdk_rgba_parse(&c, hex);
+	}
+	return c;
+}
+
+/// A row: title (+ subtitle) on the left, `control` on the right.
+static GtkWidget *make_row(const char *title, const char *subtitle, GtkWidget *control) {
+	GtkWidget *row = gtk_list_box_row_new();
+	gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), FALSE);
+	GtkWidget *h = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+	GtkWidget *v = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+	gtk_widget_set_hexpand(v, TRUE);
+	gtk_widget_set_valign(v, GTK_ALIGN_CENTER);
+	GtkWidget *t = gtk_label_new(title);
+	gtk_label_set_xalign(GTK_LABEL(t), 0);
+	gtk_label_set_wrap(GTK_LABEL(t), TRUE);
+	gtk_box_append(GTK_BOX(v), t);
+	if (subtitle) {
+		GtkWidget *s = gtk_label_new(subtitle);
+		gtk_label_set_xalign(GTK_LABEL(s), 0);
+		gtk_label_set_wrap(GTK_LABEL(s), TRUE);
+		gtk_widget_add_css_class(s, "subtitle");
+		gtk_box_append(GTK_BOX(v), s);
+	}
+	gtk_box_append(GTK_BOX(h), v);
+	if (control) {
+		gtk_widget_set_valign(control, GTK_ALIGN_CENTER);
+		gtk_box_append(GTK_BOX(h), control);
+	}
+	gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), h);
+	return row;
+}
+
+static GtkWidget *option_row(const Option *o) {
+	GtkWidget *control = NULL;
+	switch (o->type) {
+	case OPT_BOOL:
+		control = gtk_switch_new();
+		gtk_switch_set_active(GTK_SWITCH(control), settings_get_bool(app.kf, o->group, o->key));
+		g_signal_connect(control, "notify::active", G_CALLBACK(on_switch), (gpointer)o);
+		break;
+	case OPT_INT:
+	case OPT_DOUBLE: {
+		GtkWidget *spin = gtk_spin_button_new_with_range(o->min, o->max, o->step);
+		gtk_spin_button_set_digits(GTK_SPIN_BUTTON(spin), o->type == OPT_INT ? 0 : 2);
+		gtk_spin_button_set_value(GTK_SPIN_BUTTON(spin), o->type == OPT_INT ? settings_get_int(app.kf, o->group, o->key)
+																			 : settings_get_double(app.kf, o->group, o->key));
+		g_signal_connect(spin, "value-changed", G_CALLBACK(on_spin), (gpointer)o);
+		control = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+		gtk_box_append(GTK_BOX(control), spin);
+		if (o->unit) {
+			GtkWidget *u = gtk_label_new(o->unit);
+			gtk_widget_add_css_class(u, "dim-label");
+			gtk_box_append(GTK_BOX(control), u);
+		}
+		break;
+	}
+	case OPT_CHOICE: {
+		char **ids, **labels;
+		settings_choices(o, &ids, &labels);
+		control = gtk_drop_down_new_from_strings((const char *const *)labels);
+		g_autofree char *cur = settings_get_string(app.kf, o->group, o->key);
+		for (guint i = 0; ids[i]; i++)
+			if (!g_strcmp0(ids[i], cur))
+				gtk_drop_down_set_selected(GTK_DROP_DOWN(control), i);
+		g_signal_connect(control, "notify::selected", G_CALLBACK(on_choice), (gpointer)o);
+		if (is_key(o, "wallpaper", "palette-source"))
+			pal_source_dd = control;
+		if (is_key(o, "wallpaper", "generated"))
+			generated_dd = control;
+		g_strfreev(ids);
+		g_strfreev(labels);
+		break;
+	}
+	case OPT_COLOR: {
+		g_autofree char *hex = settings_get_string(app.kf, o->group, o->key);
+		GdkRGBA c = parse_hex(hex ? hex : o->def);
+		control = gtk_color_button_new_with_rgba(&c);
+		gtk_color_chooser_set_use_alpha(GTK_COLOR_CHOOSER(control), TRUE);
+		g_signal_connect(control, "notify::rgba", G_CALLBACK(on_color), (gpointer)o);
+		break;
+	}
+	}
+	GtkWidget *row = make_row(o->label, o->subtitle, control);
+	if (o->depends && strchr(o->depends, '=')) {
+		add_rule(row, o->depends);
+	} else if (o->depends) {
+		g_auto(GStrv) parts = g_strsplit(o->depends, ".", 2);
+		RowDep *d = g_new0(RowDep, 1);
+		d->row = row;
+		d->on = settings_find(parts[0], parts[1]);
+		if (d->on)
+			g_ptr_array_add(app.dependents, d);
+		else
+			g_free(d);
+	}
+	return row;
+}
+
+static GtkWidget *new_list(void) {
+	GtkWidget *list = gtk_list_box_new();
+	gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_NONE);
+	gtk_widget_add_css_class(list, "lnome-list");
+	return list;
+}
+
+static GtkWidget *add_heading(GtkWidget *page, const char *text) {
+	GtkWidget *h = gtk_label_new(text);
+	gtk_label_set_xalign(GTK_LABEL(h), 0);
+	gtk_widget_add_css_class(h, "lnome-heading");
+	gtk_box_append(GTK_BOX(page), h);
+	return h;
+}
+
+// Its heading hides with the list when none of the list's rows are shown.
+static void track_section(GtkWidget *list, GtkWidget *heading) {
+	g_object_set_data(G_OBJECT(list), "heading", heading);
+	g_ptr_array_add(app.sections, list);
+}
+
+/// A scrollable page column, centred like GNOME Settings'.
+static GtkWidget *new_page(GtkWidget **column) {
+	GtkWidget *scroll = gtk_scrolled_window_new();
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	*column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_widget_add_css_class(*column, "lnome-page");
+	gtk_widget_set_halign(*column, GTK_ALIGN_CENTER);
+	gtk_widget_set_size_request(*column, 560, -1);
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), *column);
+	return scroll;
+}
+
+static void options_into(GtkWidget *column, const char *group) {
+	const char *section = NULL;
+	GtkWidget *list = NULL;
+	for (size_t i = 0; i < N_OPTIONS; i++) {
+		const Option *o = &OPTIONS[i];
+		if (strcmp(o->group, group))
+			continue;
+		if (!section || strcmp(section, o->section)) {
+			section = o->section;
+			GtkWidget *h = add_heading(column, section);
+			list = new_list();
+			gtk_box_append(GTK_BOX(column), list);
+			track_section(list, h);
+		}
+		gtk_list_box_append(GTK_LIST_BOX(list), option_row(o));
+	}
+}
+
+static GtkWidget *options_page(const char *group) {
+	GtkWidget *column;
+	GtkWidget *scroll = new_page(&column);
+	options_into(column, group);
+	return scroll;
+}
+
+// ---- Appearance: lnome's theme, GNOME's keys ---------------------------------------------------
+// The theme (lnome-common/theme.h, FHI's file format) colours lnome-shell, lnome's dialogs, niri's
+// focus ring (settings.kdl), this window and, while "Use in FHI too" is on, FHI (its settings.ini).
+// Picking one also sets GNOME's dark style to match.
+//
+// The builder (Colours) edits the theme in use. A preset (or a theme from FHI's folder) is first
+// copied into ~/.config/lnome/themes as "My <name>", so presets never change; the user's own
+// themes are edited in place. Every edit is saved at once: lnome-shell redraws, FHI follows.
+
+enum { TB_PANEL, TB_BG, TB_FG, TB_ACCENT, TB_RED, TB_COLORS };
+static const char *const TB_KEYS[TB_COLORS] = {"panel_bg", "window_bg", "window_fg", "accent", "remove"};
+
+static struct {
+	GtkCssProvider *css;
+	GPtrArray *themes;   // LnomeTheme*, in the order of the drop-down
+	GtkWidget *picker;   // the drop-down
+	GtkWidget *dark;     // the Dark style switch
+	GSettings *iface;
+	GtkWidget *color[TB_COLORS];
+	GtkWidget *opacity, *radius, *scheme, *name, *delete_row, *copy_note;
+	gboolean syncing;    // widgets being set from the theme, not edited
+	guint name_id, fhi_id;
+} th;
+
+static char *user_theme_dir(void) {
+	return g_build_filename(g_get_user_config_dir(), "lnome", "themes", NULL);
+}
+
+static char *current_theme_id(void) {
+	char *id = g_key_file_get_string(app.kf, "appearance", "theme", NULL);
+	if (!id || !*id) {
+		g_free(id);
+		id = g_strdup(LNOME_THEME_DEFAULT);
+	}
+	return id;
+}
+
+// One of the user's own lnome themes (edited in place)?
+static gboolean is_user_theme(const char *path) {
+	if (!path)
+		return FALSE;
+	g_autofree char *dir = user_theme_dir();
+	g_autofree char *parent = g_path_get_dirname(path);
+	return !g_strcmp0(dir, parent);
+}
+
+// "Use in FHI too": on unless switched off.
+static gboolean fhi_follows(void) {
+	GError *e = NULL;
+	gboolean v = g_key_file_get_boolean(app.kf, "appearance", "fhi", &e);
+	if (e) {
+		g_error_free(e);
+		return TRUE;
+	}
+	return v;
+}
+
+static gboolean do_sync_fhi(gpointer data) {
+	(void)data;
+	th.fhi_id = 0;
+	if (!fhi_follows())
+		return G_SOURCE_REMOVE;
+	g_autofree char *id = current_theme_id();
+	LnomeTheme t;
+	lnome_theme_load(&t, id);
+	g_autoptr(GError) err = NULL;
+	if (!settings_sync_fhi(t.id, t.path, &err))
+		g_warning("FHI's settings: %s", err ? err->message : "not written");
+	lnome_theme_clear(&t);
+	return G_SOURCE_REMOVE;
+}
+
+// This window in theme `id` (from app.kf, so before it's saved too).
+static void apply_theme(void) {
+	g_autofree char *id = current_theme_id();
+	LnomeTheme t;
+	lnome_theme_load(&t, id);
+	g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", t.dark, NULL);
+	g_autofree char *css = lnome_theme_gtk_css(&t);
+	if (!th.css) {
+		th.css = gtk_css_provider_new();
+		// Under the window's own CSS (APPLICATION), above GTK's theme.
+		gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(th.css),
+			GTK_STYLE_PROVIDER_PRIORITY_APPLICATION - 1);
+	}
+	gtk_css_provider_load_from_data(th.css, css, -1);
+	lnome_theme_clear(&t);
+}
+
+// After any theme change: this window, settings.ini (lnome-shell and niri follow it), FHI.
+static void theme_applied(void) {
+	apply_theme();
+	if (app.save_id)
+		g_source_remove(app.save_id);
+	app.save_id = g_timeout_add(250, do_save, NULL);
+	if (th.fhi_id)
+		g_source_remove(th.fhi_id);
+	th.fhi_id = g_timeout_add(300, do_sync_fhi, NULL);
+}
+
+// GNOME's dark style (other apps) to match the theme.
+static void match_gnome_style(gboolean dark) {
+	if (th.iface)
+		g_settings_set_string(th.iface, "color-scheme", dark ? "prefer-dark" : "default");
+	if (th.dark)
+		gtk_switch_set_active(GTK_SWITCH(th.dark), dark);
+}
+
+// The drop-down from the theme files again (after a copy, rename or delete).
+static void picker_refresh(void) {
+	if (!th.picker)
+		return;
+	g_autofree char *cur = current_theme_id();
+	if (th.themes)
+		g_ptr_array_unref(th.themes);
+	th.themes = lnome_theme_list();
+	GtkStringList *names = gtk_string_list_new(NULL);
+	guint sel = GTK_INVALID_LIST_POSITION;
+	for (guint i = 0; i < th.themes->len; i++) {
+		const LnomeTheme *t = g_ptr_array_index(th.themes, i);
+		gtk_string_list_append(names, t->name);
+		if (!g_strcmp0(t->id, cur))
+			sel = i;
+	}
+	th.syncing = TRUE;
+	gtk_drop_down_set_model(GTK_DROP_DOWN(th.picker), G_LIST_MODEL(names));
+	gtk_drop_down_set_selected(GTK_DROP_DOWN(th.picker), sel);
+	th.syncing = FALSE;
+	g_object_unref(names);
+}
+
+// The builder's rows show the theme in use.
+static void theme_to_widgets(void) {
+	if (!th.name)
+		return;
+	g_autofree char *id = current_theme_id();
+	LnomeTheme t;
+	lnome_theme_load(&t, id);
+	const guint8 *c[TB_COLORS] = {t.panel, t.bg, t.fg, t.accent, t.red};
+	th.syncing = TRUE;
+	for (int i = 0; i < TB_COLORS; i++) {
+		GdkRGBA rgba = {c[i][0] / 255.0, c[i][1] / 255.0, c[i][2] / 255.0, 1};
+		gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(th.color[i]), &rgba);
+	}
+	gtk_spin_button_set_value(GTK_SPIN_BUTTON(th.opacity), t.opacity);
+	gtk_spin_button_set_value(GTK_SPIN_BUTTON(th.radius), t.radius >= 0 ? t.radius : 8);
+	gtk_drop_down_set_selected(GTK_DROP_DOWN(th.scheme), t.dark ? 0 : 1);
+	gtk_editable_set_text(GTK_EDITABLE(th.name), t.name);
+	gboolean own = is_user_theme(t.path);
+	gtk_widget_set_visible(th.delete_row, own);
+	gtk_widget_set_visible(th.copy_note, !own);
+	th.syncing = FALSE;
+	lnome_theme_clear(&t);
+}
+
+// The file edits go to: the theme in use if it's the user's own, else a new copy of it ("my-nord").
+static char *editable_theme_path(void) {
+	g_autofree char *id = current_theme_id();
+	LnomeTheme t;
+	lnome_theme_load(&t, id);
+	if (is_user_theme(t.path)) {
+		char *p = g_strdup(t.path);
+		lnome_theme_clear(&t);
+		return p;
+	}
+	g_autofree char *dir = user_theme_dir();
+	g_mkdir_with_parents(dir, 0755);
+	char *path = NULL;
+	g_autofree char *new_id = NULL;
+	for (int n = 1;; n++) {
+		g_free(new_id);
+		new_id = n == 1 ? g_strdup_printf("my-%s", t.id) : g_strdup_printf("my-%s-%d", t.id, n);
+		LnomeTheme other;
+		gboolean taken = lnome_theme_load(&other, new_id);
+		lnome_theme_clear(&other);
+		if (!taken)
+			break;
+	}
+	g_autofree char *file = g_strconcat(new_id, ".ini", NULL);
+	path = g_build_filename(dir, file, NULL);
+	// Everything the original has (FHI's terminal colours too); the edited keys are set after this.
+	g_autoptr(GKeyFile) kf = g_key_file_new();
+	if (t.path)
+		g_key_file_load_from_file(kf, t.path, G_KEY_FILE_KEEP_COMMENTS, NULL);
+	g_autofree char *name = g_strdup_printf("My %s", t.name);
+	g_key_file_set_string(kf, "theme", "name", name);
+	g_key_file_save_to_file(kf, path, NULL);
+	g_key_file_set_string(app.kf, "appearance", "theme", new_id);
+	lnome_theme_clear(&t);
+	picker_refresh();
+	return path;
+}
+
+// A colour, see-through, corners or style changed: all of them into the theme file.
+static void builder_write(void) {
+	if (th.syncing)
+		return;
+	g_autofree char *path = editable_theme_path();
+	g_autoptr(GKeyFile) kf = g_key_file_new();
+	g_key_file_load_from_file(kf, path, G_KEY_FILE_KEEP_COMMENTS, NULL);
+	for (int i = 0; i < TB_COLORS; i++) {
+		GdkRGBA c;
+		gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(th.color[i]), &c);
+		guint8 rgb[3] = {(guint8)(c.red * 255 + 0.5), (guint8)(c.green * 255 + 0.5), (guint8)(c.blue * 255 + 0.5)};
+		char hex[8];
+		lnome_theme_hex(rgb, hex);
+		g_key_file_set_string(kf, "theme", TB_KEYS[i], hex);
+	}
+	gboolean dark = gtk_drop_down_get_selected(GTK_DROP_DOWN(th.scheme)) == 0;
+	g_key_file_set_string(kf, "theme", "scheme", dark ? "dark" : "light");
+	g_key_file_set_integer(kf, "theme", "radius", gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(th.radius)));
+	int op = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(th.opacity));
+	if (op >= 100)
+		g_key_file_remove_key(kf, "theme", "opacity", NULL);
+	else
+		g_key_file_set_integer(kf, "theme", "opacity", op);
+	g_autoptr(GError) err = NULL;
+	if (!g_key_file_save_to_file(kf, path, &err))
+		g_warning("theme %s: %s", path, err->message);
+	theme_to_widgets();
+	match_gnome_style(dark);
+	theme_applied();
+}
+
+static void on_builder_color(GObject *o, GParamSpec *ps, gpointer data) {
+	(void)o, (void)ps, (void)data;
+	builder_write();
+}
+
+static void on_builder_spin(GtkSpinButton *s, gpointer data) {
+	(void)s, (void)data;
+	builder_write();
+}
+
+static gboolean name_commit(gpointer data) {
+	(void)data;
+	th.name_id = 0;
+	g_autofree char *name = g_strstrip(g_strdup(gtk_editable_get_text(GTK_EDITABLE(th.name))));
+	if (!*name)
+		return G_SOURCE_REMOVE;
+	g_autofree char *path = editable_theme_path();
+	g_autoptr(GKeyFile) kf = g_key_file_new();
+	g_key_file_load_from_file(kf, path, G_KEY_FILE_KEEP_COMMENTS, NULL);
+	g_key_file_set_string(kf, "theme", "name", name);
+	g_key_file_save_to_file(kf, path, NULL);
+	picker_refresh();
+	th.syncing = TRUE; // the copy note and Delete row; keep the text as typed
+	gtk_widget_set_visible(th.delete_row, TRUE);
+	gtk_widget_set_visible(th.copy_note, FALSE);
+	th.syncing = FALSE;
+	theme_applied();
+	return G_SOURCE_REMOVE;
+}
+
+static void on_builder_name(GtkEditable *e, gpointer data) {
+	(void)e, (void)data;
+	if (th.syncing)
+		return;
+	if (th.name_id)
+		g_source_remove(th.name_id);
+	th.name_id = g_timeout_add(700, name_commit, NULL);
+}
+
+static void on_theme_delete(GtkButton *b, gpointer data) {
+	(void)b, (void)data;
+	g_autofree char *id = current_theme_id();
+	LnomeTheme t;
+	lnome_theme_load(&t, id);
+	if (is_user_theme(t.path) && g_unlink(t.path) != 0)
+		g_warning("cannot delete %s: %s", t.path, g_strerror(errno));
+	lnome_theme_clear(&t);
+	g_key_file_set_string(app.kf, "appearance", "theme", LNOME_THEME_DEFAULT);
+	picker_refresh();
+	theme_to_widgets();
+	match_gnome_style(TRUE);
+	theme_applied();
+}
+
+static void on_fhi_follow(GObject *sw, GParamSpec *ps, gpointer data) {
+	(void)ps, (void)data;
+	if (th.syncing)
+		return;
+	g_key_file_set_boolean(app.kf, "appearance", "fhi", gtk_switch_get_active(GTK_SWITCH(sw)));
+	theme_applied();
+}
+
+static void on_theme(GObject *dd, GParamSpec *ps, gpointer data) {
+	(void)ps;
+	(void)data;
+	if (th.syncing)
+		return;
+	guint i = gtk_drop_down_get_selected(GTK_DROP_DOWN(dd));
+	if (!th.themes || i >= th.themes->len)
+		return;
+	const LnomeTheme *t = g_ptr_array_index(th.themes, i);
+	g_autofree char *cur = current_theme_id();
+	if (!g_strcmp0(cur, t->id))
+		return;
+	g_key_file_set_string(app.kf, "appearance", "theme", t->id);
+	gboolean dark = t->dark;
+	theme_to_widgets();
+	match_gnome_style(dark);
+	theme_applied();
+}
+
+static void on_themes_folder(GtkButton *b, gpointer data) {
+	(void)data;
+	g_autofree char *dir = g_build_filename(g_get_user_config_dir(), "lnome", "themes", NULL);
+	g_mkdir_with_parents(dir, 0755);
+	g_autofree char *uri = g_filename_to_uri(dir, NULL, NULL);
+	gtk_show_uri(GTK_WINDOW(gtk_widget_get_root(GTK_WIDGET(b))), uri, GDK_CURRENT_TIME);
+}
+
+static void on_dark(GObject *sw, GParamSpec *ps, gpointer data) {
+	(void)ps;
+	GSettings *gs = data;
+	g_settings_set_string(gs, "color-scheme", gtk_switch_get_active(GTK_SWITCH(sw)) ? "prefer-dark" : "default");
+}
+
+// ---- Wallpaper ------------------------------------------------------------------------------
+// lnome-wallpaper watches settings.ini, so changes apply by themselves; this page only makes
+// sure it runs (it exits quietly if it already does) and shows what it costs.
+
+static struct {
+	GtkWidget *file_label;
+	GtkWidget *cost;
+	guint64 wp_ticks, niri_ticks;
+	int wp_pid, niri_pid;
+	gint64 when;
+} wp;
+
+static void ensure_wallpaper(void) {
+	// The old swaybg-based wallpaper (before lnome-wallpaper) would sit on top.
+	const char *pk[] = {"pkill", "-x", "swaybg", NULL};
+	g_spawn_sync(NULL, (char **)pk, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
+		NULL, NULL, NULL, NULL, NULL, NULL);
+	const char *argv[] = {"setsid", "-f", "lnome-wallpaper", NULL};
+	spawn_detached(argv);
+}
+
+static void update_file_label(void) {
+	g_autofree char *file = g_key_file_get_string(app.kf, "wallpaper", "file", NULL);
+	g_autofree char *gen = g_key_file_get_string(app.kf, "wallpaper", "generated", NULL);
+	const Option *go = settings_find("wallpaper", "generated");
+	if (go && gen && *gen && g_strcmp0(gen, "none")) {
+		char **ids, **labels;
+		settings_choices(go, &ids, &labels);
+		for (guint i = 0; ids[i]; i++)
+			if (!g_strcmp0(ids[i], gen)) {
+				g_autofree char *t = g_strdup_printf("%s (generated)", labels[i]);
+				gtk_label_set_text(GTK_LABEL(wp.file_label), t);
+			}
+		g_strfreev(ids);
+		g_strfreev(labels);
+	} else if (file && *file) {
+		g_autofree char *base = g_path_get_basename(file);
+		gtk_label_set_text(GTK_LABEL(wp.file_label), base);
+	} else {
+		gtk_label_set_text(GTK_LABEL(wp.file_label), "GNOME's wallpaper");
+	}
+}
+
+static void set_wallpaper_file(const char *path) {
+	g_key_file_set_string(app.kf, "wallpaper", "generated", "none");
+	if (generated_dd)
+		gtk_drop_down_set_selected(GTK_DROP_DOWN(generated_dd), 0);
+	update_dependents();
+	if (path)
+		g_key_file_set_string(app.kf, "wallpaper", "file", path);
+	else
+		g_key_file_remove_key(app.kf, "wallpaper", "file", NULL);
+	update_file_label();
+	changed(settings_find("wallpaper", "style"));
+	ensure_wallpaper();
+}
+
+static void on_wallpaper_chosen(GtkNativeDialog *d, int response, gpointer _) {
+	if (response == GTK_RESPONSE_ACCEPT) {
+		g_autoptr(GFile) f = gtk_file_chooser_get_file(GTK_FILE_CHOOSER(d));
+		g_autofree char *path = g_file_get_path(f);
+		if (path)
+			set_wallpaper_file(path);
+	}
+	g_object_unref(d);
+}
+
+static void on_choose_wallpaper(GtkButton *b, gpointer _) {
+	(void)b;
+	GtkFileChooserNative *d = gtk_file_chooser_native_new("Choose a Picture or Video", app.window,
+		GTK_FILE_CHOOSER_ACTION_OPEN, "_Choose", "_Cancel");
+	GtkFileFilter *f = gtk_file_filter_new();
+	gtk_file_filter_set_name(f, "Pictures, animations and videos");
+	gtk_file_filter_add_mime_type(f, "image/*");
+	gtk_file_filter_add_mime_type(f, "video/*");
+	gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(d), f);
+	g_object_unref(f);
+	g_signal_connect(d, "response", G_CALLBACK(on_wallpaper_chosen), NULL);
+	gtk_native_dialog_show(GTK_NATIVE_DIALOG(d));
+}
+
+static void on_use_gnome_wallpaper(GtkButton *b, gpointer _) {
+	set_wallpaper_file(NULL);
+}
+
+// A process of ours by name (for niri: the session one).
+static int find_pid(const char *comm) {
+	GDir *d = g_dir_open("/proc", 0, NULL);
+	if (!d)
+		return 0;
+	int found = 0;
+	const char *n;
+	while ((n = g_dir_read_name(d))) {
+		if (!g_ascii_isdigit(n[0]))
+			continue;
+		g_autofree char *p = g_build_filename("/proc", n, "comm", NULL);
+		g_autofree char *c = NULL;
+		if (!g_file_get_contents(p, &c, NULL, NULL) || strcmp(g_strchomp(c), comm))
+			continue;
+		GStatBuf st;
+		g_autofree char *dir = g_build_filename("/proc", n, NULL);
+		if (g_stat(dir, &st) != 0 || st.st_uid != getuid())
+			continue;
+		found = atoi(n);
+		g_autofree char *cp = g_build_filename("/proc", n, "cmdline", NULL);
+		g_autofree char *cmd = NULL;
+		gsize len = 0;
+		if (g_file_get_contents(cp, &cmd, &len, NULL) && memmem(cmd, len, "--session", 9))
+			break;
+	}
+	g_dir_close(d);
+	return found;
+}
+
+static guint64 proc_ticks(int pid) {
+	g_autofree char *p = g_strdup_printf("/proc/%d/stat", pid);
+	g_autofree char *s = NULL;
+	if (!pid || !g_file_get_contents(p, &s, NULL, NULL))
+		return 0;
+	const char *rest = strrchr(s, ')'); // the name can contain spaces
+	if (!rest)
+		return 0;
+	g_auto(GStrv) f = g_strsplit(rest + 2, " ", 0);
+	if (g_strv_length(f) < 13)
+		return 0;
+	return g_ascii_strtoull(f[11], NULL, 10) + g_ascii_strtoull(f[12], NULL, 10); // utime + stime
+}
+
+static long proc_rss_mb(int pid) {
+	g_autofree char *p = g_strdup_printf("/proc/%d/status", pid);
+	g_autofree char *s = NULL;
+	if (!g_file_get_contents(p, &s, NULL, NULL))
+		return 0;
+	const char *r = strstr(s, "VmRSS:");
+	return r ? atol(r + 6) / 1024 : 0;
+}
+
+static gboolean update_cost(gpointer _) {
+	if (!wp.cost || !gtk_widget_get_mapped(wp.cost))
+		return G_SOURCE_CONTINUE;
+	int wpid = find_pid("lnome-wallpaper"), npid = find_pid("niri");
+	guint64 wt = proc_ticks(wpid), nt = proc_ticks(npid);
+	gint64 now = g_get_monotonic_time();
+	double secs = (now - wp.when) / 1e6, hz = (double)sysconf(_SC_CLK_TCK);
+	if (!wpid) {
+		gtk_label_set_text(GTK_LABEL(wp.cost), "lnome-wallpaper isn't running");
+	} else if (wpid == wp.wp_pid && npid == wp.niri_pid && secs > 0.5) {
+		double wcpu = 100.0 * (double)(wt - wp.wp_ticks) / hz / secs;
+		double ncpu = 100.0 * (double)(nt - wp.niri_ticks) / hz / secs;
+		g_autofree char *t = g_strdup_printf("Wallpaper: %.1f%% CPU, %ld MB memory\n"
+						     "Compositor (niri, everything it draws): %.1f%% CPU\n"
+						     "Percent of one CPU core, measured over the last 2 seconds.",
+			wcpu, proc_rss_mb(wpid), ncpu);
+		gtk_label_set_text(GTK_LABEL(wp.cost), t);
+	} else {
+		gtk_label_set_text(GTK_LABEL(wp.cost), "Measuring…");
+	}
+	wp.wp_pid = wpid, wp.niri_pid = npid, wp.wp_ticks = wt, wp.niri_ticks = nt, wp.when = now;
+	return G_SOURCE_CONTINUE;
+}
+
+// "My palette": colour swatches saved as [wallpaper] custom-palette = #rrggbb;#rrggbb;…
+static struct {
+	GtkWidget *flow;
+	GtkWidget *status;
+} pe;
+
+static void palette_save(void) {
+	GString *s = g_string_new(NULL);
+	for (GtkWidget *c = gtk_widget_get_first_child(pe.flow); c; c = gtk_widget_get_next_sibling(c)) {
+		GtkWidget *btn = gtk_flow_box_child_get_child(GTK_FLOW_BOX_CHILD(c));
+		GdkRGBA rgba;
+		gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(btn), &rgba);
+		g_string_append_printf(s, "%s#%02x%02x%02x", s->len ? ";" : "", (int)(rgba.red * 255 + 0.5),
+			(int)(rgba.green * 255 + 0.5), (int)(rgba.blue * 255 + 0.5));
+	}
+	if (s->len)
+		g_key_file_set_string(app.kf, "wallpaper", "custom-palette", s->str);
+	else
+		g_key_file_remove_key(app.kf, "wallpaper", "custom-palette", NULL);
+	g_string_free(s, TRUE);
+	set_palette_source("custom");
+	changed(settings_find("wallpaper", "palette-source"));
+}
+
+static void on_swatch(GObject *b, GParamSpec *ps, gpointer _) {
+	palette_save();
+}
+
+static void palette_add(const char *hex) {
+	GdkRGBA c = parse_hex(hex);
+	GtkWidget *b = gtk_color_button_new_with_rgba(&c);
+	gtk_color_chooser_set_use_alpha(GTK_COLOR_CHOOSER(b), FALSE);
+	g_signal_connect(b, "notify::rgba", G_CALLBACK(on_swatch), NULL);
+	gtk_flow_box_append(GTK_FLOW_BOX(pe.flow), b);
+}
+
+static void palette_fill(const char *list) {
+	GtkWidget *c;
+	while ((c = gtk_widget_get_first_child(pe.flow)))
+		gtk_flow_box_remove(GTK_FLOW_BOX(pe.flow), c);
+	g_auto(GStrv) parts = g_strsplit_set(list ? list : "", ";, \n", -1);
+	for (char **p = parts; *p; p++)
+		if (strlen(*p) == 7 && (*p)[0] == '#')
+			palette_add(*p);
+}
+
+static void on_palette_add(GtkButton *b, gpointer _) {
+	GtkWidget *last = gtk_widget_get_last_child(pe.flow);
+	g_autofree char *hex = g_strdup("#808080");
+	if (last) { // a lighter take on the last colour, to edit from
+		GdkRGBA c;
+		gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(gtk_flow_box_child_get_child(GTK_FLOW_BOX_CHILD(last))), &c);
+		g_free(hex);
+		hex = g_strdup_printf("#%02x%02x%02x", (int)(c.red * 191 + 64), (int)(c.green * 191 + 64), (int)(c.blue * 191 + 64));
+	}
+	palette_add(hex);
+	palette_save();
+}
+
+static void on_palette_remove(GtkButton *b, gpointer _) {
+	GtkWidget *last = gtk_widget_get_last_child(pe.flow);
+	if (last) {
+		gtk_flow_box_remove(GTK_FLOW_BOX(pe.flow), last);
+		palette_save();
+	}
+}
+
+static void on_palette_from_auto(GtkButton *b, gpointer _) {
+	// lnome-wallpaper writes the last palette it built from a picture here.
+	g_autofree char *path = g_build_filename(g_get_user_state_dir(), "lnome", "wallpaper", "palette-auto.txt", NULL);
+	g_autofree char *list = NULL;
+	if (!g_file_get_contents(path, &list, NULL, NULL)) {
+		gtk_label_set_text(GTK_LABEL(pe.status),
+			"No automatic palette yet: pick \"The picture itself\" with Dithered style first.");
+		return;
+	}
+	palette_fill(list);
+	palette_save();
+	gtk_label_set_text(GTK_LABEL(pe.status), "Copied. Click a colour to change it.");
+}
+
+static void palette_editor(GtkWidget *column) {
+	GtkWidget *h = add_heading(column, "My palette");
+	GtkWidget *list = new_list();
+	gtk_box_append(GTK_BOX(column), list);
+	track_section(list, h);
+
+	GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+	GtkWidget *from = gtk_button_new_with_label("Copy the automatic palette");
+	g_signal_connect(from, "clicked", G_CALLBACK(on_palette_from_auto), NULL);
+	GtkWidget *add = gtk_button_new_from_icon_name("list-add-symbolic");
+	gtk_widget_set_tooltip_text(add, "Add a colour");
+	g_signal_connect(add, "clicked", G_CALLBACK(on_palette_add), NULL);
+	GtkWidget *rm = gtk_button_new_from_icon_name("list-remove-symbolic");
+	gtk_widget_set_tooltip_text(rm, "Remove the last colour");
+	g_signal_connect(rm, "clicked", G_CALLBACK(on_palette_remove), NULL);
+	gtk_box_append(GTK_BOX(buttons), from);
+	gtk_box_append(GTK_BOX(buttons), rm);
+	gtk_box_append(GTK_BOX(buttons), add);
+	pe.status = gtk_label_new(NULL);
+	gtk_widget_add_css_class(pe.status, "dim-label");
+	gtk_label_set_wrap(GTK_LABEL(pe.status), TRUE);
+	gtk_label_set_xalign(GTK_LABEL(pe.status), 0);
+	GtkWidget *row = make_row("Colours", "Editing these switches \"Colours from\" to My palette. Click a colour to change it", buttons);
+	gtk_list_box_append(GTK_LIST_BOX(list), row);
+	add_rule(row, "wallpaper.style=dither&wallpaper.palette-source=custom|wallpaper.style=ascii&wallpaper.ascii-color=palette&wallpaper.palette-source=custom");
+
+	pe.flow = gtk_flow_box_new();
+	gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(pe.flow), GTK_SELECTION_NONE);
+	gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(pe.flow), 16);
+	gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(pe.flow), 4);
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+	gtk_widget_set_margin_start(box, 12), gtk_widget_set_margin_end(box, 12);
+	gtk_widget_set_margin_top(box, 6), gtk_widget_set_margin_bottom(box, 6);
+	gtk_box_append(GTK_BOX(box), pe.flow);
+	gtk_box_append(GTK_BOX(box), pe.status);
+	GtkWidget *frow = gtk_list_box_row_new();
+	gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(frow), FALSE);
+	gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(frow), box);
+	gtk_list_box_append(GTK_LIST_BOX(list), frow);
+	add_rule(frow, "wallpaper.style=dither&wallpaper.palette-source=custom|wallpaper.style=ascii&wallpaper.ascii-color=palette&wallpaper.palette-source=custom");
+
+	g_autofree char *cur = g_key_file_get_string(app.kf, "wallpaper", "custom-palette", NULL);
+	palette_fill(cur);
+	if (!cur)
+		gtk_label_set_text(GTK_LABEL(pe.status), "Empty: start from the automatic palette, or add colours with +.");
+}
+
+static GtkWidget *wallpaper_page(void) {
+	GtkWidget *column;
+	GtkWidget *scroll = new_page(&column);
+
+	add_heading(column, "Picture");
+	GtkWidget *list = new_list();
+	gtk_box_append(GTK_BOX(column), list);
+	GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+	GtkWidget *choose = gtk_button_new_with_label("Choose…");
+	g_signal_connect(choose, "clicked", G_CALLBACK(on_choose_wallpaper), NULL);
+	GtkWidget *gnome = gtk_button_new_with_label("Use GNOME's");
+	g_signal_connect(gnome, "clicked", G_CALLBACK(on_use_gnome_wallpaper), NULL);
+	gtk_box_append(GTK_BOX(buttons), gnome);
+	gtk_box_append(GTK_BOX(buttons), choose);
+	GtkWidget *row = make_row("Picture, animation or video", "PNG, JPEG, WebP, GIF, MP4, WebM, MKV…", buttons);
+	gtk_list_box_append(GTK_LIST_BOX(list), row);
+	wp.file_label = gtk_label_new(NULL);
+	gtk_label_set_xalign(GTK_LABEL(wp.file_label), 0);
+	gtk_label_set_ellipsize(GTK_LABEL(wp.file_label), PANGO_ELLIPSIZE_MIDDLE);
+	gtk_widget_add_css_class(wp.file_label, "dim-label");
+	gtk_list_box_append(GTK_LIST_BOX(list), make_row("Now showing", NULL, wp.file_label));
+	update_file_label();
+
+	options_into(column, "wallpaper");
+	palette_editor(column);
+
+	add_heading(column, "What it costs");
+	list = new_list();
+	gtk_box_append(GTK_BOX(column), list);
+	wp.cost = gtk_label_new("Measuring…");
+	gtk_label_set_xalign(GTK_LABEL(wp.cost), 0);
+	gtk_label_set_wrap(GTK_LABEL(wp.cost), TRUE);
+	GtkWidget *crow = gtk_list_box_row_new();
+	gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(crow), FALSE);
+	gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(crow), wp.cost);
+	gtk_list_box_append(GTK_LIST_BOX(list), crow);
+	g_timeout_add_seconds(2, update_cost, NULL);
+	return scroll;
+}
+
+static void on_text_scale(GtkSpinButton *spin, gpointer data) {
+	g_settings_set_double(data, "text-scaling-factor", gtk_spin_button_get_value(spin));
+}
+
+static GtkWidget *appearance_page(void) {
+	GtkWidget *column;
+	GtkWidget *scroll = new_page(&column);
+	GSettings *iface = g_settings_new("org.gnome.desktop.interface"); // lives as long as the app
+
+	th.iface = iface;
+	add_heading(column, "Theme");
+	GtkWidget *tlist = new_list();
+	gtk_box_append(GTK_BOX(column), tlist);
+	GtkWidget *dd = th.picker = gtk_drop_down_new(NULL, NULL);
+	gtk_widget_set_valign(dd, GTK_ALIGN_CENTER);
+	picker_refresh();
+	g_signal_connect(dd, "notify::selected", G_CALLBACK(on_theme), NULL);
+	gtk_list_box_append(GTK_LIST_BOX(tlist), make_row("Theme",
+		"Colours of the top bar, dock, pop-ups, lnome's windows and the focus ring. Same files as FHI", dd));
+	g_autofree char *fhi_dir = g_build_filename(g_get_user_config_dir(), "fhi", NULL);
+	g_autofree char *fhi_bin = g_find_program_in_path("FHI");
+	if (fhi_bin || g_file_test(fhi_dir, G_FILE_TEST_IS_DIR)) {
+		GtkWidget *fhi = gtk_switch_new();
+		gtk_widget_set_valign(fhi, GTK_ALIGN_CENTER);
+		gtk_switch_set_active(GTK_SWITCH(fhi), fhi_follows());
+		g_signal_connect(fhi, "notify::active", G_CALLBACK(on_fhi_follow), NULL);
+		gtk_list_box_append(GTK_LIST_BOX(tlist), make_row("Use in FHI too",
+			"FHI windows opened after a change use this theme", fhi));
+	}
+	GtkWidget *folder = gtk_button_new_with_label("Open Folder");
+	gtk_widget_set_valign(folder, GTK_ALIGN_CENTER);
+	g_signal_connect(folder, "clicked", G_CALLBACK(on_themes_folder), NULL);
+	gtk_list_box_append(GTK_LIST_BOX(tlist), make_row("Your themes",
+		"Put .ini theme files in ~/.config/lnome/themes; FHI's from ~/.config/fhi/themes show up too", folder));
+
+	// The theme builder.
+	add_heading(column, "Colours");
+	th.copy_note = gtk_label_new("Changing a preset saves your version as a new theme (\"My …\"); the preset stays as it is.");
+	gtk_label_set_wrap(GTK_LABEL(th.copy_note), TRUE);
+	gtk_label_set_xalign(GTK_LABEL(th.copy_note), 0);
+	gtk_widget_add_css_class(th.copy_note, "dim-label");
+	gtk_widget_set_margin_start(th.copy_note, 4);
+	gtk_widget_set_margin_bottom(th.copy_note, 8);
+	gtk_box_append(GTK_BOX(column), th.copy_note);
+	GtkWidget *blist = new_list();
+	gtk_box_append(GTK_BOX(column), blist);
+	th.name = gtk_entry_new();
+	gtk_widget_set_valign(th.name, GTK_ALIGN_CENTER);
+	gtk_widget_set_size_request(th.name, 220, -1);
+	g_signal_connect(th.name, "changed", G_CALLBACK(on_builder_name), NULL);
+	gtk_list_box_append(GTK_LIST_BOX(blist), make_row("Name", NULL, th.name));
+	static const char *const labels[TB_COLORS][2] = {
+		{"Top bar pills and dock", "The pills' and the dock's background"},
+		{"Pop-ups and windows", "Quick settings, notifications, menus, the app grid's folders, lnome's windows"},
+		{"Text and icons", NULL},
+		{"Accent", "Switches, sliders, selection, default buttons, the focus ring"},
+		{"Alerts", "Destructive buttons and errors"},
+	};
+	for (int i = 0; i < TB_COLORS; i++) {
+		GdkRGBA black = {0, 0, 0, 1};
+		th.color[i] = gtk_color_button_new_with_rgba(&black);
+		gtk_widget_set_valign(th.color[i], GTK_ALIGN_CENTER);
+		g_signal_connect(th.color[i], "notify::rgba", G_CALLBACK(on_builder_color), NULL);
+		gtk_list_box_append(GTK_LIST_BOX(blist), make_row(labels[i][0], labels[i][1], th.color[i]));
+	}
+	th.opacity = gtk_spin_button_new_with_range(20, 100, 5);
+	gtk_widget_set_valign(th.opacity, GTK_ALIGN_CENTER);
+	g_signal_connect(th.opacity, "value-changed", G_CALLBACK(on_builder_spin), NULL);
+	gtk_list_box_append(GTK_LIST_BOX(blist), make_row("Opacity",
+		"Percent; below 100 the pills, dock and pop-ups (and FHI's windows) let the wallpaper through", th.opacity));
+	th.radius = gtk_spin_button_new_with_range(0, 24, 1);
+	gtk_widget_set_valign(th.radius, GTK_ALIGN_CENTER);
+	g_signal_connect(th.radius, "value-changed", G_CALLBACK(on_builder_spin), NULL);
+	gtk_list_box_append(GTK_LIST_BOX(blist), make_row("Corners",
+		"Rounding (px) of lists, buttons and fields in lnome's windows and in FHI", th.radius));
+	const char *const schemes[] = {"Dark", "Light", NULL};
+	th.scheme = gtk_drop_down_new_from_strings(schemes);
+	gtk_widget_set_valign(th.scheme, GTK_ALIGN_CENTER);
+	g_signal_connect(th.scheme, "notify::selected", G_CALLBACK(on_builder_color), NULL);
+	gtk_list_box_append(GTK_LIST_BOX(blist), make_row("Style",
+		"Dark or light apps to go with it (GNOME's dark style)", th.scheme));
+	GtkWidget *del = gtk_button_new_with_label("Delete Theme");
+	gtk_widget_add_css_class(del, "destructive-action");
+	gtk_widget_set_valign(del, GTK_ALIGN_CENTER);
+	g_signal_connect(del, "clicked", G_CALLBACK(on_theme_delete), NULL);
+	th.delete_row = make_row("Delete this theme", "Removes its file; the default theme is used again", del);
+	gtk_list_box_append(GTK_LIST_BOX(blist), th.delete_row);
+	theme_to_widgets();
+
+	add_heading(column, "Style");
+	GtkWidget *list = new_list();
+	gtk_box_append(GTK_BOX(column), list);
+	GtkWidget *dark = th.dark = gtk_switch_new();
+	g_autofree char *scheme = g_settings_get_string(iface, "color-scheme");
+	gtk_switch_set_active(GTK_SWITCH(dark), !g_strcmp0(scheme, "prefer-dark"));
+	g_signal_connect(dark, "notify::active", G_CALLBACK(on_dark), iface);
+	gtk_list_box_append(GTK_LIST_BOX(list), make_row("Dark style", "Apps that follow GNOME's style switch to dark", dark));
+
+	GtkWidget *scale = gtk_spin_button_new_with_range(0.5, 3.0, 0.05);
+	gtk_spin_button_set_digits(GTK_SPIN_BUTTON(scale), 2);
+	gtk_spin_button_set_value(GTK_SPIN_BUTTON(scale), g_settings_get_double(iface, "text-scaling-factor"));
+	g_signal_connect(scale, "value-changed", G_CALLBACK(on_text_scale), iface);
+	gtk_list_box_append(GTK_LIST_BOX(list), make_row("Text size", "Scales the text in apps; 1 = normal", scale));
+
+	return scroll;
+}
+
+// ---- GNOME Settings links -------------------------------------------------------------------
+
+static void on_open_panel(GtkButton *b, gpointer panel) {
+	(void)b;
+	const char *argv[] = {"gnome-control-center", panel, NULL};
+	spawn_detached(argv);
+}
+
+static GtkWidget *gnome_page(void) {
+	static const char *const panels[][3] = {
+		{"Connections", "wifi", "Wi-Fi"},
+		{"Connections", "network", "Network and VPN"},
+		{"Connections", "bluetooth", "Bluetooth"},
+		{"Devices", "display", "Displays"},
+		{"Devices", "sound", "Sound"},
+		{"Devices", "power", "Power"},
+		{"Devices", "keyboard", "Keyboard and shortcuts"},
+		{"Devices", "mouse", "Mouse and touchpad"},
+		{"Devices", "printers", "Printers"},
+		{"Devices", "removable-media", "Removable media"},
+		{"Devices", "color", "Colour profiles"},
+		{"System", "user-accounts", "Users"},
+		{"System", "region", "Region and language"},
+		{"System", "datetime", "Date and time"},
+		{"System", "universal-access", "Accessibility"},
+		{"System", "default-apps", "Default apps"},
+		{"System", "applications", "Apps and permissions"},
+		{"System", "privacy", "Privacy"},
+		{"System", "sharing", "Sharing"},
+		{"System", "online-accounts", "Online accounts"},
+		{"System", "info-overview", "About this computer"},
+	};
+	GtkWidget *column;
+	GtkWidget *scroll = new_page(&column);
+	GtkWidget *note = gtk_label_new("These parts of GNOME work in lnome as they are, so they open in GNOME Settings.");
+	gtk_label_set_wrap(GTK_LABEL(note), TRUE);
+	gtk_label_set_xalign(GTK_LABEL(note), 0);
+	gtk_widget_add_css_class(note, "dim-label");
+	gtk_box_append(GTK_BOX(column), note);
+	const char *section = NULL;
+	GtkWidget *list = NULL;
+	for (size_t i = 0; i < G_N_ELEMENTS(panels); i++) {
+		if (!section || strcmp(section, panels[i][0])) {
+			section = panels[i][0];
+			add_heading(column, section);
+			list = new_list();
+			gtk_box_append(GTK_BOX(column), list);
+		}
+		GtkWidget *open = gtk_button_new_from_icon_name("adw-external-link-symbolic");
+		gtk_widget_set_tooltip_text(open, "Open in GNOME Settings");
+		g_signal_connect(open, "clicked", G_CALLBACK(on_open_panel), (gpointer)panels[i][1]);
+		gtk_list_box_append(GTK_LIST_BOX(list), make_row(panels[i][2], NULL, open));
+	}
+	return scroll;
+}
+
+// ---- window ---------------------------------------------------------------------------------
+
+static const char CSS[] =
+	".lnome-page { padding: 12px 24px 32px 24px; }"
+	".lnome-heading { font-weight: bold; margin: 18px 4px 8px 4px; }"
+	".lnome-list { border-radius: 12px; border: 1px solid alpha(currentColor, 0.12);"
+	"  background-color: alpha(currentColor, 0.04); }"
+	".lnome-list > row { padding: 10px 14px; min-height: 34px;"
+	"  border-bottom: 1px solid alpha(currentColor, 0.08); }"
+	".lnome-list > row:last-child { border-bottom: none; }"
+	".lnome-list > row:first-child { border-top-left-radius: 12px; border-top-right-radius: 12px; }"
+	".lnome-list > row:last-child { border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
+	".subtitle { font-size: smaller; opacity: 0.65; }"
+	".lnome-banner { padding: 8px 16px; background-color: alpha(#e5a50a, 0.25); }"
+	"stacksidebar row { padding: 8px 10px; }";
+
+static void add_page(GtkStack *stack, GtkWidget *page, const char *name, const char *title) {
+	gtk_stack_add_titled(stack, page, name, title);
+}
+
+// --service: started at login, keeps the (hidden, already realized) window, so opening lnome
+// Settings later is only a D-Bus activate + map instead of a cold GTK start.
+static gboolean service_mode;
+static gint64 t0;
+
+// LNOME_SETTINGS_TRACE=1: startup timings on stderr.
+static void trace(const char *what) {
+	if (g_getenv("LNOME_SETTINGS_TRACE"))
+		g_printerr("lnome-settings: %6.1f ms (wall %lld ms) %s\n", (g_get_monotonic_time() - t0) / 1000.0,
+			(long long)(g_get_real_time() / 1000), what);
+}
+
+static void on_painted(GdkFrameClock *clock, gpointer _) {
+	trace("frame painted");
+	g_signal_handlers_disconnect_by_func(clock, on_painted, NULL);
+}
+
+static void on_map(GtkWidget *w, gpointer _) {
+	trace("window mapped");
+	GdkFrameClock *clock = gtk_widget_get_frame_clock(w);
+	if (clock && g_getenv("LNOME_SETTINGS_TRACE"))
+		g_signal_connect(clock, "after-paint", G_CALLBACK(on_painted), NULL);
+}
+
+static void build_window(GtkApplication *gapp) {
+	trace("building window");
+	GtkCssProvider *css = gtk_css_provider_new();
+	gtk_css_provider_load_from_data(css, CSS, -1);
+	gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css),
+		GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+	g_object_unref(css);
+	apply_theme();
+
+	GtkWidget *win = gtk_application_window_new(gapp);
+	app.window = GTK_WINDOW(win);
+	gtk_window_set_title(GTK_WINDOW(win), "lnome Settings");
+	gtk_window_set_default_size(GTK_WINDOW(win), 940, 680);
+	gtk_window_set_icon_name(GTK_WINDOW(win), "preferences-system");
+
+	GtkWidget *stack = gtk_stack_new();
+	gtk_stack_set_transition_type(GTK_STACK(stack), GTK_STACK_TRANSITION_TYPE_CROSSFADE);
+	gtk_stack_set_transition_duration(GTK_STACK(stack), 120);
+	gtk_widget_set_hexpand(stack, TRUE);
+
+	add_page(GTK_STACK(stack), appearance_page(), "appearance", "Appearance");
+	add_page(GTK_STACK(stack), wallpaper_page(), "wallpaper", "Wallpaper");
+	for (size_t i = 0; i < N_PAGES; i++)
+		add_page(GTK_STACK(stack), options_page(PAGES[i].group), PAGES[i].group, PAGES[i].title);
+	add_page(GTK_STACK(stack), gnome_page(), "gnome", "GNOME Settings");
+	update_dependents();
+
+	GtkWidget *sidebar = gtk_stack_sidebar_new();
+	gtk_stack_sidebar_set_stack(GTK_STACK_SIDEBAR(sidebar), GTK_STACK(stack));
+	gtk_widget_set_size_request(sidebar, 210, -1);
+
+	// Banner for problems (generated settings rejected, include missing).
+	app.banner = gtk_revealer_new();
+	GtkWidget *bbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+	gtk_widget_add_css_class(bbox, "lnome-banner");
+	app.banner_label = gtk_label_new(NULL);
+	gtk_label_set_wrap(GTK_LABEL(app.banner_label), TRUE);
+	gtk_label_set_xalign(GTK_LABEL(app.banner_label), 0);
+	gtk_widget_set_hexpand(app.banner_label, TRUE);
+	app.banner_button = gtk_button_new_with_label("Add it");
+	g_signal_connect(app.banner_button, "clicked", G_CALLBACK(on_add_include), NULL);
+	gtk_box_append(GTK_BOX(bbox), app.banner_label);
+	gtk_box_append(GTK_BOX(bbox), app.banner_button);
+	gtk_revealer_set_child(GTK_REVEALER(app.banner), bbox);
+
+	GtkWidget *right = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_box_append(GTK_BOX(right), app.banner);
+	gtk_widget_set_vexpand(stack, TRUE);
+	gtk_box_append(GTK_BOX(right), stack);
+
+	GtkWidget *body = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	gtk_box_append(GTK_BOX(body), sidebar);
+	gtk_box_append(GTK_BOX(body), gtk_separator_new(GTK_ORIENTATION_VERTICAL));
+	gtk_box_append(GTK_BOX(body), right);
+	gtk_window_set_child(GTK_WINDOW(win), body);
+
+	const char *page = g_getenv("LNOME_SETTINGS_PAGE"); // tests / deep links
+	if (page && gtk_stack_get_child_by_name(GTK_STACK(stack), page))
+		gtk_stack_set_visible_child_name(GTK_STACK(stack), page);
+
+	check_include();
+	g_signal_connect(win, "map", G_CALLBACK(on_map), NULL);
+	trace("window built");
+	if (service_mode) {
+		gtk_window_set_hide_on_close(GTK_WINDOW(win), TRUE);
+		gtk_widget_realize(win);
+	}
+}
+
+static void activate(GtkApplication *gapp, gpointer _) {
+	trace("activate");
+	if (!app.window)
+		build_window(gapp);
+	gtk_window_present(app.window);
+}
+
+static void startup(GtkApplication *gapp, gpointer _) {
+	trace("startup");
+	if (service_mode) {
+		g_application_hold(G_APPLICATION(gapp));
+		build_window(gapp);
+	}
+}
+
+int main(int argc, char **argv) {
+	if (argc > 1 && !strcmp(argv[1], "--apply")) {
+		g_autoptr(GKeyFile) kf = settings_load();
+		GError *err = NULL;
+		if (!settings_save(kf, &err)) {
+			g_printerr("lnome-settings: %s\n", err->message);
+			return 1;
+		}
+		return 0;
+	}
+	if (argc > 1 && !strcmp(argv[1], "--print-kdl")) {
+		g_autoptr(GKeyFile) kf = settings_load();
+		g_autofree char *kdl = settings_generate_kdl(kf);
+		fputs(kdl, stdout);
+		return 0;
+	}
+	if (argc > 1 && !strcmp(argv[1], "--run-idle")) {
+		g_autoptr(GKeyFile) kf = settings_load();
+		char **args = settings_idle_argv(kf);
+		execvp(args[0], args);
+		g_printerr("lnome-settings: cannot run swayidle: %s\n", g_strerror(errno));
+		return 1;
+	}
+
+	t0 = g_get_monotonic_time();
+	// GTK's GL renderer on NVIDIA costs ~300 ms more at startup, and a hidden window (--service)
+	// can block the main loop for seconds in eglSwapBuffers. Software rendering is plenty here.
+	g_setenv("GSK_RENDERER", "cairo", FALSE);
+	GApplicationFlags flags = G_APPLICATION_DEFAULT_FLAGS;
+	if (argc > 1 && !strcmp(argv[1], "--service")) {
+		service_mode = TRUE;
+		flags |= G_APPLICATION_IS_SERVICE;
+		argc = 1; // nothing else for GApplication to parse
+	}
+	if (g_getenv("LNOME_SETTINGS_NON_UNIQUE")) // tests: don't hand over to a running instance
+		flags |= G_APPLICATION_NON_UNIQUE;
+
+	app.kf = settings_load();
+	app.dependents = g_ptr_array_new_with_free_func(g_free);
+	app.sections = g_ptr_array_new();
+	const char *id = g_getenv("LNOME_SETTINGS_APP_ID"); // tests: run beside the real one
+	GtkApplication *gapp = gtk_application_new(id ? id : APP_ID, flags);
+	g_signal_connect(gapp, "startup", G_CALLBACK(startup), NULL);
+	g_signal_connect(gapp, "activate", G_CALLBACK(activate), NULL);
+	int status = g_application_run(G_APPLICATION(gapp), argc, argv);
+	if (app.save_id) { // flush a pending change
+		g_source_remove(app.save_id);
+		do_save(NULL);
+	}
+	g_object_unref(gapp);
+	return status;
+}

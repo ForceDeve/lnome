@@ -44,8 +44,9 @@ pub enum CursorMode {
 struct RecordMonitorProperties {
     #[zvariant(rename = "cursor-mode")]
     cursor_mode: Option<CursorMode>,
+    // lnome: a recording (not screen sharing); lnome-shell shows the red dot for these.
     #[zvariant(rename = "is-recording")]
-    _is_recording: Option<bool>,
+    is_recording: Option<bool>,
 }
 
 #[derive(Debug, DeserializeDict, Type)]
@@ -55,8 +56,9 @@ struct RecordWindowProperties {
     window_id: u64,
     #[zvariant(rename = "cursor-mode")]
     cursor_mode: Option<CursorMode>,
+    // lnome: a recording (not screen sharing); lnome-shell shows the red dot for these.
     #[zvariant(rename = "is-recording")]
-    _is_recording: Option<bool>,
+    is_recording: Option<bool>,
 }
 
 #[derive(Clone)]
@@ -65,6 +67,7 @@ pub struct Stream {
     session_id: CastSessionId,
     target: StreamTarget,
     cursor_mode: CursorMode,
+    is_recording: bool,
     was_started: Arc<AtomicBool>,
     to_niri: calloop::channel::Sender<ScreenCastToNiri>,
 }
@@ -97,6 +100,7 @@ pub enum ScreenCastToNiri {
         stream_id: CastStreamId,
         target: StreamTargetId,
         cursor_mode: CursorMode,
+        is_recording: bool,
         signal_ctx: SignalEmitter<'static>,
     },
     StopCast {
@@ -217,6 +221,7 @@ impl Session {
             self.id,
             target,
             cursor_mode,
+            properties.is_recording.unwrap_or(false),
             self.to_niri.clone(),
         );
         match server.at(&path, stream.clone()).await {
@@ -256,6 +261,7 @@ impl Session {
             self.id,
             target,
             cursor_mode,
+            properties.is_recording.unwrap_or(false),
             self.to_niri.clone(),
         );
         match server.at(&path, stream.clone()).await {
@@ -363,6 +369,7 @@ impl Stream {
         session_id: CastSessionId,
         target: StreamTarget,
         cursor_mode: CursorMode,
+        is_recording: bool,
         to_niri: calloop::channel::Sender<ScreenCastToNiri>,
     ) -> Self {
         Self {
@@ -370,6 +377,7 @@ impl Stream {
             session_id,
             target,
             cursor_mode,
+            is_recording,
             was_started: Arc::new(AtomicBool::new(false)),
             to_niri,
         }
@@ -385,6 +393,7 @@ impl Stream {
             stream_id: self.id,
             target: self.target.make_id(),
             cursor_mode: self.cursor_mode,
+            is_recording: self.is_recording,
             signal_ctx: ctxt,
         };
 

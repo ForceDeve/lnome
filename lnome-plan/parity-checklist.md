@@ -17,6 +17,16 @@ See section D for the items marked `[x]` that cannot simply be kept once mutter 
 
 ## A. Settings app — every GNOME Settings panel
 
+*Status 2026-12-08:* **lnome Settings** v1 = `lnome-settings/` (C23 + GTK4, no Rust/Python). Source of truth
+`~/.config/lnome/settings.ini`; it generates `~/.config/lnome/settings.kdl`, which config.kdl includes **last**
+(`include optional=true "settings.kdl"`), and checks it with `niri validate` (banner on errors). One options table
+(`settings.c`) drives both the rows and the KDL. Pages: Appearance (dark style, text size), Wallpaper (see below), Windows (focus
+ring, border, colours, **fill behind transparent windows — off by default, fixes FHI transparency**, corner radius,
+shadows, gaps, focus-follows-mouse), Animations (on/off, speed), Dock, Top Bar, Lock & Idle (swayidle is started as
+`lnome-settings --run-idle` with these times), and links to GNOME Settings panels. lnome-shell reads the dock/top-bar
+keys and reloads on change (`lnome-shell/src/settings.rs`). Runs resident (`--service`, started at login, window hidden on close; cairo renderer — GL on NVIDIA stalls hidden windows) so it opens in ~0.1 s. Still to do: per-app rules, keyboard shortcuts page,
+dock side/size, the cost view.
+
 ### Connectivity
 - [x] **Wi-Fi** — scan/connect, hidden networks, saved networks (forget), hotspot, QR share, per-network details (IP, DNS, MAC randomisation, metered)
 - [x] **Network** — wired, VPN (WireGuard/OpenVPN import), proxy (manual/auto/PAC)
@@ -26,6 +36,13 @@ See section D for the items marked `[x]` that cannot simply be kept once mutter 
 
 ### Devices
 - [r] **Displays** — arrangement, primary, resolution, refresh rate, scale (incl. fractional), orientation, mirror/join, VRR, "keep changes?" 15s revert dialog
+  - *Status 2026-12-08:* GNOME Settings → Displays works through niri's `org.gnome.Mutter.DisplayConfig`. "Keep Changes"
+    (method 2) now saves to `~/.config/lnome/monitors.xml` (mutter format); lnome-shell applies that file, then GNOME's
+    own `~/.config/monitors.xml`, at login and on hotplug (matched by model + serial; `--monitor-plan` = dry run,
+    `LNOME_MONITOR_LAYOUT=0` = off). Main display ("primary"): from the saved layout,
+    else the laptop panel; Settings shows and changes it (saved as `<primary>`); the dock and top bar live on it and move
+    when it changes (lnome-shell watches `~/.config/lnome/`). Shared parsing: `lnome-monitors/` crate.
+    Still missing: mirroring, disabled monitors in saved layouts, night light.
 - [r] **Night Light** — on/off, sunset-sunrise or manual schedule, temperature
 - [x] **Sound** — output/input device, volume, balance, input level meter, alert sound + volume, **per-app volume**, test speakers, over-amplification
 - [x] **Power** — power profile (power-profiles-daemon), dim screen, blank screen delay, auto suspend (AC/battery), power button action, show battery %, (newer GNOME: battery charge limit)
@@ -39,6 +56,25 @@ See section D for the items marked `[x]` that cannot simply be kept once mutter 
 
 ### Appearance & behaviour
 - [r] **Appearance** — light/dark style, accent colour (newer GNOME), wallpaper (light + dark variants)
+- [x] **Wallpaper beyond GNOME** — `lnome-wallpaper/` (C, wayland-client + GStreamer, replaces swaybg): picture,
+  animation or video; styles Normal / Dithered / ASCII (true colour); frame rate, render resolution (GPU-smooth or
+  sharp pixels), fit; dither pixel size, ASCII characters across. GIFs animate (frames re-timed when the demuxer
+  gives them all timestamp 0). Dither: Bayer 8/4, error diffusion or none; palette built from the picture (median cut, N colours,
+  learnt from the first 2 s then frozen and remembered), a preset (PICO-8, EGA, CGA, Game Boy, sepia, greys, RGB cubes)
+  or your own (editor in Settings, can start from the automatic one). ASCII is a real cheap path: decodes at one pixel
+  per character, redraws only changed cells, damages only changed rows. Videos decoded small enough are pre-rendered
+  once to `~/.local/state/lnome/wallpaper/` (VP8). Pauses when covered / on battery; still pictures stop the decoder.
+  Settings shows the measured CPU/memory cost. No file chosen = GNOME's wallpaper.
+  On lnome's niri (private protocol `lnome_wallpaper_v1`, resources/lnome-wallpaper-v1.xml) the GPU does the
+  last step: ASCII sends one texel per character cell + the font once and niri's shader draws the characters
+  (text-mode style), pixel size / sharp send only the small picture and niri scales it with sharp pixels. Other
+  compositors (or an older niri) get the CPU-drawn frames.
+  Generated wallpapers (Settings → Wallpaper → Generated drop-down): Black hole, Aurora, Nebula, Starfield,
+  Plasma, each with its own settings (colours, speed, stars 0 = none, shape size, slow drift for OLED; black
+  hole: size, position, viewing angle). Drawn by niri's shader; the client only sends the time (one row a
+  frame), ~0% CPU. The black hole's rays are traced once (~0.5 s, all cores) and its disk rotates (rigid spin
+  plus crossfaded Kepler shear, so it never winds up). Dithered and ASCII styles work on them, done in the same
+  shader. Elsewhere: black hole as a still picture, others plain black.
 - [r] **Multitasking** — hot corner, active screen edges (tiling), fixed vs dynamic workspaces + count, workspaces on primary only vs all displays, Alt+Tab current workspace only
 - [r] **Notifications** — Do Not Disturb, lock-screen notifications, per-app on/off/banners/lock-screen
 - [ ] **Search** — providers on/off and order, search locations
@@ -69,8 +105,55 @@ See section D for the items marked `[x]` that cannot simply be kept once mutter 
 
 ### lnome-only extras (the "MORE controls")
 - [r] Dock: side, size, auto-hide delay/reveal distance, pinned apps, show running indicators
+  - *Status 2026-12-08:* v1 in `lnome-shell/` — left side, auto-hide (2 px edge strip, 350 ms hide delay), pinned apps
+    in `~/.config/lnome/dock-pinned` (imported from GNOME favourites), running dots, click = launch/focus/cycle,
+    middle = new instance, right = menu (windows, New Window, Pin/Unpin, Close), `LNOME_DOCK_AUTOHIDE=0` = always shown.
+    Still to do: settings for side/size/delays, drag to reorder, tooltips with app names, glass.
+- [r] App grid ("Show Apps")
+  - *Status 2026-12-08:* v2 in `lnome-shell/src/appgrid.rs` — full-screen overlay on Super+D / Super+A and the dock's
+    ⋮⋮⋮ button (`lnome-shell --toggle-apps`). GNOME layout: pages of 24 with dots, page order from
+    `org.gnome.shell app-picker-layout`, folders from `org.gnome.desktop.app-folders` (3×3 preview, opens as a panel),
+    new apps appended alphabetically. Type to search, arrows/Enter/PgUp/PgDn, wheel or swipe = page, Esc. Hides what
+    GNOME hides (OnlyShowIn/NotShowIn/TryExec) and same-name duplicates (Flatpak + .deb). Icons/names prepared on a
+    worker thread; hover repaints only the changed cells (`LNOME_GRID_DEMO` for test screenshots).
+    Still to do: drag to reorder / make folders (and save back to GNOME's keys), drag to dock, page slide animation, glass.
 - [r] Status area: which stats show (CPU, RAM, GPU, temp, net), refresh rate, position
 - [r] Theme engine: accent, radius, fonts, opacity, glass strength/blur radius/tint, per-surface glass on/off
+    Done (2026-12-09): themes are FHI's theme files (`[theme]` window_bg / window_fg / panel_bg / accent /
+    remove / opacity / radius / scheme; `resources/themes/README.md`), shared by FHI and every lnome part:
+    lnome-shell (`theme.rs`: bar, dock, quick settings, notifications, menus, app grid), the C apps
+    (`lnome-common/theme.h`: Settings, dialogs, password prompt), niri's focus ring (settings.kdl, "Theme
+    colour" on). Picked in Settings → Appearance (also sets GNOME's dark style); `~/.config/lnome/themes`,
+    then FHI's `~/.config/fhi/themes`, then presets: gnomelike (default, the old look), blackhole (the
+    owner's FHI theme), GNOME Light, Nord, Dracula, Catppuccin Mocha, Gruvbox Dark, Solarized Light,
+    Tokyo Night, Rosé Pine, Everforest, Pastel Pink. Live in the shell. Not yet: fonts, glass/blur, the
+    lock screen (keeps its own look over the wallpaper), GTK apps other than lnome's.
+    Theme builder (2026-12-09), Appearance → Colours: name, pills+dock, pop-ups+windows, text, accent,
+    alerts, opacity, corners, dark/light; a preset is copied to "My …" first, own themes edited in place
+    (Delete). "Use in FHI too" (on): the theme's keys go into FHI's settings.ini [fhi] (owner's choice
+    over changing FHI; FHI windows opened afterwards follow).
+    Bar style (2026-12-09), Settings → Bar Style, top bar pills and dock only (`lnome-shell/src/style.rs`):
+    shape pill / angular (slanted, accent plate offset behind) / chamfer / square / fade (a band fading in
+    from the screen edge, no pills); material flat / glass / holo (rainbow foil, shifts with the pointer) /
+    gold leaf / dot matrix / brushed metal / neon (accent tube) / carbon fibre. Text and icons turn dark on
+    gold and metal. Glass is styled only (rim, sheen, frosted tint): no real blur of what's behind, which
+    needs niri to blur under layer surfaces. Ideas not done: aurora, CRT scanlines, paper grain, real blur.
+    Parameters: shape brush (Brush: flat ink / dry brush with bristle streaks), Holographic kind (trading
+    card foil / CD: silver, rainbow bands only along the light), Tint 0–100 % towards the accent, the
+    bar colour or an own colour (colour blend: keeps shine and texture). The Fade dock is a full-height
+    strip (was a rounded blob). Cost: each surface's static part is cached, only the light layer is
+    redrawn on pointer motion; the Material list shows measured times (`style::tests::cost`).
+    The pop-ups opened from the bar (quick settings, notification list, notification pop-ups) and the
+    dock's app menus take the same shape, material, tint and text colour (`style::popup`). The Fade band
+    is strongest around where the pills / dock panel would be and fades out along the edge too.
+    Top bar over windows (2026-12-09), Settings → Top Bar → "Hide when a window is under it" (with "Keep
+    windows below it" off): slides away like the dock while a window on its output reaches under a pill,
+    so the pills don't cover window buttons; the top edge, or opening one of its pop-ups, brings it back
+    (`lnome-shell/src/cover.rs`). niri now reports tiled windows' positions over IPC too (where the view
+    is going, so scrolling sends no per-frame events).
+    Cursor (2026-12-09), Settings → Cursor: glow (size, brightness, theme accent or own colour) and shadow
+    (darkness, distance, softness), drawn by niri (`src/cursor_fx.rs`, `cursor { glow {} shadow {} }`).
+    The shadow is only for cursor-theme cursors, not for cursors apps draw themselves.
 - [r] Animations: speed slider, per-animation off
 - [r] Workspaces: count, wrap-around, switch animation
 - [r] Screen recorder defaults (see section C)
@@ -83,16 +166,75 @@ See section D for the items marked `[x]` that cannot simply be kept once mutter 
 
 ### Session & power
 - [x] Power menu: **shutdown, reboot, logout, lock, suspend** (+ hibernate if available) — logind D-Bus
-- [ ] "Apps are blocking logout" inhibitor dialog + 60s countdown
+  - *Status 2026-12-08 (v2):* **Quick settings** (`lnome-shell/src/quick.rs`): clicking the top-right pill grows
+    it into the panel (the pill stays as the header, so nothing is shown twice; clicking the header closes it,
+    the layout segment still switches layouts). Animated open/close, hover, toggles, submenus, sliders.
+    Volume slider (continuous, mute button, sound-output submenu when there are several sinks) and brightness;
+    tiles Wi-Fi (network list + password entry), Bluetooth (paired devices, connect/disconnect), Airplane, Dark
+    Style, Power Mode (submenu), Do Not Disturb (lnome-notifyd); Settings / Lock / Power (submenu: Suspend,
+    Restart…, Power Off…, Log Out…, second click within 6 s confirms). State comes from D-Bus/sysfs on a
+    worker thread (≈50 ms), cached, so opening is instant; slider commands are coalesced.
+    `lnome-shell --toggle-quick [wifi|bluetooth|output|profile|power]` for tests.
+    v2.1: a click only acts if press and release hit the same control (the opening click no longer closes it);
+    sliders keep the grab offset; the panel is paced by a 16 ms timer, because niri sends layer-shell popups
+    frame callbacks only about once a second.
+  - *Status 2026-12-08:* **Top bar content** is configurable in lnome Settings → Top Bar: time (24h/12h,
+    seconds), date (on/off, 8 formats incl. numeric/ISO/US/"weekday"/"day month"), and per segment of the status
+    pill: layout, volume (+%), network (+name), battery (+%, +time left), CPU %, RAM %, disk % of / (off by
+    default; sampled every 2 s, disk every 30 s, fixed width so the pill doesn't jiggle).
+    Crash fix: the SHM pool rounds buffers up to 64 bytes, so copies into it now copy only the image (an odd
+    pill width crashed the shell; same latent bug fixed in the lock screen). `resources/lnome-shell-run` (started
+    by niri) restarts the shell after a crash with default settings (`LNOME_SHELL_SAFE=1`) until settings.ini
+    changes; gives up after 5 crashes a minute.
+    To do: niri sends layer-shell popups frame callbacks only ~1/s (worked around in the shell; fix in niri).
+    Still to do: hidden/enterprise Wi-Fi (goes to GNOME Settings), Bluetooth pairing, hibernate,
+    inhibitor dialog, keyboard navigation of the tiles, the Wi-Fi password is briefly on nmcli's command line.
+- [x] "Apps are blocking logout" inhibitor dialog + 60s countdown — *2026-12-08:* `lnome-dialogs` owns
+  `org.gnome.SessionManager` (Inhibit/Uninhibit/IsInhibited/GetInhibitors, inhibitor objects, RegisterClient stub,
+  Logout/Reboot/Shutdown, so GTK apps, the portals and `gnome-session-quit` work). Log Out / Restart / Power Off
+  (quick settings → Power, `lnome-dialogs --end-session …`): 60 s countdown; while apps hold logout inhibitors
+  (and, for Restart/Power Off, logind "block" shutdown inhibitors) it lists them (icon, name, reason), stops the
+  countdown and offers "… Anyway"; the countdown resumes when they finish. Inhibitors vanish with their app.
+  To do: idle (8) / suspend (4) inhibitors aren't passed on to swayidle yet.
 - [r] **Lock screen** — `ext-session-lock-v1`, password + fingerprint, survives shell crash, shows on all monitors
+  - Owner wants (2026-12-08): profile picture (AccountsService icon, as GNOME), one dot per typed character
+    (character count), wallpaper behind, no keyboard-layout name.
+  - *Status 2026-12-08:* v1 = `lnome-shell --lock` (`lnome-shell/src/lock.rs`, `pam.rs`), started by
+    `resources/lnome-lock` (Super+L, swayidle; swaylock fallback if it can't start). ext-session-lock-v1, own
+    process (a shell crash can't unlock), all monitors incl. hotplugged ones. Blurred+dimmed wallpaper, clock/date,
+    AccountsService avatar (else ~/.face) cropped round, full name, field with one dot per character + the count,
+    "Checking…", "Wrong password", Caps Lock warning. PAM via dlopen(libpam.so.0), service `lnome-lock` →
+    `swaylock` → `login`. `--check-password` = dev check. `LNOME_LOCK_DEMO=<n>` / `LNOME_LOCK_SNAPSHOT=<png>` for tests.
+    Still to do: fingerprint (fprintd), notifications on the lock screen, unlock animation, key repeat for Backspace.
+  - *2026-12-09:* the background is lnome's wallpaper where it was when locking began (animated, video and
+    generated ones too, not GNOME's picture): niri renders each screen's background layer when the lock starts,
+    shows it under the lock surface until that draws, and saves a quarter-size still to
+    `$XDG_RUNTIME_DIR/lnome/lock-background-<output>.rgba`, which the lock screen blurs (GNOME's picture only
+    without lnome-wallpaper). No more red flash: niri's "locked, no lock surface yet" colour was red; it's now the
+    wallpaper still, and dark grey only if the lock screen died.
 - [r] Idle handling — dim → blank → lock → suspend (idle-inhibit for video players)
+  - *2026-12-09:* **Caffeine** (quick settings tile; a cup first in the status pill, right click turns it off):
+    no idle lock and no screens off while on. A flag file `$XDG_RUNTIME_DIR/lnome/caffeine` (ends with the
+    session); `lnome-settings --run-idle` leaves swayidle's timeouts out while it exists ("lock before suspend"
+    stays) and the shell restarts swayidle on each change.
 - [r] Lid close action, low battery warning, **critical battery action** (hibernate/shutdown)
 - [r] Login manager — keep GDM or swap for a lighter greeter (greetd)?
 
 ### Dialogs the shell owns
-- [r/x] **polkit authentication dialog** (sudo-style GUI prompts — without it many apps silently fail)
+- [x] **polkit authentication dialog** (sudo-style GUI prompts — without it many apps silently fail) —
+  *2026-12-08:* `lnome-dialogs` is the polkit agent (replaces polkit-gnome): registers for the session over the
+  system bus, runs polkit's setuid `polkit-agent-helper-1` (PAM; the password goes straight to its stdin), only
+  accepts calls from polkitd. Avatar + name, admin picker when several users may authenticate, PAM info/error
+  text (fingerprint prompts), retry on a wrong password.
 - [r/x]  **Wi-Fi / VPN password prompt** (NetworkManager secret agent)
-- [ ] **gnome-keyring unlock prompt**
+- [ ] **gnome-keyring unlock prompt** — still gcr-prompter (GTK3). lnome version needs `libgcr-3-dev`
+  (the prompter protocol encrypts the secret; not worth re-implementing).
+- [x] **SSH / git password prompt** (ssh-askpass) — *2026-12-08:* `lnome-askpass` (C/GTK4), set as
+  `SSH_ASKPASS` in config.kdl (Debian's `/usr/bin/ssh-askpass` was KDE's ksshaskpass, which starts KDE Wallet
+  and looks foreign). Plain-language prompts for key passphrases (+ "wrong passphrase"), login passwords, unknown
+  host keys (fingerprint shown), agent confirm, security-key touch/PIN, git https username/password. Floating,
+  centred, lnome look, blocked out of screenshots/screencasts. Shares its style with lnome-dialogs
+  (`lnome-common/dialog-style.h`).
 - [r/x] Bluetooth pairing PIN confirm
 - [x] Display "keep these settings?" revert dialog
 - [r/x] Screen-share picker (portal: which window/monitor to share in Discord/browser)
@@ -101,6 +243,11 @@ See section D for the items marked `[x]` that cannot simply be kept once mutter 
 
 ### Everyday plumbing
 - [r] **Notification daemon** (org.freedesktop.Notifications) + history
+  Done: lnome-notifyd (C/GIO) is the server (replaces mako) and keeps the history (50); lnome-shell
+  shows a short pop-up under the top bar (paused while pointed at, then it shrinks back into the
+  bar), a dot next to the clock or its own bell pill (Settings → Top Bar), and the list that grows
+  out of it like quick settings: action buttons, dismiss, Clear all, Do Not Disturb (critical ones
+  still pop up). Screenshots show as thumbnails. Not yet: per-app settings, lock-screen notifications.
 - [r] **OSD popups**: volume, brightness, keyboard backlight, mic mute, caps lock
 - [x] Media keys: volume, brightness, play/pause/next (MPRIS), calculator, screenshot
 - [r/x] Media controls widget (MPRIS: now playing)
@@ -108,6 +255,9 @@ See section D for the items marked `[x]` that cannot simply be kept once mutter 
 - [ ] Input methods (IBus) for CJK etc. + candidate popup
 - [d] Emoji picker (Super+. in GTK apps works on its own)
 - [x] Alt+Tab switcher, Super key behaviour, window snapping/tiling
+- [x] Minimize (titlebar button, Super+H, dock/Alt+Tab restore; a minimized tiled window comes back tiled)
+- [x] Floating ↔ tiling mode for all windows (Quick Settings › Tiling, Super+Shift+T; remembered across logins;
+  Super+V still moves one window)
 - [x] Display hotplug + per-monitor config persistence (monitors.xml equivalent)
 - [x] Night light colour temperature (compositor gamma)
 - [x] Cursor theme + size propagation to Xwayland
@@ -123,12 +273,24 @@ See section D for the items marked `[x]` that cannot simply be kept once mutter 
 
 ## C. Screenshot & screen recording (replaces GNOME tool + OBS for capture)
 
+Done (2026-12-09): Print opens niri's screenshot UI with **Screenshot | Record** and **Selection |
+Screen** buttons (keys V, S, C, as in GNOME); Record starts **lnome-recorder** (C, GStreamer) on the
+area or the whole screen, with or without the pointer (P). A red dot with the time so far shows left
+of the clock (lnome-shell); clicking it, Print again, or Ctrl+Shift+Alt+R stops it, and a
+notification offers Open / Show in Files (~/Videos/Screencasts). lnome Settings → Screen Recording:
+format **WebM by default** (owner, 2026-12-09; VP8 + Opus), MP4 / MKV / MOV (H.264, on NVENC when it
+works, else x264), resolution scale, frame rate, quality, sound (none / desktop / mic / both).
+Screen sharing goes through xdg-desktop-portal-gnome → niri's PipeWire casts; lnome-shell shows an
+orange "screen shared" pill while an app captures the screen (click: stop sharing).
+Not yet: window recording, pause/resume, separate audio tracks, per-app audio, webcam, replay buffer,
+zero-copy capture, HEVC / AV1 / VP9.
+
 - [x/r] Screenshot: area / window / full screen, show pointer toggle, copy to clipboard + save, PrtSc shortcuts
 - [x] Recording: area / window / monitor, show pointer, pause/resume, stop from status area
 - [x] Audio: **system audio + mic**, separate tracks option, per-app audio (PipeWire)
 - [x] Webcam overlay (corner, optional)
 - [x] **Replay buffer** ("save last 30s" hotkey) — cheap with hardware encode, big OBS replacement
-- [x] Container: **MKV default** (crash-safe; remux to MP4 on stop optional), MP4, WebM
+- [x] Container: ~~MKV default~~ **WebM default** (owner, 2026-12-09), MP4, MKV, MOV
 - [x] Codec: **default = hardware H.264 (VA-API / NVENC)** → near-zero CPU; fallback x264 `ultrafast`; options HEVC, AV1, VP9, lossless
 - [x] Bitrate / quality (CQP), FPS (30/60/native), resolution scale
 - [x] Zero-copy path: compositor frame (dmabuf) → encoder directly, no CPU readback

@@ -36,12 +36,64 @@ const PADDING: i32 = 8;
 const RADIUS: i32 = 16;
 const FONT: &str = "sans 14px";
 const BORDER: i32 = 4;
-const TEXT_HIDE_P: &str =
-    "Press <span face='mono' bgcolor='#2C2C2C'> Space </span> to save the screenshot.\n\
-     Press <span face='mono' bgcolor='#2C2C2C'> P </span> to hide the pointer.";
-const TEXT_SHOW_P: &str =
-    "Press <span face='mono' bgcolor='#2C2C2C'> Space </span> to save the screenshot.\n\
-     Press <span face='mono' bgcolor='#2C2C2C'> P </span> to show the pointer.";
+// lnome: the panel also has Screenshot / Record and Selection / Screen chips.
+const CHIP_FONT: &str = "sans 13px";
+const CHIP_H: i32 = 28;
+const CHIP_PAD: i32 = 12;
+const RECORD_RED: (f64, f64, f64) = (0.90, 0.26, 0.26);
+
+fn help_text(record: bool, pointer: bool) -> String {
+    let k = |key: &str| format!("<span face='mono' bgcolor='#2C2C2C'> {key} </span>");
+    let p = if pointer { "hide" } else { "show" };
+    if record {
+        format!(
+            "{} start recording   {} {p} the pointer   {} screenshot instead\n\
+             Stop it with the red dot next to the clock, or {} again.",
+            k("Space"),
+            k("P"),
+            k("V"),
+            k("Print"),
+        )
+    } else {
+        format!(
+            "{} save the screenshot   {} only copy it\n{} {p} the pointer   {} record instead",
+            k("Space"),
+            k("Ctrl C"),
+            k("P"),
+            k("V"),
+        )
+    }
+}
+
+/// Index of the pre-drawn panel for this state.
+fn panel_key(record: bool, screen: bool, pointer: bool) -> usize {
+    (usize::from(record) << 2) | (usize::from(screen) << 1) | usize::from(pointer)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PanelHit {
+    None,
+    Capture,
+    /// Screenshot, Record, Selection, Screen.
+    Chip(usize),
+}
+
+pub struct Panel {
+    buffer: TextureBuffer<GlesTexture>,
+    /// Centre and radius of the capture button, in panel pixels.
+    button: (Point<i32, Physical>, i32),
+    chips: [Rectangle<i32, Physical>; 4],
+}
+
+/// What to record, from the screenshot UI in Record mode.
+pub struct RecordRequest {
+    pub output: Output,
+    /// In output pixels (transformed), like the output's screencast.
+    pub rect: Rectangle<i32, Physical>,
+    pub size: Size<i32, Physical>,
+    pub whole: bool,
+    pub pointer: bool,
+}
 
 // Ideally the screenshot UI should support cross-output selections. However, that poses some
 // technical challenges when the outputs have different scales and such. So, this implementation
@@ -52,6 +104,8 @@ const TEXT_SHOW_P: &str =
 pub enum ScreenshotUi {
     Closed {
         last_selection: Option<(WeakOutput, Rectangle<i32, Physical>)>,
+        // lnome: Record and Screen, kept for the next time.
+        last_mode: (bool, bool),
         clock: Clock,
         config: Rc<RefCell<Config>>,
     },
@@ -60,6 +114,10 @@ pub enum ScreenshotUi {
         output_data: HashMap<Output, OutputData>,
         button: Button,
         show_pointer: bool,
+        // lnome: Record mode, whole-screen mode, and the selection to go back to from it.
+        record: bool,
+        screen: bool,
+        area: Option<(Output, Point<i32, Physical>, Point<i32, Physical>)>,
         open_anim: Animation,
         clock: Clock,
         config: Rc<RefCell<Config>>,
@@ -94,7 +152,8 @@ pub struct OutputData {
     screenshot: [OutputScreenshot; 3],
     buffers: [SolidColorBuffer; 8],
     locations: [Point<i32, Physical>; 8],
-    panel: Option<(TextureBuffer<GlesTexture>, TextureBuffer<GlesTexture>)>,
+    // Indexed by panel_key(); empty if drawing failed.
+    panels: Vec<Panel>,
 }
 
 pub struct OutputScreenshot {
@@ -130,6 +189,7 @@ impl ScreenshotUi {
     pub fn new(clock: Clock, config: Rc<RefCell<Config>>) -> Self {
         Self::Closed {
             last_selection: None,
+            last_mode: (false, false),
             clock,
             config,
         }
@@ -150,12 +210,14 @@ impl ScreenshotUi {
 
         let Self::Closed {
             last_selection,
+            last_mode,
             clock,
             config,
         } = self
         else {
             return false;
         };
+        let (record, screen) = *last_mode;
 
         let last_selection = last_selection
             .take()
@@ -202,14 +264,14 @@ impl ScreenshotUi {
                 ];
                 let locations = [Default::default(); 8];
 
-                let mut render_panel_ = |text| {
-                    render_panel(renderer, scale, text)
-                        .map_err(|err| warn!("error rendering help panel: {err:?}"))
-                        .ok()
-                };
-                let panel_show = render_panel_(TEXT_SHOW_P);
-                let panel_hide = render_panel_(TEXT_HIDE_P);
-                let panel = Option::zip(panel_show, panel_hide);
+                let panels: Vec<Panel> = (0..8)
+                    .map_while(|i| {
+                        render_panel(renderer, scale, i & 4 != 0, i & 2 != 0, i & 1 != 0)
+                            .map_err(|err| warn!("error rendering help panel: {err:?}"))
+                            .ok()
+                    })
+                    .collect();
+                let panels = if panels.len() == 8 { panels } else { Vec::new() };
 
                 let data = OutputData {
                     size,
@@ -218,7 +280,7 @@ impl ScreenshotUi {
                     screenshot,
                     buffers,
                     locations,
-                    panel,
+                    panels,
                 };
                 (output, data)
             })
@@ -234,6 +296,9 @@ impl ScreenshotUi {
             output_data,
             button: Button::Up,
             show_pointer,
+            record,
+            screen: false,
+            area: None,
             open_anim,
             clock: clock.clone(),
             config: config.clone(),
@@ -241,6 +306,9 @@ impl ScreenshotUi {
         };
 
         self.update_buffers();
+        if screen {
+            self.set_screen(true);
+        }
 
         true
     }
@@ -248,6 +316,9 @@ impl ScreenshotUi {
     pub fn close(&mut self) -> bool {
         let Self::Open {
             selection,
+            record,
+            screen,
+            area,
             clock,
             config,
             ..
@@ -256,6 +327,8 @@ impl ScreenshotUi {
             return false;
         };
 
+        // From whole-screen mode, remember the area the user had drawn.
+        let selection = area.as_ref().unwrap_or(selection);
         let last_selection = Some((
             selection.0.downgrade(),
             rect_from_corner_points(selection.1, selection.2),
@@ -263,6 +336,7 @@ impl ScreenshotUi {
 
         *self = Self::Closed {
             last_selection,
+            last_mode: (*record, *screen),
             clock: clock.clone(),
             config: config.clone(),
         };
@@ -278,6 +352,88 @@ impl ScreenshotUi {
 
     pub fn is_open(&self) -> bool {
         matches!(self, ScreenshotUi::Open { .. })
+    }
+
+    /// lnome: whether confirming starts a recording instead of saving a screenshot.
+    pub fn is_record_mode(&self) -> bool {
+        matches!(self, ScreenshotUi::Open { record: true, .. })
+    }
+
+    pub fn is_screen_mode(&self) -> bool {
+        matches!(self, ScreenshotUi::Open { screen: true, .. })
+    }
+
+    pub fn set_record(&mut self, on: bool) {
+        if let Self::Open { record, .. } = self {
+            *record = on;
+        }
+    }
+
+    /// Whole-screen mode: the selection becomes the whole output; leaving it brings back the
+    /// area that was drawn before.
+    pub fn set_screen(&mut self, on: bool) {
+        let Self::Open {
+            selection,
+            screen,
+            area,
+            output_data,
+            ..
+        } = self
+        else {
+            return;
+        };
+        if *screen == on {
+            return;
+        }
+        *screen = on;
+        if on {
+            *area = Some(selection.clone());
+            let size = output_data[&selection.0].size;
+            selection.1 = Point::from((0, 0));
+            selection.2 = Point::from((size.w - 1, size.h - 1));
+        } else {
+            match area.take() {
+                Some(a) if output_data.contains_key(&a.0) => *selection = a,
+                _ => {
+                    let size = output_data[&selection.0].size;
+                    selection.1 = Point::from((size.w / 4, size.h / 4));
+                    selection.2 = Point::from((size.w * 3 / 4, size.h * 3 / 4));
+                }
+            }
+        }
+        self.update_buffers();
+    }
+
+    fn choose(&mut self, chip: usize) {
+        match chip {
+            0 => self.set_record(false),
+            1 => self.set_record(true),
+            2 => self.set_screen(false),
+            _ => self.set_screen(true),
+        }
+    }
+
+    /// lnome: what to record, for Record mode.
+    pub fn record_request(&self) -> Option<RecordRequest> {
+        let Self::Open {
+            selection,
+            output_data,
+            show_pointer,
+            screen,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let size = output_data.get(&selection.0)?.size;
+        let rect = rect_from_corner_points(selection.1, selection.2);
+        Some(RecordRequest {
+            output: selection.0.clone(),
+            rect,
+            size,
+            whole: *screen || rect == Rectangle::from_size(size),
+            pointer: *show_pointer,
+        })
     }
 
     pub fn set_space_down(&mut self, down: bool) {
@@ -630,6 +786,8 @@ impl ScreenshotUi {
         let Self::Open {
             output_data,
             show_pointer,
+            record,
+            screen,
             button,
             open_anim,
             ..
@@ -646,8 +804,11 @@ impl ScreenshotUi {
         let progress = open_anim.clamped_value().clamp(0., 1.) as f32;
 
         // The help panel goes on top.
-        if let Some((show, hide)) = &output_data.panel {
-            let buffer = if *show_pointer { hide } else { show };
+        if let Some(panel) = output_data
+            .panels
+            .get(panel_key(*record, *screen, *show_pointer))
+        {
+            let buffer = &panel.buffer;
             let alpha = if button.is_dragging_selection() {
                 0.3
             } else {
@@ -765,12 +926,26 @@ impl ScreenshotUi {
     }
 
     pub fn action(&self, raw: Keysym, mods: ModifiersState) -> Option<Action> {
-        let Self::Open { button, .. } = self else {
+        let Self::Open { button, record, .. } = self else {
             return None;
         };
 
         // Pressing Space while the button is down goes into origin moving rather than capture.
         if matches!(button, Button::Down { .. }) && raw == Keysym::space {
+            return None;
+        }
+
+        // lnome: V switches Screenshot / Record, S and C pick Selection / Screen (as in GNOME).
+        if !mods.ctrl && !mods.alt && !mods.shift {
+            match raw {
+                Keysym::v => return Some(Action::ScreenshotRecordMode(!*record)),
+                Keysym::s => return Some(Action::ScreenshotScreenMode(false)),
+                Keysym::c => return Some(Action::ScreenshotScreenMode(true)),
+                _ => (),
+            }
+        }
+        // Copying a recording to the clipboard isn't a thing.
+        if *record && mods.ctrl && raw == Keysym::c {
             return None;
         }
 
@@ -850,11 +1025,29 @@ impl ScreenshotUi {
         point: Point<i32, Physical>,
         slot: Option<TouchSlot>,
     ) -> bool {
+        let hit = match self {
+            Self::Open {
+                output_data,
+                record,
+                screen,
+                show_pointer,
+                button: Button::Up,
+                ..
+            } => output_data.get(&output).map_or(PanelHit::None, |data| {
+                hit_panel(data, panel_key(*record, *screen, *show_pointer), point)
+            }),
+            _ => PanelHit::None,
+        };
+        if let PanelHit::Chip(chip) = hit {
+            self.choose(chip);
+            return true;
+        }
+
         let Self::Open {
             selection,
             output_data,
-            show_pointer,
             button,
+            screen,
             ..
         } = self
         else {
@@ -887,20 +1080,26 @@ impl ScreenshotUi {
             return false;
         };
 
-        if let Some((show, hide)) = &output_data.panel {
-            let buffer = if *show_pointer { hide } else { show };
-            let panel_size = buffer.texture().size();
-            let location = panel_location(output_data, panel_size);
+        if hit == PanelHit::Capture {
+            *button = Button::Down {
+                touch_slot: slot,
+                on_capture_button: true,
+                last_pos: (output, point),
+                move_state: None,
+            };
+            return false;
+        }
 
-            if is_within_capture_button(output_data.scale, panel_size, point - location) {
-                *button = Button::Down {
-                    touch_slot: slot,
-                    on_capture_button: true,
-                    last_pos: (output, point),
-                    move_state: None,
-                };
-                return false;
-            }
+        // Whole-screen mode: a click picks the output.
+        if *screen {
+            let size = output_data.size;
+            *selection = (
+                output,
+                Point::from((0, 0)),
+                Point::from((size.w - 1, size.h - 1)),
+            );
+            self.update_buffers();
+            return true;
         }
 
         *button = Button::Down {
@@ -922,6 +1121,8 @@ impl ScreenshotUi {
             output_data,
             button,
             show_pointer,
+            record,
+            screen,
             ..
         } = self
         else {
@@ -963,14 +1164,9 @@ impl ScreenshotUi {
                 return None;
             };
 
-            if let Some((show, hide)) = &output_data.panel {
-                let buffer = if *show_pointer { hide } else { show };
-                let panel_size = buffer.texture().size();
-                let location = panel_location(output_data, panel_size);
-
-                if is_within_capture_button(output_data.scale, panel_size, point - location) {
-                    return Some(true);
-                }
+            let key = panel_key(*record, *screen, *show_pointer);
+            if hit_panel(output_data, key, point) == PanelHit::Capture {
+                return Some(true);
             }
         }
 
@@ -1091,91 +1287,155 @@ fn panel_location(output_data: &OutputData, panel_size: Size<i32, Buffer>) -> Po
     Point::from((x, y))
 }
 
-fn is_within_capture_button(
-    scale: f64,
-    panel_size: Size<i32, Buffer>,
-    pos_within_panel: Point<i32, Physical>,
-) -> bool {
-    let padding: i32 = to_physical_precise_round(scale, PADDING);
-    let radius = to_physical_precise_round::<i32>(scale, RADIUS) - 2;
+fn hit_panel(data: &OutputData, key: usize, point: Point<i32, Physical>) -> PanelHit {
+    let Some(panel) = data.panels.get(key) else {
+        return PanelHit::None;
+    };
+    let pos = point - panel_location(data, panel.buffer.texture().size());
+    let (c, r) = panel.button;
+    if (pos.x - c.x).pow(2) + (pos.y - c.y).pow(2) <= r * r {
+        return PanelHit::Capture;
+    }
+    match panel.chips.iter().position(|chip| chip.contains(pos)) {
+        Some(i) => PanelHit::Chip(i),
+        None => PanelHit::None,
+    }
+}
 
-    let xc = padding + radius;
-    let yc = panel_size.h / 2;
-    let pos = pos_within_panel;
-
-    (pos.x - xc) * (pos.x - xc) + (pos.y - yc) * (pos.y - yc) <= radius * radius
+fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    let r = r.min(h / 2.).min(w / 2.);
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -TAU / 4., 0.);
+    cr.arc(x + w - r, y + h - r, r, 0., TAU / 4.);
+    cr.arc(x + r, y + h - r, r, TAU / 4., TAU / 2.);
+    cr.arc(x + r, y + r, r, TAU / 2., TAU * 3. / 4.);
+    cr.close_path();
 }
 
 fn render_panel(
     renderer: &mut GlesRenderer,
     scale: f64,
-    text: &str,
-) -> anyhow::Result<TextureBuffer<GlesTexture>> {
+    record: bool,
+    screen: bool,
+    pointer: bool,
+) -> anyhow::Result<Panel> {
     let _span = tracy_client::span!("screenshot_ui::render_panel");
 
-    let padding: i32 = to_physical_precise_round(scale, PADDING);
+    let px = |v: i32| -> f64 { to_physical_precise_round::<i32>(scale, v).into() };
+    let padding = px(PADDING);
     // Keep the border width even to avoid blurry edges.
     let border_width = (f64::from(BORDER) / 2. * scale).round() * 2.;
-    let half_border_width = (border_width / 2.) as i32;
-    let radius: i32 = to_physical_precise_round(scale, RADIUS);
+    let r = px(RADIUS);
     let circle_stroke: f64 = to_physical_precise_round(scale, 2.);
+    let chip_h = px(CHIP_H);
+    let chip_pad = px(CHIP_PAD);
+    let group_gap = px(10);
+    let row_gap = px(10);
 
     // Add 2 px of spacing to separate the backgrounds of the "Space" and "P" keys.
     let spacing = to_physical_precise_round::<i32>(scale, 2) * 1024;
 
     let mut font = FontDescription::from_string(FONT);
     font.set_absolute_size(to_physical_precise_round(scale, font.size()));
+    let mut chip_font = FontDescription::from_string(CHIP_FONT);
+    chip_font.set_absolute_size(to_physical_precise_round(scale, chip_font.size()));
+
+    let help = help_text(record, pointer);
+    let labels = [
+        "Screenshot",
+        "<span foreground='#E5484D'>\u{25CF}</span> Record",
+        "Selection",
+        "Screen",
+    ];
+
+    let measure = |cr: &cairo::Context, markup: &str, font: &FontDescription| {
+        let layout = pangocairo::functions::create_layout(cr);
+        layout.context().set_round_glyph_positions(false);
+        layout.set_font_description(Some(font));
+        layout.set_alignment(Alignment::Left);
+        layout.set_markup(markup);
+        layout.set_spacing(spacing);
+        layout
+    };
 
     let surface = ImageSurface::create(cairo::Format::ARgb32, 0, 0)?;
     let cr = cairo::Context::new(&surface)?;
-    let layout = pangocairo::functions::create_layout(&cr);
-    layout.context().set_round_glyph_positions(false);
-    layout.set_font_description(Some(&font));
-    layout.set_alignment(Alignment::Left);
-    layout.set_markup(text);
-    layout.set_spacing(spacing);
+    let (help_w, help_h) = measure(&cr, &help, &font).pixel_size();
+    let chip_w: Vec<f64> = labels
+        .iter()
+        .map(|l| f64::from(measure(&cr, l, &chip_font).pixel_size().0) + chip_pad * 2.)
+        .collect();
+    drop(cr);
 
-    let (mut width, mut height) = layout.pixel_size();
-
-    width += padding + radius * 2 + padding - half_border_width + padding;
-    height = max(height, radius * 2);
-    height += padding * 2;
+    let chips_w = chip_w.iter().sum::<f64>() + group_gap;
+    let content_w = chips_w.max(help_w.into());
+    let content_h = chip_h + row_gap + f64::from(help_h);
+    let content_x = padding + r * 2. + padding * 1.5;
+    let width = (content_x + content_w + padding * 1.5).ceil() as i32;
+    let height = (padding * 2. + content_h.max(r * 2.)).ceil() as i32;
 
     let surface = ImageSurface::create(cairo::Format::ARgb32, width, height)?;
     let cr = cairo::Context::new(&surface)?;
     cr.set_source_rgb(0.1, 0.1, 0.1);
     cr.paint()?;
 
-    let padding = f64::from(padding);
-    let half_border_width = f64::from(half_border_width);
-    let r = f64::from(radius);
-
+    // The capture button: white for a screenshot, red for a recording.
     let yc = f64::from(height / 2);
-
+    let xc = padding + r;
     cr.new_sub_path();
-    cr.arc(padding + r, yc, r, 0., TAU);
+    cr.arc(xc, yc, r, 0., TAU);
     cr.set_source_rgb(1., 1., 1.);
     cr.fill()?;
-
     cr.new_sub_path();
-    cr.arc(padding + r, yc, r - circle_stroke, 0., TAU);
+    cr.arc(xc, yc, r - circle_stroke, 0., TAU);
     cr.set_source_rgb(0.1, 0.1, 0.1);
     cr.fill()?;
-
     cr.new_sub_path();
-    cr.arc(padding + r, yc, r - circle_stroke * 2., 0., TAU);
-    cr.set_source_rgb(1., 1., 1.);
+    cr.arc(xc, yc, r - circle_stroke * 2., 0., TAU);
+    if record {
+        cr.set_source_rgb(RECORD_RED.0, RECORD_RED.1, RECORD_RED.2);
+    } else {
+        cr.set_source_rgb(1., 1., 1.);
+    }
     cr.fill()?;
 
-    cr.move_to(padding + r * 2. + padding - half_border_width, padding);
+    // Chips: two segmented groups.
+    let top = ((f64::from(height) - content_h) / 2.).round();
+    let selected = [!record, record, !screen, screen];
+    let mut chips = [Rectangle::default(); 4];
+    let mut x = content_x;
+    for group in [0..2, 2..4] {
+        let gw: f64 = chip_w[group.clone()].iter().sum();
+        rounded_rect(&cr, x, top, gw, chip_h, chip_h / 2.);
+        cr.set_source_rgb(0.17, 0.17, 0.17);
+        cr.fill()?;
+        for i in group {
+            let w = chip_w[i];
+            if selected[i] {
+                rounded_rect(&cr, x + 2., top + 2., w - 4., chip_h - 4., chip_h / 2.);
+                cr.set_source_rgb(0.36, 0.36, 0.36);
+                cr.fill()?;
+            }
+            let layout = measure(&cr, labels[i], &chip_font);
+            let (tw, th) = layout.pixel_size();
+            cr.move_to(
+                (x + (w - f64::from(tw)) / 2.).round(),
+                (top + (chip_h - f64::from(th)) / 2.).round(),
+            );
+            let v = if selected[i] { 1. } else { 0.7 };
+            cr.set_source_rgb(v, v, v);
+            pangocairo::functions::show_layout(&cr, &layout);
+            chips[i] = Rectangle::new(
+                Point::from((x as i32, top as i32)),
+                Size::from((w as i32, chip_h as i32)),
+            );
+            x += w;
+        }
+        x += group_gap;
+    }
 
-    let layout = pangocairo::functions::create_layout(&cr);
-    layout.context().set_round_glyph_positions(false);
-    layout.set_font_description(Some(&font));
-    layout.set_alignment(Alignment::Left);
-    layout.set_markup(text);
-    layout.set_spacing(spacing);
-
+    cr.move_to(content_x, top + chip_h + row_gap);
+    let layout = measure(&cr, &help, &font);
     cr.set_source_rgb(1., 1., 1.);
     pangocairo::functions::show_layout(&cr, &layout);
 
@@ -1201,5 +1461,9 @@ fn render_panel(
         Vec::new(),
     )?;
 
-    Ok(buffer)
+    Ok(Panel {
+        buffer,
+        button: (Point::from((xc as i32, yc as i32)), r as i32),
+        chips,
+    })
 }

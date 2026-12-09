@@ -383,7 +383,7 @@ impl<W: LayoutElement> FloatingSpace<W> {
         let id = self.active_window_id.as_ref()?;
         self.tiles
             .iter()
-            .find(|tile| tile.window().id() == id)
+            .find(|tile| tile.window().id() == id && !tile.minimized)
             .map(Tile::window)
     }
 
@@ -391,8 +391,105 @@ impl<W: LayoutElement> FloatingSpace<W> {
         let id = self.active_window_id.as_ref()?;
         self.tiles
             .iter_mut()
-            .find(|tile| tile.window().id() == id)
+            .find(|tile| tile.window().id() == id && !tile.minimized)
             .map(Tile::window_mut)
+    }
+
+    /// lnome: whether the window is minimized.
+    pub fn is_minimized(&self, id: &W::Id) -> bool {
+        self.idx_of(id).is_some_and(|idx| self.tiles[idx].minimized)
+    }
+
+    /// lnome: indices of the window's family in this layout: its topmost ancestor and all of that
+    /// ancestor's descendants (dialogs), in stacking order.
+    fn family_of(&self, idx: usize) -> Vec<usize> {
+        let mut root = idx;
+        for _ in 0..self.tiles.len() {
+            let win = self.tiles[root].window();
+            match self.tiles.iter().position(|t| win.is_child_of(t.window())) {
+                Some(parent) if parent != root => root = parent,
+                _ => break,
+            }
+        }
+
+        let mut family = vec![root];
+        loop {
+            let before = family.len();
+            for (i, tile) in self.tiles.iter().enumerate() {
+                if !family.contains(&i)
+                    && family
+                        .iter()
+                        .any(|&f| tile.window().is_child_of(self.tiles[f].window()))
+                {
+                    family.push(i);
+                }
+            }
+            if family.len() == before {
+                break;
+            }
+        }
+        family.sort_unstable();
+        family
+    }
+
+    /// lnome: hide a window together with its parent and dialogs. They go to the bottom of the
+    /// stack and the topmost visible window becomes active (if there is none, `active_window()`
+    /// returns `None`).
+    pub fn minimize(&mut self, id: &W::Id, to_tiling: bool) -> bool {
+        let Some(idx) = self.idx_of(id) else {
+            return false;
+        };
+
+        let family = self.family_of(idx);
+        let mut moved = Vec::with_capacity(family.len());
+        for &i in family.iter().rev() {
+            moved.push((self.tiles.remove(i), self.data.remove(i)));
+        }
+        // Keep the family's own stacking order (children above parents).
+        for (mut tile, data) in moved.into_iter().rev() {
+            tile.minimized = true;
+            if tile.window().id() == id {
+                tile.unminimize_to_tiling = to_tiling;
+            }
+            self.tiles.push(tile);
+            self.data.push(data);
+        }
+
+        let active_hidden = self
+            .active_window_id
+            .as_ref()
+            .is_some_and(|active| self.is_minimized(active));
+        if active_hidden {
+            if let Some(top) = self.tiles.iter().find(|tile| !tile.minimized) {
+                self.active_window_id = Some(top.window().id().clone());
+            }
+        }
+        true
+    }
+
+    /// lnome: un-hide a minimized window and its family. Returns `None` if it wasn't minimized,
+    /// otherwise the windows that were tiled before being minimized.
+    pub fn take_minimized(&mut self, id: &W::Id) -> Option<Vec<W::Id>> {
+        let idx = self.idx_of(id)?;
+        if !self.tiles[idx].minimized {
+            return None;
+        }
+        let mut to_tiling = Vec::new();
+        for i in self.family_of(idx) {
+            let tile = &mut self.tiles[i];
+            tile.minimized = false;
+            if std::mem::take(&mut tile.unminimize_to_tiling) {
+                to_tiling.push(tile.window().id().clone());
+            }
+        }
+        Some(to_tiling)
+    }
+
+    /// lnome: where a minimized window goes back to when restored.
+    pub fn set_unminimize_to_tiling(&mut self, id: &W::Id, to_tiling: bool) {
+        if let Some(idx) = self.idx_of(id) {
+            self.tiles[idx].unminimize_to_tiling = to_tiling;
+        }
     }
 
     pub fn has_window(&self, id: &W::Id) -> bool {
@@ -510,12 +607,21 @@ impl<W: LayoutElement> FloatingSpace<W> {
     fn remove_tile_by_idx(&mut self, idx: usize) -> RemovedTile<W> {
         let mut tile = self.tiles.remove(idx);
         let data = self.data.remove(idx);
+        // lnome: minimizing only exists in the floating layout.
+        tile.minimized = false;
+        tile.unminimize_to_tiling = false;
 
         if self.tiles.is_empty() {
             self.active_window_id = None;
         } else if Some(tile.window().id()) == self.active_window_id.as_ref() {
-            // The active tile was removed, make the topmost tile active.
-            self.active_window_id = Some(self.tiles[0].window().id().clone());
+            // The active tile was removed, make the topmost tile active (lnome: preferring one
+            // that isn't minimized).
+            let top = self
+                .tiles
+                .iter()
+                .find(|t| !t.minimized)
+                .unwrap_or(&self.tiles[0]);
+            self.active_window_id = Some(top.window().id().clone());
         }
 
         // Stop interactive resize.
@@ -562,7 +668,7 @@ impl<W: LayoutElement> FloatingSpace<W> {
     }
 
     pub fn activate_window_without_raising(&mut self, id: &W::Id) -> bool {
-        if !self.contains(id) {
+        if !self.contains(id) || self.is_minimized(id) {
             return false;
         }
 
@@ -574,6 +680,7 @@ impl<W: LayoutElement> FloatingSpace<W> {
         let Some(idx) = self.idx_of(id) else {
             return false;
         };
+        self.tiles[idx].minimized = false;
 
         self.raise_window(idx, 0);
         self.active_window_id = Some(id.clone());
@@ -846,7 +953,7 @@ impl<W: LayoutElement> FloatingSpace<W> {
         let center = self.data[active_idx].center();
 
         let result = zip(&self.tiles, &self.data)
-            .filter(|(tile, _)| tile.window().id() != active_id)
+            .filter(|(tile, _)| tile.window().id() != active_id && !tile.minimized)
             .map(|(tile, data)| (tile, distance(center, data.center())))
             .filter(|(_, dist)| *dist > 0.)
             .min_by(|(_, dist_a), (_, dist_b)| f64::total_cmp(dist_a, dist_b));
@@ -1075,6 +1182,9 @@ impl<W: LayoutElement> FloatingSpace<W> {
 
         let active = self.active_window_id.clone();
         for (tile, tile_pos) in self.tiles_with_render_positions() {
+            if tile.minimized {
+                continue;
+            }
             // For the active tile, draw the focus ring.
             let focus_ring = focus_ring && Some(tile.window().id()) == active.as_ref();
 
@@ -1164,12 +1274,13 @@ impl<W: LayoutElement> FloatingSpace<W> {
     pub fn refresh(&mut self, is_active: bool, is_focused: bool) {
         let active = self.active_window_id.clone();
         for tile in &mut self.tiles {
+            let minimized = tile.minimized;
             let win = tile.window_mut();
 
             win.set_active_in_column(true);
             win.set_floating(true);
 
-            let mut is_active = is_active && Some(win.id()) == active.as_ref();
+            let mut is_active = is_active && Some(win.id()) == active.as_ref() && !minimized;
             if self.options.deactivate_unfocused_windows {
                 is_active &= is_focused;
             }

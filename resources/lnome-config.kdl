@@ -279,6 +279,40 @@ layout {
 
 // lnome: no waybar. lnome replaces the bar with floating widgets (not written yet).
 
+// lnome: the shell (auto-hiding side dock on the left edge; widgets later).
+// Pinned apps: ~/.config/lnome/dock-pinned (imported from GNOME's favourites on first start).
+// lnome-shell-run restarts the shell (with default settings) if it crashes.
+spawn-at-startup "lnome-shell-run"
+
+// lnome: run apps natively on Wayland where they support it (crisper, less latency than X11).
+environment {
+    ELECTRON_OZONE_PLATFORM_HINT "auto" // Discord, VS Code, other Electron apps
+    MOZ_ENABLE_WAYLAND "1"              // Firefox ESR
+    QT_QPA_PLATFORM "wayland;xcb"
+    _JAVA_AWT_WM_NONREPARENTING "1"     // JetBrains IDEs (X11 through xwayland-satellite)
+    // Password prompts for ssh / ssh-add / git (instead of /usr/bin/ssh-askpass, which on Debian
+    // is often KDE's ksshaskpass + KDE Wallet).
+    SSH_ASKPASS "lnome-askpass"
+    // Not a terminal: never pass a TERM (e.g. "linux" from the TTY lnome was started on) to apps;
+    // VTE terminals like FHI would keep it for their shells (8 colours, no highlighting).
+    TERM null
+}
+
+// lnome: what gnome-shell used to provide, by small standalone programs (Debian packages
+// swaylock, swayidle for now). Comment out any you don't want.
+spawn-at-startup "lnome-wallpaper"          // wallpaper: lnome Settings > Wallpaper (or GNOME's)
+spawn-at-startup "lnome-notifyd"            // notifications (lnome-shell shows them)
+// Admin password prompts (polkit agent), apps' "unsaved work" logout inhibitors and the
+// Log Out / Restart / Power Off dialog. Replaces polkit-gnome-authentication-agent-1.
+spawn-at-startup "lnome-dialogs" "--service"
+// lnome: SSH agent (git push etc.; SSH_AUTH_SOCK already points here). gnome-session starts it in
+// GNOME; systemd's autostart skips that entry. Debian 12 workaround #9.
+spawn-at-startup "/usr/bin/gnome-keyring-daemon" "--start" "--components=ssh"
+// Lock / screens off when idle (swayidle), with the times from lnome Settings → Lock & Idle.
+spawn-at-startup "lnome-settings" "--run-idle"
+// lnome Settings stays loaded (window hidden) so opening it is instant (~0.1 s instead of ~0.5 s).
+spawn-at-startup "lnome-settings" "--service"
+
 // To run a shell command (with variables, pipes, etc.), use spawn-sh-at-startup:
 // spawn-sh-at-startup "qs -c ~/source/qs/MyAwesomeShell"
 
@@ -293,6 +327,15 @@ hotkey-overlay {
 // This option will also fix border/focus ring drawing behind some semitransparent windows.
 // After enabling or disabling this, you need to restart the apps for this to take effect.
 // prefer-no-csd
+
+// lnome: runs X11 apps through xwayland-satellite (started on demand, sets $DISPLAY).
+// Debian 12 workaround (see lnome-plan/debian12-workarounds.md): Debian 12 has no
+// xwayland-satellite package and its Xwayland (22.1) is too old, so both are built into
+// ~/.local/lnome and this wrapper makes satellite use that Xwayland.
+// On a newer distro: install the xwayland-satellite package and delete this block.
+xwayland-satellite {
+    path "~/.local/lnome/bin/xwayland-satellite"
+}
 
 // You can change the path where screenshots are saved.
 // A ~ at the front will be expanded to the home directory.
@@ -327,11 +370,25 @@ window-rule {
     default-column-width {}
 }
 
-// lnome: GNOME-style floating windows by default. Mod+V moves a window into
-// niri's scrolling layout and back. A proper per-workspace layout switch needs
-// compositor work; delete this rule to make scrolling tiling the default.
+// lnome: GNOME-style floating windows by default. Tiling mode (Quick Settings > Tiling,
+// Mod+Shift+T) switches this catch-all rule off and tiles every window; rules that match
+// specific windows (dialogs, picture-in-picture) still apply. Mod+V moves one window.
 window-rule {
     open-floating true
+}
+
+// lnome: system dialogs (lnome-askpass, lnome-dialogs: passwords, Log Out / Power Off): centred,
+// rounded, never in screenshots or screencasts.
+window-rule {
+    match app-id=r#"^dev\.lnome\.(Askpass|Dialogs)"#
+    open-floating true
+    open-focused true
+    geometry-corner-radius 18
+    clip-to-geometry true
+    block-out-from "screen-capture"
+    focus-ring { off; }
+    border { off; }
+    shadow { on; }
 }
 
 // Open the Firefox picture-in-picture player as floating by default.
@@ -382,9 +439,9 @@ binds {
     Mod+T hotkey-overlay-title="Open a Terminal: FHI" { spawn "FHI"; }
     Ctrl+Alt+T hotkey-overlay-title=null { spawn "FHI"; }
     Mod+E hotkey-overlay-title="Open Files: FHI" { spawn "FHI"; }
-    // lnome: no launcher or screen locker yet (the app grid and lock screen are
-    // still to be written), so Mod+D opens the Overview for now.
-    Mod+D hotkey-overlay-title="Overview (app grid not written yet)" { toggle-overview; }
+    // lnome: the app grid (lnome-shell). Like GNOME's Super+A; the Overview stays on Mod+O.
+    Mod+D hotkey-overlay-title="Show Apps" { spawn "lnome-shell" "--toggle-apps"; }
+    Mod+A hotkey-overlay-title=null { spawn "lnome-shell" "--toggle-apps"; }
 
     // Use spawn-sh to run a shell command. Do this if you need pipes, multiple commands, etc.
     // Note: the entire command goes as a single argument. It's passed verbatim to `sh -c`.
@@ -413,6 +470,9 @@ binds {
     XF86MonBrightnessUp allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "+10%"; }
     XF86MonBrightnessDown allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "10%-"; }
 
+    // lnome: lock the screen. Mod+L like GNOME's Super+L (focus-right stays on Mod+Right).
+    Mod+L hotkey-overlay-title="Lock the Screen" { spawn "lnome-lock"; }
+
     // Open/close the Overview: a zoomed-out view of workspaces and windows.
     // You can also move the mouse into the top-left hot corner,
     // or do a four-finger swipe up on a touchpad.
@@ -426,10 +486,10 @@ binds {
     Mod+Down  { focus-window-down; }
     Mod+Up    { focus-window-up; }
     Mod+Right { focus-column-right; }
-    Mod+H     { focus-column-left; }
+    // lnome: Super+H hides the window like GNOME (Mod+Left still focuses the column on the left).
+    Mod+H hotkey-overlay-title="Minimize Window" { minimize-window; }
     Mod+J     { focus-window-down; }
     Mod+K     { focus-window-up; }
-    Mod+L     { focus-column-right; }
 
     Mod+Ctrl+Left  { move-column-left; }
     Mod+Ctrl+Down  { move-window-down; }
@@ -616,6 +676,8 @@ binds {
     // Move the focused window between the floating and the tiling layout.
     Mod+V       { toggle-window-floating; }
     Mod+Shift+V { switch-focus-between-floating-and-tiling; }
+    // lnome: switch every window between floating and tiling (also in Quick Settings).
+    Mod+Shift+T hotkey-overlay-title="Toggle Tiling Mode" { spawn "lnome-shell" "--toggle-tiling"; }
 
     // Toggle tabbed column display mode.
     // Windows in this column will appear as vertical tabs,
@@ -631,7 +693,11 @@ binds {
     Mod+Space       { switch-layout "next"; }
     Mod+Shift+Space { switch-layout "prev"; }
 
-    Print { screenshot; }
+    // Screenshot or screen recording: choose with the Screenshot / Record buttons (or V), and
+    // a selection or the whole screen (S / C). While recording, Print stops it.
+    Print hotkey-overlay-title="Screenshot or Recording" { screenshot; }
+    // Start / stop recording the whole focused screen right away (as in GNOME).
+    Ctrl+Shift+Alt+R hotkey-overlay-title="Start / Stop Screen Recording" { spawn "lnome-recorder" "--toggle"; }
     Ctrl+Print { screenshot-screen; }
     Alt+Print { screenshot-window; }
 
@@ -653,3 +719,7 @@ binds {
     // moving the mouse or pressing any other key.
     Mod+Shift+P { power-off-monitors; }
 }
+
+// lnome Settings (lnome-settings) writes settings.kdl from ~/.config/lnome/settings.ini.
+// Keep this line last: included settings override everything above.
+include optional=true "settings.kdl"

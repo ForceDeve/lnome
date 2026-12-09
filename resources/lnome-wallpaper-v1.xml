@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="lnome_wallpaper_v1">
+  <copyright>
+    Part of lnome.
+  </copyright>
+
+  <description summary="let the compositor scale a wallpaper's pixels (sharp or text cells)">
+    lnome-wallpaper sends small buffers and lets the compositor's GPU do the scaling, so a
+    chunky-pixel or text-mode wallpaper costs a small upload per frame instead of a full-screen
+    one. The global's presence tells the client the compositor can do it.
+  </description>
+
+  <interface name="lnome_wallpaper_v1" version="2">
+    <request name="destroy" type="destructor"/>
+
+    <enum name="scaling">
+      <entry name="smooth" value="0" summary="usual (linear) scaling"/>
+      <entry name="sharp" value="1" summary="nearest-neighbour: every buffer pixel a crisp block"/>
+      <entry name="text_cells" value="2" summary="text mode: the buffer holds a header row, one
+        texel per character cell, then the font; the compositor draws the characters"/>
+      <entry name="generated" value="3" since="2" summary="the compositor draws a generated
+        picture (program in the header) from a precomputed map; the client only commits the
+        time"/>
+    </enum>
+
+    <request name="set_scaling">
+      <description summary="how to scale the surface's buffer (double-buffered)">
+        Applied on the surface's next commit.
+
+        text_cells buffer layout, each texel read as 0x00RRGGBB (XRGB8888):
+        row 0: [0] 0x4c4e4d magic, [1] columns, [2] rows, [3] cell width (px) * 256 + cell
+        height (px), [4] x offset of the grid on the surface in buffer-scale px (signed 24-bit),
+        [5] y offset (signed 24-bit), [6] flags (bit 0: tinted cell background), [7] fixed
+        foreground colour (0 = the cell's own colour), [8] number of glyphs.
+        rows 1 to rows: one texel per cell, glyph index * 32768 + rgb555 colour.
+        next cell-height rows: the font, glyph i at x = i * cell width, coverage in red.
+
+        generated buffer layout (ARGB8888; header texels read as 0x00RRGGBB):
+        row 0: [0] 0x4c4e47 magic, [1] program (1 black hole, 2 aurora, 3 nebula, 4 starfield,
+        5 plasma), [2] time in ms modulo 2^24, [3] map width, [4] map height (0 = no map),
+        [5] disk inner radius * 1000, [6] disk outer radius * 1000, [7] speed * 100000,
+        [8] Doppler beaming * 1000, [9] exposure * 1000, [10] colour variant, [11] stars * 1000,
+        [12] scale * 1000, [13] drift in px, [14] style (0 normal, 1 dithered, 2 ASCII),
+        [15] dithered pixel size, [16] dither matrix (0, 4, 8), [17] palette size, [18] glyphs,
+        [19] cell width, [20] cell height, [21] grid x, [22] grid y (signed 24-bit), [23] columns,
+        [24] rows, [25] flags (bit 0 tinted cell background, bit 1 characters in palette
+        colours), [26] fixed character colour (0 = own), [27] dither spread (0..255);
+        [32 + i] palette colour i.
+        rows 1 to map height: the black hole map, one texel per screen pixel: alpha 0 = sky,
+        RGB its colour; otherwise alpha = 1 + Doppler factor (0.2 to 1.8) in 254 steps, RGB =
+        (1 + disk radius in 4094 steps) * 4096 + disk angle in 4096 steps.
+        ASCII: the next cell-height rows hold the font, glyph i at x = i * cell width, coverage
+        in red.
+        Any commit redraws the whole surface: a client typically rewrites the time and damages
+        row 0 only, so the map is uploaded once.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="scaling" type="uint" enum="scaling"/>
+    </request>
+  </interface>
+</protocol>

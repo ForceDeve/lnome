@@ -839,6 +839,7 @@ impl State {
                         is_active: false,
                         pid: None,
                         pw_node_id: None,
+                        is_recording: false,
                     };
                     events.push(Event::CastStartedOrChanged { cast });
                 }
@@ -865,6 +866,11 @@ impl State {
                         is_active: cast.is_active(),
                         pid: None,
                         pw_node_id,
+                        is_recording: self
+                            .niri
+                            .casting
+                            .recording_sessions
+                            .contains(&cast.session_id),
                     };
                     events.push(Event::CastStartedOrChanged { cast });
                 }
@@ -900,6 +906,9 @@ impl State {
                         is_active: true,
                         pid: queue.credentials().map(|creds| creds.pid),
                         pw_node_id: None,
+                        is_recording: queue
+                            .credentials()
+                            .is_some_and(|creds| crate::utils::is_lnome_recorder(creds.pid)),
                     };
                     events.push(Event::CastStartedOrChanged { cast });
                 }

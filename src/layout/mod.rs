@@ -3218,6 +3218,30 @@ impl<W: LayoutElement> Layout<W> {
         workspace.set_window_floating(window, floating);
     }
 
+    /// lnome: minimize (hide) a window; activating it restores it.
+    pub fn minimize_window(&mut self, window: &W::Id) {
+        if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
+            if move_.tile.window().id() == window {
+                return;
+            }
+        }
+        if let Some(ws) = self.workspaces_mut().find(|ws| ws.has_window(window)) {
+            ws.minimize_window(window);
+        }
+    }
+
+    pub fn is_window_minimized(&self, window: &W::Id) -> bool {
+        self.workspaces()
+            .any(|(_, _, ws)| ws.is_window_minimized(window))
+    }
+
+    /// lnome: set whether a minimized window goes to tiling or floating when restored.
+    pub fn set_unminimize_to_tiling(&mut self, window: &W::Id, to_tiling: bool) {
+        if let Some(ws) = self.workspaces_mut().find(|ws| ws.has_window(window)) {
+            ws.set_unminimize_to_tiling(window, to_tiling);
+        }
+    }
+
     pub fn focus_floating(&mut self) {
         let Some(workspace) = self.active_workspace_mut() else {
             return;

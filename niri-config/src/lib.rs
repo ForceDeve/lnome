@@ -1481,6 +1481,8 @@ mod tests {
                 hide_after_inactive_ms: Some(
                     3000,
                 ),
+                glow: None,
+                shadow: None,
             },
             screenshot_path: ScreenshotPath(
                 Some(

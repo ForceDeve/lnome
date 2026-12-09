@@ -1,0 +1,32 @@
+#!/bin/sh
+# lnome-lock: locks the screen with lnome's lock screen (`lnome-shell --lock`): blurred
+# wallpaper, clock, profile picture, one dot per typed character. Returns once the screen is
+# locked (swayidle's before-sleep relies on that).
+#
+# If it can't start, falls back to swaylock (wallpaper, keyboard layout name hidden).
+#
+# Stuck on a dark grey screen (the lock screen crashed; the session stays locked on purpose):
+# switch to a TTY (Ctrl+Alt+F3), log in and run
+#     WAYLAND_DISPLAY=wayland-1 ~/.local/lnome/bin/lnome-lock
+# then switch back (Ctrl+Alt+F2 or the VT lnome runs on) and unlock.
+
+dir=$(dirname "$(readlink -f "$0")")
+if "$dir/lnome-shell" --lock -f; then
+    exit 0
+fi
+echo "lnome-lock: lnome-shell --lock failed, using swaylock" >&2
+
+key=picture-uri
+if gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null | grep -q dark; then
+    key=picture-uri-dark
+fi
+uri=$(gsettings get org.gnome.desktop.background "$key" 2>/dev/null)
+path=$(python3 -I -c 'import sys, urllib.parse as u; print(u.unquote(u.urlparse(sys.argv[1].strip("\x27")).path))' "$uri")
+
+set -- -f -K -c 202020 --indicator-radius 70 --indicator-thickness 8 \
+    --inside-color 00000088 --ring-color ffffffaa --key-hl-color 3584e4ff \
+    --line-color 00000000 --separator-color 00000000 --text-color ffffffff
+if [ -n "$path" ] && [ -f "$path" ]; then
+    set -- "$@" -s fill -i "$path"
+fi
+exec swaylock "$@"

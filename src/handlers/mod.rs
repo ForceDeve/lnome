@@ -75,7 +75,7 @@ use smithay::{
 pub use crate::handlers::xdg_shell::KdeDecorationsModeState;
 use crate::layout::workspace::WorkspaceId;
 use crate::layout::ActivateWindow;
-use crate::niri::{DndIcon, NewClient, State};
+use crate::niri::{DndIcon, LockState, NewClient, State};
 use crate::protocols::ext_workspace::{self, ExtWorkspaceHandler, ExtWorkspaceManagerState};
 use crate::protocols::foreign_toplevel::{
     self, ForeignToplevelHandler, ForeignToplevelManagerState,
@@ -462,6 +462,13 @@ impl SessionLockHandler for State {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
+        // lnome: keep a still of the wallpaper for the lock screen (and to show instead of a
+        // flash of colour while it starts), but only when going from unlocked to locked.
+        if matches!(self.niri.lock_state, LockState::Unlocked) {
+            self.backend.with_primary_renderer(|renderer| {
+                self.niri.snapshot_wallpaper(renderer);
+            });
+        }
         self.niri.lock(confirmation);
     }
 
@@ -592,6 +599,14 @@ impl ForeignToplevelHandler for State {
         if let Some((mapped, _)) = self.niri.layout.find_window_and_output(&wl_surface) {
             let window = mapped.window.clone();
             self.niri.layout.set_maximized(&window, false);
+        }
+    }
+
+    fn set_minimized(&mut self, wl_surface: WlSurface) {
+        if let Some((mapped, _)) = self.niri.layout.find_window_and_output(&wl_surface) {
+            let window = mapped.window.clone();
+            self.niri.layout.minimize_window(&window);
+            self.niri.queue_redraw_all();
         }
     }
 }
@@ -858,6 +873,7 @@ impl OutputManagementHandler for State {
 delegate_output_management!(State);
 
 impl MutterX11InteropHandler for State {}
+crate::delegate_lnome_wallpaper!(State);
 delegate_mutter_x11_interop!(State);
 
 delegate_single_pixel_buffer!(State);

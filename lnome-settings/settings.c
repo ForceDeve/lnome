@@ -1,0 +1,528 @@
+// lnome-settings: the options table, loading/saving, and the niri config generator.
+#include "settings.h"
+#include "../lnome-common/theme.h"
+
+#include <stdio.h>
+#include <string.h>
+
+// Rows leave the trailing fields they don't use (choices) out.
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+// clang-format off
+const Option OPTIONS[] = {
+	// group, key, type, default, min, max, step, label, subtitle, unit, section, depends
+	{"windows", "focus-ring", OPT_BOOL, "true", 0, 0, 0, "Focus ring",
+	 "Coloured outline around the focused window", NULL, "Focus ring", NULL},
+	{"windows", "focus-ring-width", OPT_INT, "4", 1, 16, 1, "Width", NULL, "px", "Focus ring", "windows.focus-ring"},
+	{"windows", "focus-ring-theme", OPT_BOOL, "true", 0, 0, 0, "Theme colour",
+	 "The accent colour of the theme (Appearance)", NULL, "Focus ring", "windows.focus-ring"},
+	{"windows", "focus-ring-color", OPT_COLOR, "#7fc8ff", 0, 0, 0, "Colour", NULL, NULL, "Focus ring",
+	 "windows.focus-ring=true&windows.focus-ring-theme=false"},
+	{"windows", "focus-ring-inactive-color", OPT_COLOR, "#505050", 0, 0, 0, "Colour on other monitors",
+	 "The focused window of a monitor you're not using", NULL, "Focus ring", "windows.focus-ring"},
+
+	{"windows", "border", OPT_BOOL, "false", 0, 0, 0, "Border",
+	 "Outline around every window, not just the focused one", NULL, "Border", NULL},
+	{"windows", "border-width", OPT_INT, "4", 1, 16, 1, "Width", NULL, "px", "Border", "windows.border"},
+	{"windows", "border-active-color", OPT_COLOR, "#ffc87f", 0, 0, 0, "Focused window", NULL, NULL, "Border", "windows.border"},
+	{"windows", "border-inactive-color", OPT_COLOR, "#505050", 0, 0, 0, "Other windows", NULL, NULL, "Border", "windows.border"},
+
+	{"windows", "ring-behind-transparent", OPT_BOOL, "false", 0, 0, 0, "Fill behind transparent windows",
+	 "Off: transparent windows (like FHI) show what's behind them. On: niri's default, the ring "
+	 "colour fills in behind them", NULL, "Look", NULL},
+	{"windows", "corner-radius", OPT_INT, "0", 0, 32, 1, "Rounded corners",
+	 "Rounds the window, focus ring and border; 0 = as the app draws itself", "px", "Look", NULL},
+	{"windows", "shadows", OPT_BOOL, "false", 0, 0, 0, "Shadows", "Drop shadows under windows", NULL, "Look", NULL},
+	{"windows", "gaps", OPT_INT, "16", 0, 64, 1, "Gaps", "Space between windows and around the screen edge", "px", "Look", NULL},
+
+	{"windows", "focus-follows-mouse", OPT_BOOL, "false", 0, 0, 0, "Focus follows the mouse",
+	 "Focus a window by moving the pointer over it, without clicking", NULL, "Behaviour", NULL},
+
+	{"animations", "enabled", OPT_BOOL, "true", 0, 0, 0, "Animations", NULL, NULL, "Animations", NULL},
+	{"animations", "slowdown", OPT_DOUBLE, "1.0", 0.25, 3.0, 0.05, "Duration",
+	 "1 = normal; lower is faster, higher is slower", "×", "Animations", "animations.enabled"},
+
+	{"dock", "autohide", OPT_BOOL, "true", 0, 0, 0, "Hide automatically",
+	 "Slides away until the pointer touches the screen edge", NULL, "Dock", NULL},
+	{"dock", "hide-delay", OPT_INT, "350", 0, 3000, 50, "Hide after",
+	 "How long the dock stays after the pointer leaves it", "ms", "Dock", "dock.autohide"},
+	{"dock", "running-dots", OPT_BOOL, "true", 0, 0, 0, "Running indicators",
+	 "Dots next to apps that have windows open", NULL, "Dock", NULL},
+
+	{"topbar", "enabled", OPT_BOOL, "true", 0, 0, 0, "Show the top bar", "Clock and status pills", NULL, "Top bar", NULL},
+	{"topbar", "reserve-space", OPT_BOOL, "true", 0, 0, 0, "Keep windows below it",
+	 "Off: maximized windows go under the pills", NULL, "Top bar", "topbar.enabled"},
+	{"topbar", "hide-over-windows", OPT_BOOL, "true", 0, 0, 0, "Hide when a window is under it",
+	 "Like the dock: slides away while a window reaches under the pills, so they don't sit on its close and "
+	 "minimise buttons. Touch the top edge to bring it back",
+	 NULL, "Top bar", "topbar.enabled=true&topbar.reserve-space=false"},
+	{"topbar", "clock", OPT_BOOL, "true", 0, 0, 0, "Time", NULL, NULL, "Clock", "topbar.enabled"},
+	{"topbar", "clock-24h", OPT_BOOL, "true", 0, 0, 0, "24-hour time", "Off: 8:05 PM", NULL, "Clock", "topbar.clock"},
+	{"topbar", "clock-seconds", OPT_BOOL, "false", 0, 0, 0, "Seconds", NULL, NULL, "Clock", "topbar.clock"},
+	{"topbar", "date", OPT_BOOL, "true", 0, 0, 0, "Date", NULL, NULL, "Clock", "topbar.enabled"},
+	{"topbar", "date-format", OPT_CHOICE, "weekday-day-month", 0, 0, 0, "Date format", NULL, NULL, "Clock", "topbar.date",
+	 "weekday-day-month=%a %e %b|day-month=%e %b|long=%A %e %B|weekday=%A|numeric=%d/%m|numeric-year=%d/%m/%Y|iso=%Y-%m-%d|us=%m/%d/%Y"},
+	{"topbar", "layout", OPT_BOOL, "true", 0, 0, 0, "Keyboard layout", NULL, NULL, "Status pill", "topbar.enabled"},
+	{"topbar", "volume", OPT_BOOL, "true", 0, 0, 0, "Volume", NULL, NULL, "Status pill", "topbar.enabled"},
+	{"topbar", "volume-percent", OPT_BOOL, "true", 0, 0, 0, "Volume percentage", NULL, NULL, "Status pill", "topbar.volume"},
+	{"topbar", "network", OPT_BOOL, "true", 0, 0, 0, "Network", NULL, NULL, "Status pill", "topbar.enabled"},
+	{"topbar", "network-name", OPT_BOOL, "true", 0, 0, 0, "Wi-Fi network name", "Off: just the signal icon", NULL,
+	 "Status pill", "topbar.network"},
+	{"topbar", "battery", OPT_BOOL, "true", 0, 0, 0, "Battery", NULL, NULL, "Status pill", "topbar.enabled"},
+	{"topbar", "battery-percent", OPT_BOOL, "true", 0, 0, 0, "Battery percentage", NULL, NULL, "Status pill", "topbar.battery"},
+	{"topbar", "battery-time", OPT_BOOL, "true", 0, 0, 0, "Battery time left",
+	 "Hours and minutes until empty (or until full while charging)", NULL, "Status pill", "topbar.battery"},
+	{"topbar", "cpu", OPT_BOOL, "false", 0, 0, 0, "CPU usage", "All cores together, updated every 2 seconds", NULL,
+	 "Status pill", "topbar.enabled"},
+	{"topbar", "ram", OPT_BOOL, "false", 0, 0, 0, "Memory usage", "RAM in use", NULL, "Status pill", "topbar.enabled"},
+	{"topbar", "disk", OPT_BOOL, "false", 0, 0, 0, "Disk usage", "Space used on the system disk (/)", NULL, "Status pill",
+	 "topbar.enabled"},
+	{"topbar", "notifications", OPT_CHOICE, "dot", 0, 0, 0, "Unread notifications",
+	 "Click it (or the clock) for the list", NULL, "Notifications", "topbar.enabled",
+	 "dot=A dot next to the clock|pill=Their own pill, with a bell"},
+	{"topbar", "notification-seconds", OPT_INT, "5", 1, 60, 1, "Pop-up time",
+	 "How long a new notification shows before it goes into the list. Critical ones stay until closed; "
+	 "the pointer on one keeps it", "s", "Notifications", NULL},
+
+	{"idle", "lock-after", OPT_INT, "5", 0, 240, 1, "Lock the screen after",
+	 "Minutes without input; 0 = never", "min", "When idle", NULL},
+	{"idle", "screen-off-after", OPT_INT, "10", 0, 240, 1, "Turn the screens off after",
+	 "Minutes without input; 0 = never", "min", "When idle", NULL},
+	{"idle", "lock-before-suspend", OPT_BOOL, "true", 0, 0, 0, "Lock before suspending",
+	 "So the computer wakes up locked", NULL, "When idle", NULL},
+
+	// [wallpaper]: read by lnome-wallpaper (it watches this file). "file" is set by the chooser
+	// on the Wallpaper page; no file = GNOME's wallpaper.
+	// Generated wallpapers: drawn by niri's GPU from a few numbers (lnome-wallpaper sends only
+	// the time each frame). Each one's settings show up when it's picked.
+	{"wallpaper", "generated", OPT_CHOICE, "none", 0, 0, 0, "Generated wallpaper",
+	 "Instead of the picture above. Drawn by the graphics card: almost no CPU, and always moving (kind to "
+	 "OLED screens). Works with the styles below", NULL, "Generated", NULL,
+	 "none=Off (show the picture above)|blackhole=Black hole|aurora=Aurora|nebula=Nebula|starfield=Starfield|"
+	 "plasma=Plasma"},
+	{"wallpaper", "blackhole-color", OPT_CHOICE, "gold", 0, 0, 0, "Disk colour", NULL, NULL, "Generated",
+	 "wallpaper.generated=blackhole", "gold=Gold|white=White-hot|blue=Blue|ember=Ember red"},
+	{"wallpaper", "bh-size", OPT_INT, "100", 30, 300, 10, "Size", "How close the camera is", "%", "Generated",
+	 "wallpaper.generated=blackhole", NULL},
+	{"wallpaper", "bh-x", OPT_INT, "50", 0, 100, 5, "Position across", "0 = left edge, 100 = right edge", "%",
+	 "Generated", "wallpaper.generated=blackhole", NULL},
+	{"wallpaper", "bh-y", OPT_INT, "50", 0, 100, 5, "Position down", "0 = top, 100 = bottom", "%", "Generated",
+	 "wallpaper.generated=blackhole", NULL},
+	{"wallpaper", "bh-tilt", OPT_INT, "5", 1, 60, 1, "Viewing angle", "How far above the disk you look from",
+	 "°", "Generated", "wallpaper.generated=blackhole", NULL},
+	{"wallpaper", "aurora-color", OPT_CHOICE, "green", 0, 0, 0, "Colours", NULL, NULL, "Generated",
+	 "wallpaper.generated=aurora", "green=Green and violet|teal=Teal and blue|pink=Pink and purple|fire=Gold and red"},
+	{"wallpaper", "nebula-color", OPT_CHOICE, "violet", 0, 0, 0, "Colours", NULL, NULL, "Generated",
+	 "wallpaper.generated=nebula", "violet=Violet|teal=Teal|crimson=Crimson|gold=Gold"},
+	{"wallpaper", "plasma-color", OPT_CHOICE, "sunset", 0, 0, 0, "Colours", NULL, NULL, "Generated",
+	 "wallpaper.generated=plasma", "sunset=Sunset|ocean=Ocean|neon=Neon|candy=Candy"},
+	{"wallpaper", "gen-scale", OPT_INT, "100", 25, 400, 25, "Shape size", "Bigger = broader, slower-looking shapes",
+	 "%", "Generated", "wallpaper.generated=nebula,plasma", NULL},
+	{"wallpaper", "gen-stars", OPT_INT, "100", 0, 300, 10, "Stars", "0 = no stars", "%", "Generated",
+	 "wallpaper.generated=blackhole,aurora,nebula,starfield", NULL},
+	{"wallpaper", "gen-speed", OPT_INT, "100", 10, 400, 10, "Speed", NULL, "%", "Generated",
+	 "wallpaper.generated!=none", NULL},
+	{"wallpaper", "gen-drift", OPT_BOOL, "true", 0, 0, 0, "Drift slowly",
+	 "Moves the whole picture a few pixels over minutes, so nothing stays on the same pixels (OLED care)", NULL,
+	 "Generated", "wallpaper.generated!=none"},
+
+	{"wallpaper", "style", OPT_CHOICE, "normal", 0, 0, 0, "Style", NULL, NULL, "Look", NULL,
+	 "normal=Normal|dither=Dithered (limited palette)|ascii=ASCII, true colour"},
+	{"wallpaper", "fps", OPT_INT, "30", 0, 120, 1, "Frame rate",
+	 "Animations, videos and generated wallpapers. 0 = the video's own rate. Every frame costs some GPU in "
+	 "the compositor",
+	 "fps", "Look", NULL},
+	{"wallpaper", "fit", OPT_CHOICE, "fill", 0, 0, 0, "Fit", NULL, NULL, "Look", "wallpaper.generated=none",
+	 "fill=Fill the screen (crop)|fit=Whole picture (black bars)|stretch=Stretch"},
+	{"wallpaper", "resolution", OPT_INT, "100", 5, 100, 5, "Render resolution",
+	 "Share of the screen's pixels that are actually drawn. At a quarter of the "
+	 "video's pixels or less, a video is pre-rendered once at that size and then costs almost nothing",
+	 "%", "Quality and cost", "wallpaper.style=normal&wallpaper.generated=none"},
+	{"wallpaper", "sharp", OPT_BOOL, "false", 0, 0, 0, "Sharp pixels",
+	 "Low resolutions upscaled as crisp blocks (pixel art) instead of smoothed. Smooth is free (GPU); sharp "
+	 "costs a little CPU", NULL, "Quality and cost", "wallpaper.style=normal&wallpaper.generated=none"},
+	{"wallpaper", "hardware-decode", OPT_BOOL, "false", 0, 0, 0, "Hardware video decoding",
+	 "Decode on the graphics card: less CPU for big videos, about 80 MB more memory. Pre-rendered videos "
+	 "don't need it", NULL, "Quality and cost", "wallpaper.generated=none"},
+	{"wallpaper", "pause-on-battery", OPT_BOOL, "false", 0, 0, 0, "Pause on battery",
+	 "Keep the current frame while unplugged", NULL, "Quality and cost", NULL},
+
+	{"wallpaper", "pixel-size", OPT_INT, "3", 1, 32, 1, "Pixel size",
+	 "How big each dithered pixel is, in screen pixels. Bigger = chunkier and cheaper (the work shrinks with the "
+	 "square of this)", "px", "Dithered style", "wallpaper.style=dither"},
+	{"wallpaper", "dither", OPT_CHOICE, "bayer8", 0, 0, 0, "Pattern", NULL, NULL, "Dithered style", "wallpaper.style=dither",
+	 "bayer8=Ordered 8×8 (steady in motion)|bayer4=Ordered 4×4 (coarser)|diffusion=Error diffusion (best "
+	 "for still pictures, busy in motion)|none=None (posterize, cheapest in motion)"},
+
+	// Used by Dithered, and by ASCII with Colour = Palette. Picking a preset, changing the number
+	// of colours or editing My palette also switches "Colours from" (main.c).
+	{"wallpaper", "palette-source", OPT_CHOICE, "auto", 0, 0, 0, "Colours from",
+	 "For Dithered, and ASCII with Colour set to Palette", NULL, "Palette", "wallpaper.style=dither|wallpaper.style=ascii&wallpaper.ascii-color=palette",
+	 "auto=The picture itself (built automatically)|preset=A preset palette|custom=My palette (edit below)"},
+	{"wallpaper", "colors", OPT_INT, "16", 2, 256, 1, "Number of colours",
+	 "For a palette built from the picture. It's learnt from the first frames, then kept. Fewer colours = "
+	 "less changes from frame to frame = less work for the compositor",
+	 "colours", "Palette",
+	 "wallpaper.style=dither&wallpaper.palette-source=auto|wallpaper.style=ascii&wallpaper.ascii-color=palette&wallpaper.palette-source=auto"},
+	{"wallpaper", "palette", OPT_CHOICE, "pico8", 0, 0, 0, "Preset", NULL, NULL, "Palette",
+	 "wallpaper.style=dither&wallpaper.palette-source=preset|wallpaper.style=ascii&wallpaper.ascii-color=palette&wallpaper.palette-source=preset",
+	 "mono=1-bit black and white|gray4=4 greys|gameboy=Game Boy greens|cga=CGA (cyan, magenta)|"
+	 "pico8=PICO-8 (16)|ega=EGA (16)|sepia=Sepia (7)|rgb8=8 colours|rgb64=64 colours|rgb512=512 colours"},
+
+	{"wallpaper", "columns", OPT_INT, "160", 20, 400, 10, "Characters across",
+	 "How many characters fit across the screen; each is twice as tall as wide. Fewer = bigger letters and "
+	 "less work (it decodes one pixel per character)", "characters", "ASCII style", "wallpaper.style=ascii"},
+	{"wallpaper", "charset", OPT_CHOICE, "classic", 0, 0, 0, "Characters", NULL, NULL, "ASCII style", "wallpaper.style=ascii",
+	 "classic=Classic  . : - = + * # @|detailed=Detailed (70 characters)|blocks=Shaded blocks ░ ▒ ▓ █|"
+	 "binary=Binary 0 1"},
+	{"wallpaper", "ascii-color", OPT_CHOICE, "true", 0, 0, 0, "Colour", NULL, NULL, "ASCII style", "wallpaper.style=ascii",
+	 "true=True colour|palette=Palette (see Palette above)|green=Green phosphor|amber=Amber phosphor|white=White"},
+	{"wallpaper", "ascii-bg", OPT_BOOL, "false", 0, 0, 0, "Tinted background",
+	 "Fill each character's cell with a dark shade of its colour", NULL, "ASCII style", "wallpaper.style=ascii"},
+
+	// Read by lnome-recorder each time a recording starts (Print, then Record).
+	{"recording", "format", OPT_CHOICE, "webm", 0, 0, 0, "Format",
+	 "WebM plays in browsers and on the web; MP4 and MOV almost everywhere", NULL, "Video", NULL,
+	 "webm=WebM (VP8, Opus)|mp4=MP4 (H.264, AAC)|mkv=MKV (H.264, Opus)|mov=MOV (H.264, AAC)"},
+	{"recording", "scale", OPT_CHOICE, "100", 0, 0, 0, "Resolution",
+	 "Of the screen or area being recorded; smaller makes smaller files", NULL, "Video", NULL,
+	 "100=Full size|75=75 %|67=Two thirds|50=Half|33=A third|25=A quarter"},
+	{"recording", "frame-rate", OPT_CHOICE, "30", 0, 0, 0, "Frame rate", NULL, NULL, "Video", NULL,
+	 "15=15 fps|24=24 fps|30=30 fps|60=60 fps"},
+	{"recording", "quality", OPT_CHOICE, "medium", 0, 0, 0, "Quality", "Higher is sharper, and bigger", NULL,
+	 "Video", NULL, "low=Low (small files)|medium=Medium|high=High"},
+	{"recording", "encoder", OPT_CHOICE, "auto", 0, 0, 0, "Encoder",
+	 "Automatic uses the graphics card for H.264 when it can (NVIDIA), else the processor", NULL, "Video",
+	 "recording.format!=webm", "auto=Automatic|software=Processor only"},
+	{"recording", "audio", OPT_CHOICE, "desktop", 0, 0, 0, "Sound", "Recorded along with the screen", NULL,
+	 "Sound", NULL, "none=None|desktop=Desktop sound|mic=Microphone|both=Desktop sound and microphone"},
+
+	// Read by lnome-shell (style.rs): the top bar's pills and the dock only.
+	{"style", "shape", OPT_CHOICE, "pill", 0, 0, 0, "Shape", NULL, NULL, "Top bar pills and dock", NULL,
+	 "pill=Pill (rounded ends)|angular=Angular (slanted, with an offset plate)|chamfer=Chamfered corners|"
+	 "square=Square|fade=Fade in from the screen edge (no pills)|brush=Brush stroke"},
+	{"style", "brush", OPT_CHOICE, "ink", 0, 0, 0, "Brush", NULL, NULL, "Top bar pills and dock", "style.shape=brush",
+	 "ink=Flat ink (even, like sumi-e)|dry=Dry brush (bristle streaks, runs dry)"},
+	// The times come from lnome-shell's style::tests::cost (top bar with three pills plus the dock, at
+	// 100 %, then 200 % scale); measure again when a material changes.
+	{"style", "material", OPT_CHOICE, "flat", 0, 0, 0, "Material",
+	 "Times: one redraw of the top bar and the dock at 100 % scale (200 % in brackets); \"per move\" ones "
+	 "redraw as the pointer moves over them. A new size or setting draws everything from scratch once: "
+	 "5–13 ms (16–32 ms)",
+	 NULL, "Top bar pills and dock", NULL,
+	 "flat=Flat colour · 0.5 ms (2)|glass=Glass · 1.6 ms per move (6.5)|"
+	 "holo=Holographic · 2–3 ms per move (5–10)|gold=Gold leaf · 1 ms per move (4)|"
+	 "dots=Dot matrix · 0.8 ms per move (3.3)|metal=Brushed metal · 0.3 ms (1.3)|"
+	 "neon=Neon (the accent colour) · 0.6 ms (2.4)|carbon=Carbon fibre · 0.5 ms (2)"},
+	{"style", "holo", OPT_CHOICE, "foil", 0, 0, 0, "Holographic kind", NULL, NULL, "Top bar pills and dock",
+	 "style.material=holo",
+	 "foil=Trading card foil (rainbow all over) · 3.2 ms (9.6)|"
+	 "cd=CD (silver, rainbow bands along the light) · 1.9 ms (5.2)"},
+	{"style", "tint", OPT_INT, "0", 0, 100, 5, "Tint",
+	 "Moves the material's colours towards the colour below, keeping its shine and texture", "%",
+	 "Tint", NULL},
+	{"style", "tint-with", OPT_CHOICE, "accent", 0, 0, 0, "Towards", NULL, NULL, "Tint", NULL,
+	 "accent=The theme's accent|panel=The theme's bar colour|custom=Own colour"},
+	{"style", "tint-color", OPT_COLOR, "#3584e4", 0, 0, 0, "Colour", NULL, NULL, "Tint", "style.tint-with=custom"},
+
+	// Drawn by niri under the pointer (settings.kdl: cursor { glow / shadow }).
+	{"cursor", "glow", OPT_BOOL, "false", 0, 0, 0, "Glow", "A soft light around the pointer", NULL, "Glow", NULL},
+	{"cursor", "glow-size", OPT_INT, "48", 12, 200, 4, "Size", NULL, "px", "Glow", "cursor.glow"},
+	{"cursor", "glow-strength", OPT_INT, "30", 5, 100, 5, "Brightness", NULL, "%", "Glow", "cursor.glow"},
+	{"cursor", "glow-theme", OPT_BOOL, "true", 0, 0, 0, "Theme colour", "The theme's accent (Appearance)", NULL,
+	 "Glow", "cursor.glow"},
+	{"cursor", "glow-color", OPT_COLOR, "#ffffff", 0, 0, 0, "Colour", NULL, NULL, "Glow",
+	 "cursor.glow=true&cursor.glow-theme=false"},
+	{"cursor", "shadow", OPT_BOOL, "false", 0, 0, 0, "Shadow", "The pointer casts a soft shadow", NULL, "Shadow", NULL},
+	{"cursor", "shadow-strength", OPT_INT, "40", 5, 100, 5, "Darkness", NULL, "%", "Shadow", "cursor.shadow"},
+	{"cursor", "shadow-offset", OPT_INT, "3", 0, 16, 1, "Distance", NULL, "px", "Shadow", "cursor.shadow"},
+	{"cursor", "shadow-softness", OPT_INT, "3", 0, 16, 1, "Softness", NULL, "px", "Shadow", "cursor.shadow"},
+};
+// clang-format on
+const size_t N_OPTIONS = G_N_ELEMENTS(OPTIONS);
+
+const Page PAGES[] = {
+	{"windows", "Windows", "preferences-desktop-appearance-symbolic"},
+	{"animations", "Animations", "preferences-desktop-screensaver-symbolic"},
+	{"dock", "Dock", "view-app-grid-symbolic"},
+	{"topbar", "Top Bar", "preferences-system-time-symbolic"},
+	{"idle", "Lock & Idle", "system-lock-screen-symbolic"},
+	{"recording", "Screen Recording", "media-record-symbolic"},
+	{"style", "Bar Style", "applications-graphics-symbolic"},
+	{"cursor", "Cursor", "input-mouse-symbolic"},
+};
+const size_t N_PAGES = G_N_ELEMENTS(PAGES);
+
+const Option *settings_find(const char *group, const char *key) {
+	for (size_t i = 0; i < N_OPTIONS; i++)
+		if (!strcmp(OPTIONS[i].group, group) && !strcmp(OPTIONS[i].key, key))
+			return &OPTIONS[i];
+	return NULL;
+}
+
+char *settings_dir(void) {
+	return g_build_filename(g_get_user_config_dir(), "lnome", NULL);
+}
+
+static char *ini_path(void) {
+	g_autofree char *dir = settings_dir();
+	return g_build_filename(dir, "settings.ini", NULL);
+}
+
+GKeyFile *settings_load(void) {
+	GKeyFile *kf = g_key_file_new();
+	g_autofree char *path = ini_path();
+	g_key_file_load_from_file(kf, path, G_KEY_FILE_KEEP_COMMENTS, NULL);
+	// Fill in defaults and clamp out-of-range values, so every reader sees a complete file.
+	for (size_t i = 0; i < N_OPTIONS; i++) {
+		const Option *o = &OPTIONS[i];
+		g_autofree char *v = g_key_file_get_value(kf, o->group, o->key, NULL);
+		if (!v) {
+			g_key_file_set_value(kf, o->group, o->key, o->def);
+			continue;
+		}
+		if (o->type == OPT_INT || o->type == OPT_DOUBLE) {
+			double d = g_ascii_strtod(v, NULL);
+			if (d < o->min || d > o->max)
+				g_key_file_set_value(kf, o->group, o->key, o->def);
+		}
+		if (o->type == OPT_CHOICE) {
+			char **ids, **labels;
+			settings_choices(o, &ids, &labels);
+			if (!g_strv_contains((const char *const *)ids, v))
+				g_key_file_set_value(kf, o->group, o->key, o->def);
+			g_strfreev(ids);
+			g_strfreev(labels);
+		}
+	}
+	return kf;
+}
+
+void settings_choices(const Option *o, char ***ids, char ***labels) {
+	g_auto(GStrv) items = g_strsplit(o->choices ? o->choices : "", "|", -1);
+	guint n = g_strv_length(items);
+	*ids = g_new0(char *, n + 1);
+	*labels = g_new0(char *, n + 1);
+	g_autoptr(GDateTime) now = g_date_time_new_now_local();
+	for (guint i = 0; i < n; i++) {
+		char *eq = strchr(items[i], '=');
+		(*ids)[i] = eq ? g_strndup(items[i], eq - items[i]) : g_strdup(items[i]);
+		const char *label = eq ? eq + 1 : items[i];
+		char *shown = strchr(label, '%') ? g_date_time_format(now, label) : NULL;
+		if (shown) { // %e pads single-digit days with a space: "Tue  8 Dec"
+			char *w = shown;
+			for (const char *r = shown; *r; r++)
+				if (!(*r == ' ' && (w == shown || w[-1] == ' ')))
+					*w++ = *r;
+			*w = '\0';
+		}
+		(*labels)[i] = shown ? g_strstrip(shown) : g_strdup(label);
+	}
+}
+
+gboolean settings_get_bool(GKeyFile *kf, const char *group, const char *key) {
+	return g_key_file_get_boolean(kf, group, key, NULL);
+}
+
+int settings_get_int(GKeyFile *kf, const char *group, const char *key) {
+	return g_key_file_get_integer(kf, group, key, NULL);
+}
+
+double settings_get_double(GKeyFile *kf, const char *group, const char *key) {
+	return g_key_file_get_double(kf, group, key, NULL);
+}
+
+char *settings_get_string(GKeyFile *kf, const char *group, const char *key) {
+	return g_key_file_get_string(kf, group, key, NULL);
+}
+
+static gboolean write_atomically(const char *path, const char *data, GError **err) {
+	g_autofree char *dir = g_path_get_dirname(path);
+	g_mkdir_with_parents(dir, 0755);
+	return g_file_set_contents(path, data, -1, err); // writes a temp file and renames it
+}
+
+gboolean settings_save(GKeyFile *kf, GError **err) {
+	g_autofree char *path = ini_path();
+	g_key_file_set_comment(kf, NULL, NULL,
+		" lnome settings, written by lnome-settings. Read by niri (through settings.kdl),\n"
+		" lnome-shell and swayidle. Editing by hand works too.",
+		NULL);
+	g_autofree char *data = g_key_file_to_data(kf, NULL, NULL);
+	return write_atomically(path, data, err) && settings_write_kdl(kf, err);
+}
+
+// A colour from the file, checked to be a "#hex" niri understands.
+static char *color(GKeyFile *kf, const char *group, const char *key) {
+	g_autofree char *c = settings_get_string(kf, group, key);
+	size_t n = c ? strlen(c) : 0;
+	gboolean ok = n && c[0] == '#' && (n == 4 || n == 5 || n == 7 || n == 9);
+	for (size_t i = 1; ok && i < n; i++)
+		ok = g_ascii_isxdigit(c[i]);
+	return g_strdup(ok ? c : settings_find(group, key)->def);
+}
+
+char *settings_generate_kdl(GKeyFile *kf) {
+	GString *s = g_string_new(
+		"// Generated by lnome Settings from settings.ini; changes here are overwritten.\n"
+		"// config.kdl includes this file at its end, so these values override it.\n\n");
+	char num[G_ASCII_DTOSTR_BUF_SIZE];
+
+	g_autofree char *ring = color(kf, "windows", "focus-ring-color");
+	if (settings_get_bool(kf, "windows", "focus-ring-theme")) {
+		g_autofree char *id = g_key_file_get_string(kf, "appearance", "theme", NULL);
+		LnomeTheme t;
+		lnome_theme_load(&t, id);
+		g_free(ring);
+		ring = g_malloc(8);
+		lnome_theme_hex(t.accent, ring);
+		lnome_theme_clear(&t);
+	}
+	g_autofree char *ring_in = color(kf, "windows", "focus-ring-inactive-color");
+	g_autofree char *bord = color(kf, "windows", "border-active-color");
+	g_autofree char *bord_in = color(kf, "windows", "border-inactive-color");
+	g_string_append_printf(s,
+		"layout {\n"
+		"    gaps %d\n"
+		"    focus-ring {\n"
+		"        %s\n"
+		"        width %d\n"
+		"        active-color \"%s\"\n"
+		"        inactive-color \"%s\"\n"
+		"    }\n"
+		"    border {\n"
+		"        %s\n"
+		"        width %d\n"
+		"        active-color \"%s\"\n"
+		"        inactive-color \"%s\"\n"
+		"    }\n"
+		"    shadow {\n"
+		"        %s\n"
+		"    }\n"
+		"}\n\n",
+		settings_get_int(kf, "windows", "gaps"),
+		settings_get_bool(kf, "windows", "focus-ring") ? "on" : "off",
+		settings_get_int(kf, "windows", "focus-ring-width"), ring, ring_in,
+		settings_get_bool(kf, "windows", "border") ? "on" : "off",
+		settings_get_int(kf, "windows", "border-width"), bord, bord_in,
+		settings_get_bool(kf, "windows", "shadows") ? "on" : "off");
+
+	int radius = settings_get_int(kf, "windows", "corner-radius");
+	gboolean behind = settings_get_bool(kf, "windows", "ring-behind-transparent");
+	if (!behind || radius > 0) {
+		g_string_append(s, "window-rule {\n");
+		if (!behind)
+			g_string_append(s, "    // Keep the focus ring and border from filling in behind transparent windows.\n"
+							   "    draw-border-with-background false\n");
+		if (radius > 0)
+			g_string_append_printf(s, "    geometry-corner-radius %d\n    clip-to-geometry true\n", radius);
+		g_string_append(s, "}\n\n");
+	}
+
+	g_ascii_formatd(num, sizeof num, "%.2f", settings_get_double(kf, "animations", "slowdown"));
+	g_string_append_printf(s, "animations {\n    %s\n    slowdown %s\n}\n",
+		settings_get_bool(kf, "animations", "enabled") ? "on" : "off", num);
+
+	if (settings_get_bool(kf, "windows", "focus-follows-mouse"))
+		g_string_append(s, "\ninput {\n    focus-follows-mouse max-scroll-amount=\"0%\"\n}\n");
+
+	// Only when on: niri builds from before 2026-12-10 don't know these (the config would fail to load).
+	gboolean glow = settings_get_bool(kf, "cursor", "glow"), shadow = settings_get_bool(kf, "cursor", "shadow");
+	if (glow || shadow) {
+		g_string_append(s, "\ncursor {\n");
+		if (glow) {
+			g_autofree char *col = color(kf, "cursor", "glow-color");
+			if (settings_get_bool(kf, "cursor", "glow-theme")) {
+				g_autofree char *id = g_key_file_get_string(kf, "appearance", "theme", NULL);
+				LnomeTheme t;
+				lnome_theme_load(&t, id);
+				g_free(col);
+				col = g_malloc(8);
+				lnome_theme_hex(t.accent, col);
+				lnome_theme_clear(&t);
+			}
+			g_ascii_formatd(num, sizeof num, "%.2f", settings_get_int(kf, "cursor", "glow-strength") / 100.0);
+			g_string_append_printf(s, "    glow {\n        color \"%s\"\n        radius %d\n        strength %s\n    }\n", col,
+				settings_get_int(kf, "cursor", "glow-size"), num);
+		}
+		if (shadow) {
+			g_ascii_formatd(num, sizeof num, "%.2f", settings_get_int(kf, "cursor", "shadow-strength") / 100.0);
+			g_string_append_printf(s, "    shadow {\n        offset %d\n        strength %s\n        softness %d\n    }\n",
+				settings_get_int(kf, "cursor", "shadow-offset"), num, settings_get_int(kf, "cursor", "shadow-softness"));
+		}
+		g_string_append(s, "}\n");
+	}
+	return g_string_free(s, FALSE);
+}
+
+gboolean settings_write_kdl(GKeyFile *kf, GError **err) {
+	g_autofree char *dir = settings_dir();
+	g_autofree char *path = g_build_filename(dir, "settings.kdl", NULL);
+	g_autofree char *kdl = settings_generate_kdl(kf);
+	// Unchanged: don't touch the file (niri would reload for nothing).
+	g_autofree char *old = NULL;
+	if (g_file_get_contents(path, &old, NULL, NULL) && !strcmp(old, kdl))
+		return TRUE;
+	return write_atomically(path, kdl, err);
+}
+
+char **settings_idle_argv(GKeyFile *kf) {
+	GPtrArray *a = g_ptr_array_new();
+	g_ptr_array_add(a, g_strdup("swayidle"));
+	g_ptr_array_add(a, g_strdup("-w"));
+	int lock = settings_get_int(kf, "idle", "lock-after");
+	int off = settings_get_int(kf, "idle", "screen-off-after");
+	// Caffeine (lnome-shell's quick settings): a flag file that ends with the session; while it's
+	// there, no idle lock and no screens off. lnome-shell restarts swayidle when it changes.
+	g_autofree char *caffeine = g_build_filename(g_get_user_runtime_dir(), "lnome", "caffeine", NULL);
+	if (g_file_test(caffeine, G_FILE_TEST_EXISTS))
+		lock = off = 0;
+	if (lock > 0) {
+		g_ptr_array_add(a, g_strdup("timeout"));
+		g_ptr_array_add(a, g_strdup_printf("%d", lock * 60));
+		g_ptr_array_add(a, g_strdup("lnome-lock"));
+	}
+	if (off > 0) {
+		g_ptr_array_add(a, g_strdup("timeout"));
+		g_ptr_array_add(a, g_strdup_printf("%d", off * 60));
+		g_ptr_array_add(a, g_strdup("niri msg action power-off-monitors"));
+		// Screens come back on by themselves at the next input.
+	}
+	if (settings_get_bool(kf, "idle", "lock-before-suspend")) {
+		g_ptr_array_add(a, g_strdup("before-sleep"));
+		g_ptr_array_add(a, g_strdup("lnome-lock"));
+	}
+	g_ptr_array_add(a, NULL);
+	return (char **)g_ptr_array_free(a, FALSE);
+}
+
+// FHI keeps the theme it uses inside its settings.ini: the [fhi] group holds the theme's keys next to
+// FHI's other settings, plus theme=<id>. FHI layers what it finds over its defaults, so the old
+// theme's keys go first. Opacity stays FHI's when the theme doesn't set one (as FHI does).
+// FHI reads the file when it starts: windows already open keep their look, and save it back when
+// something is changed in FHI's own menu.
+gboolean settings_sync_fhi(const char *id, const char *theme_path, GError **err) {
+	static const char *const keys[] = {"name", "scheme", "window_bg", "window_fg", "panel_bg", "accent", "term_bg",
+	                                   "term_fg", "cursor", "palette", "touch", "create", "dest", "remove", "radius",
+	                                   "custom_term", NULL};
+	g_autofree char *dir = g_build_filename(g_get_user_config_dir(), "fhi", NULL);
+	if (!g_file_test(dir, G_FILE_TEST_IS_DIR))
+		return TRUE;
+	g_autofree char *path = g_build_filename(dir, "settings.ini", NULL);
+	g_autoptr(GKeyFile) out = g_key_file_new();
+	g_key_file_load_from_file(out, path, G_KEY_FILE_KEEP_COMMENTS, NULL); // none yet: a new one
+	g_autoptr(GKeyFile) th = g_key_file_new();
+	if (theme_path && !g_key_file_load_from_file(th, theme_path, G_KEY_FILE_NONE, err))
+		return FALSE;
+	for (const char *const *k = keys; *k; k++) {
+		g_key_file_remove_key(out, "fhi", *k, NULL);
+		g_autofree char *v = lnome_theme_value(theme_path ? th : NULL, *k);
+		if (v && *v)
+			g_key_file_set_string(out, "fhi", *k, v);
+	}
+	g_autofree char *op = lnome_theme_value(theme_path ? th : NULL, "opacity");
+	if (op && *op)
+		g_key_file_set_string(out, "fhi", "opacity", op);
+	g_key_file_set_string(out, "fhi", "theme", id);
+	g_autofree char *data = g_key_file_to_data(out, NULL, NULL);
+	return g_file_set_contents(path, data, -1, err);
+}
