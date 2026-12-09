@@ -131,7 +131,16 @@ dock side/size, the cost view.
     Theme builder (2026-12-09), Appearance → Colours: name, pills+dock, pop-ups+windows, text, accent,
     alerts, opacity, corners, dark/light; a preset is copied to "My …" first, own themes edited in place
     (Delete). "Use in FHI too" (on): the theme's keys go into FHI's settings.ini [fhi] (owner's choice
-    over changing FHI; FHI windows opened afterwards follow). Next (owner): more dock / top bar options.
+    over changing FHI; FHI windows opened afterwards follow).
+    Bar style (2026-12-09), Settings → Bar Style, top bar pills and dock only (`lnome-shell/src/style.rs`):
+    shape pill / angular (slanted, accent plate offset behind) / chamfer / square / fade (a band fading in
+    from the screen edge, no pills); material flat / glass / holo (rainbow foil, shifts with the pointer) /
+    gold leaf / dot matrix / brushed metal / neon (accent tube) / carbon fibre. Text and icons turn dark on
+    gold and metal. Glass is styled only (rim, sheen, frosted tint): no real blur of what's behind, which
+    needs niri to blur under layer surfaces. Ideas not done: aurora, CRT scanlines, paper grain, real blur.
+    Cursor (2026-12-09), Settings → Cursor: glow (size, brightness, theme accent or own colour) and shadow
+    (darkness, distance, softness), drawn by niri (`src/cursor_fx.rs`, `cursor { glow {} shadow {} }`).
+    The shadow is only for cursor-theme cursors, not for cursors apps draw themselves.
 - [r] Animations: speed slider, per-animation off
 - [r] Workspaces: count, wrap-around, switch animation
 - [r] Screen recorder defaults (see section C)

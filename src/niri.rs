@@ -118,6 +118,7 @@ use crate::animation::Clock;
 use crate::backend::tty::SurfaceDmabufFeedback;
 use crate::backend::{Backend, Headless, RenderResult, Tty, Winit};
 use crate::cursor::{CursorManager, CursorTextureCache, RenderCursor, XCursor};
+use crate::cursor_fx::CursorFx;
 #[cfg(feature = "dbus")]
 use crate::dbus::freedesktop_locale1::Locale1ToNiri;
 #[cfg(feature = "dbus")]
@@ -341,6 +342,8 @@ pub struct Niri {
 
     pub cursor_manager: CursorManager,
     pub cursor_texture_cache: CursorTextureCache,
+    // lnome: glow and shadow under the pointer.
+    pub cursor_fx: CursorFx,
     pub cursor_shape_manager_state: CursorShapeManagerState,
     pub dnd_icon: Option<DndIcon>,
     /// Contents under pointer.
@@ -1485,6 +1488,7 @@ impl State {
                 .cursor_manager
                 .reload(&config.cursor.xcursor_theme, config.cursor.xcursor_size);
             self.niri.cursor_texture_cache.clear();
+            self.niri.cursor_fx.clear();
         }
 
         // We need &mut self to reload the xkb config, so just store it here.
@@ -2607,6 +2611,7 @@ impl Niri {
             xkb_from_locale1: None,
             cursor_manager,
             cursor_texture_cache: Default::default(),
+            cursor_fx: Default::default(),
             cursor_shape_manager_state,
             dnd_icon: None,
             pointer_contents: PointContents::default(),
@@ -3741,6 +3746,16 @@ impl Niri {
 
         let output_scale = Scale::from(output.current_scale().fractional_scale());
 
+        // lnome: glow and shadow (cursor_fx.rs), from the config.
+        let (glow_cfg, shadow_cfg) = {
+            let config = self.config.borrow();
+            (
+                config.cursor.glow.clone().filter(|g| !g.off),
+                config.cursor.shadow.clone().filter(|s| !s.off),
+            )
+        };
+        let cursor_visible = !matches!(render_cursor, RenderCursor::Hidden);
+
         match render_cursor {
             RenderCursor::Hidden => (),
             RenderCursor::Surface { surface, hotspot } => {
@@ -3782,6 +3797,42 @@ impl Niri {
                         warn!("error importing a cursor texture: {err:?}");
                     }
                 }
+
+                // lnome: the shadow, under the cursor (elements go front to back).
+                if let Some(sh) = &shadow_cfg {
+                    let (buf, pad) = self.cursor_fx.shadow(sh, icon, scale, idx, frame);
+                    // Buffer pixels → physical pixels.
+                    let k = output_scale.x / scale as f64;
+                    let off = sh.offset.0 * output_scale.x;
+                    let loc = Point::<f64, Physical>::from((
+                        pointer_pos.x as f64 - pad as f64 * k + off,
+                        pointer_pos.y as f64 - pad as f64 * k + off,
+                    ));
+                    if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
+                        renderer,
+                        loc,
+                        &buf,
+                        None,
+                        None,
+                        None,
+                        Kind::Unspecified,
+                    ) {
+                        push(element.into());
+                    }
+                }
+            }
+        }
+
+        // lnome: the glow, under everything else of the pointer, centred on the hotspot.
+        if let (Some(g), true) = (&glow_cfg, cursor_visible) {
+            let (buf, radius) = self.cursor_fx.glow(g, cursor_scale);
+            let hot = pointer_pos.to_physical(output_scale);
+            let r = radius * output_scale.x;
+            let loc = Point::<f64, Physical>::from((hot.x - r, hot.y - r));
+            if let Ok(element) =
+                MemoryRenderBufferRenderElement::from_buffer(renderer, loc, &buf, None, None, None, Kind::Unspecified)
+            {
+                push(element.into());
             }
         }
 

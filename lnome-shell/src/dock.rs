@@ -6,12 +6,13 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use niri_ipc::{Action, Event, Window};
-use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform};
+use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Transform};
 use tracing::{info, warn};
 
 use crate::apps::{exec_to_shell, AppDb};
 use crate::icons::IconCache;
 use crate::ipc;
+use crate::style;
 use crate::theme;
 
 // Geometry, in logical pixels.
@@ -21,7 +22,7 @@ const MAX_CELL: u32 = 64;
 const ICON_RATIO: f32 = 0.75; // icon size relative to its cell
 pub const PANEL_W: u32 = MAX_CELL + 2 * PANEL_PAD;
 pub const SURFACE_W: u32 = EDGE_GAP + PANEL_W;
-const RADIUS: f32 = 18.;
+pub(crate) const RADIUS: f32 = 18.;
 
 #[derive(Debug, Clone)]
 pub enum MenuAction {
@@ -53,6 +54,8 @@ pub struct Dock {
     icons: IconCache,
     /// Dots for open windows (lnome Settings → Dock → Running indicators).
     pub show_dots: bool,
+    /// Where the pointer is over the dock (materials that follow it).
+    pub pointer: Option<(f32, f32)>,
 }
 
 /// Where the panel and its cells are, for drawing and hit-testing.
@@ -77,6 +80,7 @@ impl Dock {
             apps,
             icons: IconCache::new(),
             show_dots: true,
+            pointer: None,
         };
         dock.rebuild();
         dock
@@ -286,14 +290,15 @@ impl Dock {
         let l = self.layout(surface_h);
         let t = Transform::from_scale(s, s).pre_translate(-offset, 0.);
 
-        // Panel.
-        let panel = rounded_rect(l.panel, RADIUS);
-        pm.fill_path(&panel, &paint(theme::panel(200)), FillRule::Winding, t, None);
-        let stroke = Stroke {
-            width: 1.,
-            ..Default::default()
-        };
-        pm.stroke_path(&panel, &paint(theme::tint(36)), &stroke, t, None);
+        // Panel: shape and material from lnome Settings → Bar Style (style.rs).
+        if style::get().shape == style::Shape::Fade {
+            let p = l.panel;
+            if let Some(area) = Rect::from_ltrb(0., p.top() - 40., p.right() + 30., p.bottom() + 40.) {
+                style::band(pm, t, area, style::Kind::Dock, self.pointer);
+            }
+        } else {
+            style::surface(pm, t, l.panel, style::Kind::Dock, false, self.pointer);
+        }
 
         let icon_px = ((l.cell * ICON_RATIO) * s).round() as u32;
         for (i, item) in self.items.iter().enumerate() {

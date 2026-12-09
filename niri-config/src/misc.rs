@@ -20,6 +20,9 @@ pub struct Cursor {
     pub xcursor_size: u8,
     pub hide_when_typing: bool,
     pub hide_after_inactive_ms: Option<u32>,
+    // lnome: a glow and a shadow under the pointer (src/cursor_fx.rs).
+    pub glow: Option<CursorGlow>,
+    pub shadow: Option<CursorShadow>,
 }
 
 impl Default for Cursor {
@@ -29,8 +32,41 @@ impl Default for Cursor {
             xcursor_size: 24,
             hide_when_typing: false,
             hide_after_inactive_ms: None,
+            glow: None,
+            shadow: None,
         }
     }
+}
+
+/// lnome: `cursor { glow { color "#3584e4"; radius 48; strength 0.3; } }` — a soft light around
+/// the pointer, drawn under it. `off` turns it off (lnome Settings always writes the block).
+#[derive(knuffel::Decode, Debug, Clone, PartialEq)]
+pub struct CursorGlow {
+    #[knuffel(child)]
+    pub off: bool,
+    #[knuffel(child)]
+    pub color: Option<Color>,
+    /// Logical pixels from the hotspot to where the light ends.
+    #[knuffel(child, unwrap(argument), default = FloatOrInt(48.))]
+    pub radius: FloatOrInt<4, 400>,
+    /// 0..1: how bright the middle is.
+    #[knuffel(child, unwrap(argument), default = FloatOrInt(0.3))]
+    pub strength: FloatOrInt<0, 1>,
+}
+
+/// lnome: `cursor { shadow { offset 3; strength 0.4; softness 3; } }` — the cursor's own shape,
+/// blurred and darkened, a little below and right of it. Only for cursor themes' cursors (not for
+/// cursors that apps draw themselves).
+#[derive(knuffel::Decode, Debug, Clone, PartialEq)]
+pub struct CursorShadow {
+    #[knuffel(child)]
+    pub off: bool,
+    #[knuffel(child, unwrap(argument), default = FloatOrInt(3.))]
+    pub offset: FloatOrInt<0, 64>,
+    #[knuffel(child, unwrap(argument), default = FloatOrInt(0.4))]
+    pub strength: FloatOrInt<0, 1>,
+    #[knuffel(child, unwrap(argument), default = FloatOrInt(3.))]
+    pub softness: FloatOrInt<0, 32>,
 }
 
 #[derive(knuffel::Decode, Debug, PartialEq)]
@@ -43,13 +79,17 @@ pub struct CursorPart {
     pub hide_when_typing: Option<Flag>,
     #[knuffel(child, unwrap(argument))]
     pub hide_after_inactive_ms: Option<u32>,
+    #[knuffel(child)]
+    pub glow: Option<CursorGlow>,
+    #[knuffel(child)]
+    pub shadow: Option<CursorShadow>,
 }
 
 impl MergeWith<CursorPart> for Cursor {
     fn merge_with(&mut self, part: &CursorPart) {
         merge_clone!((self, part), xcursor_theme, xcursor_size);
         merge!((self, part), hide_when_typing);
-        merge_clone_opt!((self, part), hide_after_inactive_ms);
+        merge_clone_opt!((self, part), hide_after_inactive_ms, glow, shadow);
     }
 }
 

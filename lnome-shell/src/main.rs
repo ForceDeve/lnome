@@ -18,6 +18,7 @@ mod quick;
 mod settings;
 mod sources;
 mod status;
+mod style;
 mod text;
 mod theme;
 
@@ -275,6 +276,7 @@ fn main() -> anyhow::Result<()> {
         settings::Settings::load()
     };
     theme::set(theme::load(&initial.theme));
+    style::set(initial.style);
     // Quick settings: state reads and changes run on a worker thread.
     let (quick_tx, quick_rx) = channel::channel::<quick::Reply>();
     handle
@@ -766,6 +768,7 @@ impl Shell {
             return;
         }
         info!("settings changed");
+        style::set(new.style);
         self.settings = new.clone();
         self.dock.show_dots = new.dock_running_dots;
         self.status.cfg = new.clone();
@@ -1720,8 +1723,19 @@ impl PointerHandler for Shell {
                     }
                     _ => {}
                 }
+                // Holographic, glass and gold follow the pointer (redrawn every few px it moves).
+                let pos = (!matches!(ev.kind, PointerEventKind::Leave { .. })).then_some((x as f32, y as f32));
+                let moved = match (pos, self.status.pointer) {
+                    (Some((x, y)), Some((px, py))) => (x - px).abs() + (y - py).abs() > 4.,
+                    (a, b) => a.is_some() != b.is_some(),
+                };
+                if moved || pos.is_none() {
+                    self.status.pointer = pos;
+                }
                 if hover != self.status.hover {
                     self.status.hover = hover;
+                    self.draw_status();
+                } else if moved && style::follows_pointer() {
                     self.draw_status();
                 }
                 continue;
@@ -1744,13 +1758,20 @@ impl PointerHandler for Shell {
                     debug!("pointer left");
                     self.hover = None;
                     self.pointer_pos = None;
+                    self.dock.pointer = None;
                     self.schedule_hide();
                     self.redraw_if_visible();
                 }
                 PointerEventKind::Motion { .. } => {
                     let hover = self.dock.hit(self.height, x, y);
+                    let moved = self.dock.pointer.is_none_or(|(px, py)| (x as f32 - px).abs() + (y as f32 - py).abs() > 4.);
+                    if moved {
+                        self.dock.pointer = Some((x as f32, y as f32));
+                    }
                     if hover != self.hover {
                         self.hover = hover;
+                        self.redraw_if_visible();
+                    } else if moved && style::follows_pointer() {
                         self.redraw_if_visible();
                     }
                 }

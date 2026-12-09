@@ -191,6 +191,28 @@ const Option OPTIONS[] = {
 	 "recording.format!=webm", "auto=Automatic|software=Processor only"},
 	{"recording", "audio", OPT_CHOICE, "desktop", 0, 0, 0, "Sound", "Recorded along with the screen", NULL,
 	 "Sound", NULL, "none=None|desktop=Desktop sound|mic=Microphone|both=Desktop sound and microphone"},
+
+	// Read by lnome-shell (style.rs): the top bar's pills and the dock only.
+	{"style", "shape", OPT_CHOICE, "pill", 0, 0, 0, "Shape", NULL, NULL, "Top bar pills and dock", NULL,
+	 "pill=Pill (rounded ends)|angular=Angular (slanted, with an offset plate)|chamfer=Chamfered corners|"
+	 "square=Square|fade=Fade in from the screen edge (no pills)"},
+	{"style", "material", OPT_CHOICE, "flat", 0, 0, 0, "Material",
+	 "The theme's colours stay; gold and metal bring their own", NULL, "Top bar pills and dock", NULL,
+	 "flat=Flat colour|glass=Glass|holo=Holographic (shifts with the pointer)|gold=Gold leaf|dots=Dot matrix|"
+	 "metal=Brushed metal|neon=Neon (the accent colour)|carbon=Carbon fibre"},
+
+	// Drawn by niri under the pointer (settings.kdl: cursor { glow / shadow }).
+	{"cursor", "glow", OPT_BOOL, "false", 0, 0, 0, "Glow", "A soft light around the pointer", NULL, "Glow", NULL},
+	{"cursor", "glow-size", OPT_INT, "48", 12, 200, 4, "Size", NULL, "px", "Glow", "cursor.glow"},
+	{"cursor", "glow-strength", OPT_INT, "30", 5, 100, 5, "Brightness", NULL, "%", "Glow", "cursor.glow"},
+	{"cursor", "glow-theme", OPT_BOOL, "true", 0, 0, 0, "Theme colour", "The theme's accent (Appearance)", NULL,
+	 "Glow", "cursor.glow"},
+	{"cursor", "glow-color", OPT_COLOR, "#ffffff", 0, 0, 0, "Colour", NULL, NULL, "Glow",
+	 "cursor.glow=true&cursor.glow-theme=false"},
+	{"cursor", "shadow", OPT_BOOL, "false", 0, 0, 0, "Shadow", "The pointer casts a soft shadow", NULL, "Shadow", NULL},
+	{"cursor", "shadow-strength", OPT_INT, "40", 5, 100, 5, "Darkness", NULL, "%", "Shadow", "cursor.shadow"},
+	{"cursor", "shadow-offset", OPT_INT, "3", 0, 16, 1, "Distance", NULL, "px", "Shadow", "cursor.shadow"},
+	{"cursor", "shadow-softness", OPT_INT, "3", 0, 16, 1, "Softness", NULL, "px", "Shadow", "cursor.shadow"},
 };
 // clang-format on
 const size_t N_OPTIONS = G_N_ELEMENTS(OPTIONS);
@@ -202,6 +224,8 @@ const Page PAGES[] = {
 	{"topbar", "Top Bar", "preferences-system-time-symbolic"},
 	{"idle", "Lock & Idle", "system-lock-screen-symbolic"},
 	{"recording", "Screen Recording", "media-record-symbolic"},
+	{"style", "Bar Style", "applications-graphics-symbolic"},
+	{"cursor", "Cursor", "input-mouse-symbolic"},
 };
 const size_t N_PAGES = G_N_ELEMENTS(PAGES);
 
@@ -377,6 +401,33 @@ char *settings_generate_kdl(GKeyFile *kf) {
 
 	if (settings_get_bool(kf, "windows", "focus-follows-mouse"))
 		g_string_append(s, "\ninput {\n    focus-follows-mouse max-scroll-amount=\"0%\"\n}\n");
+
+	// Only when on: niri builds from before 2026-12-10 don't know these (the config would fail to load).
+	gboolean glow = settings_get_bool(kf, "cursor", "glow"), shadow = settings_get_bool(kf, "cursor", "shadow");
+	if (glow || shadow) {
+		g_string_append(s, "\ncursor {\n");
+		if (glow) {
+			g_autofree char *col = color(kf, "cursor", "glow-color");
+			if (settings_get_bool(kf, "cursor", "glow-theme")) {
+				g_autofree char *id = g_key_file_get_string(kf, "appearance", "theme", NULL);
+				LnomeTheme t;
+				lnome_theme_load(&t, id);
+				g_free(col);
+				col = g_malloc(8);
+				lnome_theme_hex(t.accent, col);
+				lnome_theme_clear(&t);
+			}
+			g_ascii_formatd(num, sizeof num, "%.2f", settings_get_int(kf, "cursor", "glow-strength") / 100.0);
+			g_string_append_printf(s, "    glow {\n        color \"%s\"\n        radius %d\n        strength %s\n    }\n", col,
+				settings_get_int(kf, "cursor", "glow-size"), num);
+		}
+		if (shadow) {
+			g_ascii_formatd(num, sizeof num, "%.2f", settings_get_int(kf, "cursor", "shadow-strength") / 100.0);
+			g_string_append_printf(s, "    shadow {\n        offset %d\n        strength %s\n        softness %d\n    }\n",
+				settings_get_int(kf, "cursor", "shadow-offset"), num, settings_get_int(kf, "cursor", "shadow-softness"));
+		}
+		g_string_append(s, "}\n");
+	}
 	return g_string_free(s, FALSE);
 }
 

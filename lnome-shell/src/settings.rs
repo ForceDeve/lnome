@@ -35,6 +35,8 @@ pub struct Settings {
     pub notify_secs: u64,
     /// `appearance.theme`: a theme file's id (see `theme.rs`).
     pub theme: String,
+    /// `[style]`: the pills' and the dock's shape and material.
+    pub style: crate::style::Style,
 }
 
 /// `topbar.date-format` ids (lnome-settings' table) → strftime.
@@ -107,6 +109,10 @@ impl Settings {
             disk: b("topbar.disk", false),
             notify_pill: kv.get("topbar.notifications").is_some_and(|v| v == "pill"),
             notify_secs: n("topbar.notification-seconds", 5, 60).max(1),
+            style: crate::style::Style {
+                shape: crate::style::Shape::from_id(kv.get("style.shape").map_or("", |v| v.as_str())),
+                material: crate::style::Material::from_id(kv.get("style.material").map_or("", |v| v.as_str())),
+            },
             theme: kv.get("appearance.theme").cloned().unwrap_or_else(|| crate::theme::DEFAULT_ID.to_owned()),
         }
     }

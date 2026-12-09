@@ -13,6 +13,7 @@ use crate::icons::IconCache;
 use crate::ipc;
 use crate::sources::{self, Battery, Charge, Net, Update};
 use crate::text;
+use crate::style;
 use crate::theme;
 
 pub const STRIP_H: u32 = 38;
@@ -89,6 +90,8 @@ pub struct Status {
     /// Clickable areas from the last draw, in surface coordinates.
     segs: Vec<(Rect, Seg)>,
     pub hover: Option<Seg>,
+    /// Where the pointer is over the bar (materials that follow it).
+    pub pointer: Option<(f32, f32)>,
     pill_rect: Option<Rect>,
     icons: IconCache,
     /// What to show (lnome Settings → Top Bar).
@@ -122,6 +125,7 @@ impl Status {
             notify: crate::notify::Badge::default(),
             casts: std::collections::HashMap::new(),
             recording_since: None,
+            pointer: None,
         }
     }
 
@@ -291,8 +295,8 @@ impl Status {
         });
         let time = self.cfg.clock.then(|| clock_text(self.cfg.clock_24h, self.cfg.clock_seconds));
         (
-            date.and_then(|d| text::cached(&d, FONT, theme::text_soft(), false, s)),
-            time.and_then(|tm| text::cached(&tm, FONT, theme::text(), true, s)),
+            date.and_then(|d| text::cached(&d, FONT, style::ink_soft(), false, s)),
+            time.and_then(|tm| text::cached(&tm, FONT, style::ink(), true, s)),
         )
     }
 
@@ -326,7 +330,7 @@ impl Status {
                 }
             }
             Some(Mark::Dnd) => {
-                if let Some(ic) = self.icons.get_symbolic("notifications-disabled-symbolic", (12. * s).round() as u32) {
+                if let Some(ic) = self.icons.get_symbolic_tinted("notifications-disabled-symbolic", (12. * s).round() as u32, style::ink()) {
                     blit(pm, ic, tx + 4., y + (PILL_H - 12.) / 2., s);
                 }
             }
@@ -341,7 +345,7 @@ impl Status {
         } else {
             format!("{}:{:02}", secs / 60, secs % 60)
         };
-        text::cached(&t, FONT, theme::text(), true, s)
+        text::cached(&t, FONT, style::ink(), true, s)
     }
 
     fn record_width(&self, s: f32) -> Option<f32> {
@@ -370,7 +374,7 @@ impl Status {
     }
 
     fn bell_label(&self, s: f32) -> Option<Rc<text::Line>> {
-        (self.notify.total > 0).then(|| text::cached(&self.notify.total.to_string(), FONT, theme::text(), true, s)).flatten()
+        (self.notify.total > 0).then(|| text::cached(&self.notify.total.to_string(), FONT, style::ink(), true, s)).flatten()
     }
 
     fn bell_width(&self, s: f32) -> Option<f32> {
@@ -383,7 +387,7 @@ impl Status {
     fn draw_bell(&mut self, pm: &mut Pixmap, s: f32, x: f32, y: f32) {
         let icon = if self.notify.dnd { "notifications-disabled-symbolic" } else { "preferences-system-notifications-symbolic" };
         let ix = x + PILL_PAD;
-        if let Some(ic) = self.icons.get_symbolic(icon, (ICON * s).round() as u32) {
+        if let Some(ic) = self.icons.get_symbolic_tinted(icon, (ICON * s).round() as u32, style::ink()) {
             blit(pm, ic, ix, y + (PILL_H - ICON) / 2., s);
         }
         if self.notify.unread > 0 && !self.notify.dnd {
@@ -446,6 +450,11 @@ impl Status {
         if !self.cfg.topbar {
             return;
         }
+        if style::get().shape == style::Shape::Fade {
+            if let Some(area) = Rect::from_xywh(0., 0., width as f32 / s, STRIP_H as f32) {
+                style::band(pm, t, area, style::Kind::Pill, self.pointer);
+            }
+        }
         // Centre: date and/or time (lnome Settings → Top Bar), with the notifications' dot; or
         // the notifications' own pill just right of the clock, which stays centred.
         let clock_w = self.clock_width(s);
@@ -503,7 +512,7 @@ impl Status {
 
     /// The status pill's segments (icon name, rendered label), left to right.
     fn right_segments(&mut self, s: f32) -> Vec<Part> {
-        let white = theme::text();
+        let white = style::ink();
         // (segment, icon, label, label kept at least as wide as this text)
         let mut parts: Vec<(Seg, Option<String>, String, &str)> = Vec::new();
         let cfg = &self.cfg;
@@ -603,7 +612,7 @@ impl Status {
             }
             let mut lx = x;
             if let Some(icon) = &part.icon {
-                if let Some(ic) = self.icons.get_symbolic(icon, icon_px) {
+                if let Some(ic) = self.icons.get_symbolic_tinted(icon, icon_px, style::ink()) {
                     blit(pm, ic, x, y + (PILL_H - ICON) / 2., s);
                 }
                 lx += ICON + 6.;
@@ -632,9 +641,7 @@ impl Status {
     }
 
     fn pill(&self, pm: &mut Pixmap, t: Transform, r: Rect, hover: bool) {
-        let path = rounded_rect(r, PILL_H / 2.);
-        let a = if hover { 225 } else { 200 };
-        pm.fill_path(&path, &paint(theme::panel(a)), FillRule::Winding, t, None);
+        style::surface(pm, t, r, style::Kind::Pill, hover, self.pointer);
     }
 }
 
