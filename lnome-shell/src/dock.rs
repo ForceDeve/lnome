@@ -292,8 +292,8 @@ impl Dock {
 
         // Panel: shape and material from lnome Settings → Bar Style (style.rs).
         if style::get().shape == style::Shape::Fade {
-            let p = l.panel;
-            if let Some(area) = Rect::from_ltrb(0., p.top() - 40., p.right() + 30., p.bottom() + 40.) {
+            // The whole left edge, fading out by the surface's right side (no hard cut).
+            if let Some(area) = Rect::from_xywh(0., 0., SURFACE_W as f32, surface_h as f32) {
                 style::band(pm, t, area, style::Kind::Dock, self.pointer);
             }
         } else {

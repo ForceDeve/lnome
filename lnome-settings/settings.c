@@ -195,11 +195,30 @@ const Option OPTIONS[] = {
 	// Read by lnome-shell (style.rs): the top bar's pills and the dock only.
 	{"style", "shape", OPT_CHOICE, "pill", 0, 0, 0, "Shape", NULL, NULL, "Top bar pills and dock", NULL,
 	 "pill=Pill (rounded ends)|angular=Angular (slanted, with an offset plate)|chamfer=Chamfered corners|"
-	 "square=Square|fade=Fade in from the screen edge (no pills)"},
+	 "square=Square|fade=Fade in from the screen edge (no pills)|brush=Brush stroke"},
+	{"style", "brush", OPT_CHOICE, "ink", 0, 0, 0, "Brush", NULL, NULL, "Top bar pills and dock", "style.shape=brush",
+	 "ink=Flat ink (even, like sumi-e)|dry=Dry brush (bristle streaks, runs dry)"},
+	// The times come from lnome-shell's style::tests::cost (top bar with three pills plus the dock, at
+	// 100 %, then 200 % scale); measure again when a material changes.
 	{"style", "material", OPT_CHOICE, "flat", 0, 0, 0, "Material",
-	 "The theme's colours stay; gold and metal bring their own", NULL, "Top bar pills and dock", NULL,
-	 "flat=Flat colour|glass=Glass|holo=Holographic (shifts with the pointer)|gold=Gold leaf|dots=Dot matrix|"
-	 "metal=Brushed metal|neon=Neon (the accent colour)|carbon=Carbon fibre"},
+	 "Times: one redraw of the top bar and the dock at 100 % scale (200 % in brackets); \"per move\" ones "
+	 "redraw as the pointer moves over them. A new size or setting draws everything from scratch once: "
+	 "5–13 ms (16–32 ms)",
+	 NULL, "Top bar pills and dock", NULL,
+	 "flat=Flat colour · 0.5 ms (2)|glass=Glass · 1.6 ms per move (6.5)|"
+	 "holo=Holographic · 2–3 ms per move (5–10)|gold=Gold leaf · 1 ms per move (4)|"
+	 "dots=Dot matrix · 0.8 ms per move (3.3)|metal=Brushed metal · 0.3 ms (1.3)|"
+	 "neon=Neon (the accent colour) · 0.6 ms (2.4)|carbon=Carbon fibre · 0.5 ms (2)"},
+	{"style", "holo", OPT_CHOICE, "foil", 0, 0, 0, "Holographic kind", NULL, NULL, "Top bar pills and dock",
+	 "style.material=holo",
+	 "foil=Trading card foil (rainbow all over) · 3.2 ms (9.6)|"
+	 "cd=CD (silver, rainbow bands along the light) · 1.9 ms (5.2)"},
+	{"style", "tint", OPT_INT, "0", 0, 100, 5, "Tint",
+	 "Moves the material's colours towards the colour below, keeping its shine and texture", "%",
+	 "Tint", NULL},
+	{"style", "tint-with", OPT_CHOICE, "accent", 0, 0, 0, "Towards", NULL, NULL, "Tint", NULL,
+	 "accent=The theme's accent|panel=The theme's bar colour|custom=Own colour"},
+	{"style", "tint-color", OPT_COLOR, "#3584e4", 0, 0, 0, "Colour", NULL, NULL, "Tint", "style.tint-with=custom"},
 
 	// Drawn by niri under the pointer (settings.kdl: cursor { glow / shadow }).
 	{"cursor", "glow", OPT_BOOL, "false", 0, 0, 0, "Glow", "A soft light around the pointer", NULL, "Glow", NULL},

@@ -79,7 +79,7 @@ pub fn load(id: &str) -> Theme {
     GNOMELIKE
 }
 
-fn hex(v: &str) -> Option<[u8; 3]> {
+pub(crate) fn hex(v: &str) -> Option<[u8; 3]> {
     let h = v.trim().strip_prefix('#')?;
     let n = |s: &str| u8::from_str_radix(s, 16).ok();
     match h.len() {

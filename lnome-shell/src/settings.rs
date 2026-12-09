@@ -112,6 +112,13 @@ impl Settings {
             style: crate::style::Style {
                 shape: crate::style::Shape::from_id(kv.get("style.shape").map_or("", |v| v.as_str())),
                 material: crate::style::Material::from_id(kv.get("style.material").map_or("", |v| v.as_str())),
+                brush: crate::style::Brush::from_id(kv.get("style.brush").map_or("", |v| v.as_str())),
+                holo: crate::style::Holo::from_id(kv.get("style.holo").map_or("", |v| v.as_str())),
+                tint: n("style.tint", 0, 100) as u8,
+                tint_with: crate::style::TintWith::from_ids(
+                    kv.get("style.tint-with").map_or("", |v| v.as_str()),
+                    kv.get("style.tint-color").map_or("", |v| v.as_str()),
+                ),
             },
             theme: kv.get("appearance.theme").cloned().unwrap_or_else(|| crate::theme::DEFAULT_ID.to_owned()),
         }

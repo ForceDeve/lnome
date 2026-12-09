@@ -138,6 +138,11 @@ dock side/size, the cost view.
     gold leaf / dot matrix / brushed metal / neon (accent tube) / carbon fibre. Text and icons turn dark on
     gold and metal. Glass is styled only (rim, sheen, frosted tint): no real blur of what's behind, which
     needs niri to blur under layer surfaces. Ideas not done: aurora, CRT scanlines, paper grain, real blur.
+    Parameters: shape brush (Brush: flat ink / dry brush with bristle streaks), Holographic kind (trading
+    card foil / CD: silver, rainbow bands only along the light), Tint 0–100 % towards the accent, the
+    bar colour or an own colour (colour blend: keeps shine and texture). The Fade dock is a full-height
+    strip (was a rounded blob). Cost: each surface's static part is cached, only the light layer is
+    redrawn on pointer motion; the Material list shows measured times (`style::tests::cost`).
     Cursor (2026-12-09), Settings → Cursor: glow (size, brightness, theme accent or own colour) and shadow
     (darkness, distance, softness), drawn by niri (`src/cursor_fx.rs`, `cursor { glow {} shadow {} }`).
     The shadow is only for cursor-theme cursors, not for cursors apps draw themselves.
