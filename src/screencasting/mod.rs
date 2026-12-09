@@ -32,6 +32,9 @@ pub struct Screencasting {
     /// Dynamic-target casts waiting for their first target to start.
     pub pending_dynamic_casts: Vec<PendingCast>,
 
+    /// lnome: sessions that asked for a recording (Mutter's "is-recording"), not screen sharing.
+    pub recording_sessions: std::collections::HashSet<CastSessionId>,
+
     pub pw_to_niri: calloop::channel::Sender<PwToNiri>,
 
     /// Screencast output for each mapped window.
@@ -68,6 +71,7 @@ impl Screencasting {
         Self {
             casts: vec![],
             pending_dynamic_casts: vec![],
+            recording_sessions: std::collections::HashSet::new(),
             pw_to_niri,
             mapped_cast_output: HashMap::new(),
             dynamic_cast_id_for_portal: MappedId::next(),
@@ -390,8 +394,12 @@ impl State {
                 stream_id,
                 target,
                 cursor_mode,
+                is_recording,
                 signal_ctx,
             } => {
+                if is_recording {
+                    self.niri.casting.recording_sessions.insert(session_id);
+                }
                 let _span = tracy_client::span!("StartCast");
                 let _span = debug_span!("StartCast", %session_id, %stream_id).entered();
 
@@ -712,6 +720,7 @@ impl Niri {
         self.casting
             .pending_dynamic_casts
             .retain(|p| p.session_id != session_id);
+        self.casting.recording_sessions.remove(&session_id);
 
         for i in (0..self.casting.casts.len()).rev() {
             let cast = &self.casting.casts[i];

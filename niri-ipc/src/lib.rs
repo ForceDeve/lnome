@@ -1545,6 +1545,10 @@ pub struct Cast {
     /// This is `None` for wlr-screencopy casts, and also for PipeWire casts before the node is
     /// created (when the cast is just starting up).
     pub pw_node_id: Option<u32>,
+    /// lnome: whether the client asked for a recording (Mutter's `is-recording`) rather than
+    /// screen sharing. lnome-shell shows recordings as a red dot next to the clock.
+    #[serde(default)]
+    pub is_recording: bool,
 }
 
 /// Kind of screencast.

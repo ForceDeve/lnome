@@ -140,6 +140,12 @@ impl ResizeEdge {
     }
 }
 
+/// lnome: whether `pid` is lnome-recorder, whose screencopy casts are recordings (the red dot).
+pub fn is_lnome_recorder(pid: i32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .is_ok_and(|comm| comm.trim_end() == "lnome-recorder")
+}
+
 pub fn version() -> String {
     if let Some(v) = option_env!("NIRI_BUILD_VERSION_STRING") {
         return String::from(v);

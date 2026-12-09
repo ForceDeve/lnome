@@ -35,7 +35,14 @@ pub enum Seg {
     Disk,
     /// The notifications' own pill (bell), when that's chosen over the dot.
     Notify,
+    /// Left of the clock while recording: a red dot and the time so far. Click: stop.
+    Record,
+    /// Left of the clock while an app captures the screen (screen sharing). Click: stop it.
+    Share,
 }
+
+const RECORD_RED: [u8; 4] = [230, 66, 66, 255];
+const SHARE_ORANGE: [u8; 4] = [245, 160, 60, 255];
 
 /// Next to the time, in dot mode.
 #[derive(Clone, Copy, PartialEq)]
@@ -87,6 +94,10 @@ pub struct Status {
     pub cfg: crate::settings::Settings,
     /// Notifications: unread ones, Do Not Disturb.
     pub notify: crate::notify::Badge,
+    /// niri's screencasts (recordings and screen sharing), by stream id.
+    casts: std::collections::HashMap<u64, niri_ipc::Cast>,
+    /// When the current recording started (as first seen).
+    recording_since: Option<std::time::Instant>,
 }
 
 impl Status {
@@ -108,6 +119,26 @@ impl Status {
             icons: IconCache::new(),
             cfg: crate::settings::Settings::default(),
             notify: crate::notify::Badge::default(),
+            casts: std::collections::HashMap::new(),
+            recording_since: None,
+        }
+    }
+
+    /// Whether a recording is running (the elapsed time then needs a redraw every second).
+    pub fn recording(&self) -> bool {
+        self.recording_since.is_some()
+    }
+
+    fn sharing(&self) -> bool {
+        self.casts.values().any(|c| !c.is_recording && c.is_active)
+    }
+
+    fn update_casts(&mut self) {
+        let rec = self.casts.values().any(|c| c.is_recording);
+        match (rec, self.recording_since) {
+            (true, None) => self.recording_since = Some(std::time::Instant::now()),
+            (false, Some(_)) => self.recording_since = None,
+            _ => {}
         }
     }
 
@@ -121,6 +152,21 @@ impl Status {
             }
             Event::KeyboardLayoutSwitched { idx } => {
                 self.layout_idx = *idx as usize;
+                true
+            }
+            Event::CastsChanged { casts } => {
+                self.casts = casts.iter().map(|c| (c.stream_id, c.clone())).collect();
+                self.update_casts();
+                true
+            }
+            Event::CastStartedOrChanged { cast } => {
+                self.casts.insert(cast.stream_id, cast.clone());
+                self.update_casts();
+                true
+            }
+            Event::CastStopped { stream_id } => {
+                self.casts.remove(stream_id);
+                self.update_casts();
                 true
             }
             _ => false,
@@ -190,7 +236,7 @@ impl Status {
 
     /// The pills' outlines, for the input region.
     pub fn pill_rects(&self) -> Vec<Rect> {
-        let centre = |s: &Seg| matches!(s, Seg::Clock | Seg::Notify);
+        let centre = |s: &Seg| matches!(s, Seg::Clock | Seg::Notify | Seg::Record | Seg::Share);
         let mut out: Vec<(Rect, bool)> = Vec::new();
         for (r, s) in &self.segs {
             // Segments of the status pill share one outline; the clock and the bell are their own.
@@ -287,6 +333,41 @@ impl Status {
         }
     }
 
+    fn record_label(&self, s: f32) -> Option<Rc<text::Line>> {
+        let secs = self.recording_since?.elapsed().as_secs();
+        let t = if secs >= 3600 {
+            format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
+        } else {
+            format!("{}:{:02}", secs / 60, secs % 60)
+        };
+        text::cached(&t, FONT, [240, 240, 245, 255], true, s)
+    }
+
+    fn record_width(&self, s: f32) -> Option<f32> {
+        let l = self.record_label(s)?;
+        Some(PILL_PAD * 2. + 10. + 7. + l.width)
+    }
+
+    fn draw_record(&mut self, pm: &mut Pixmap, s: f32, x: f32, y: f32) {
+        let cx = x + PILL_PAD + 5.;
+        if let Some(c) = tiny_skia::PathBuilder::from_circle(cx, y + PILL_H / 2., 5.) {
+            pm.fill_path(&c, &paint(Color::from_rgba8(RECORD_RED[0], RECORD_RED[1], RECORD_RED[2], 255)), FillRule::Winding, Transform::from_scale(s, s), None);
+        }
+        if let Some(l) = self.record_label(s) {
+            blit(pm, &l.pixmap, x + PILL_PAD + 17., y + (PILL_H - l.height) / 2., s);
+        }
+    }
+
+    fn share_width(&self) -> Option<f32> {
+        self.sharing().then_some(PILL_PAD * 2. + ICON)
+    }
+
+    fn draw_share(&mut self, pm: &mut Pixmap, s: f32, x: f32, y: f32) {
+        if let Some(ic) = self.icons.get_symbolic_tinted("screen-shared-symbolic", (ICON * s).round() as u32, SHARE_ORANGE) {
+            blit(pm, ic, x + PILL_PAD, y + (PILL_H - ICON) / 2., s);
+        }
+    }
+
     fn bell_label(&self, s: f32) -> Option<Rc<text::Line>> {
         (self.notify.total > 0).then(|| text::cached(&self.notify.total.to_string(), FONT, [240, 240, 245, 255], true, s)).flatten()
     }
@@ -327,6 +408,21 @@ impl Status {
             (Seg::Battery, _) => spawn("gnome-control-center power"),
             (Seg::Cpu | Seg::Ram | Seg::Disk, _) => spawn("gnome-system-monitor"),
             (Seg::Clock | Seg::Notify, _) => {} // the notification list (main.rs)
+            (Seg::Record, _) => spawn("lnome-recorder --stop"),
+            (Seg::Share, _) => {
+                // Stop the screen sharing (PipeWire casts; wlr-screencopy ones can't be).
+                let mut sessions: Vec<u64> = self
+                    .casts
+                    .values()
+                    .filter(|c| !c.is_recording && c.kind == niri_ipc::CastKind::PipeWire)
+                    .map(|c| c.session_id)
+                    .collect();
+                sessions.sort_unstable();
+                sessions.dedup();
+                for session_id in sessions {
+                    ipc::action(Action::StopCast { session_id });
+                }
+            }
         }
     }
 
@@ -358,6 +454,23 @@ impl Status {
             (None, Some(b)) => ((width as f32 - b) / 2.).round(),
             (None, None) => 0.,
         };
+        // Recording and screen sharing: left of the clock, so it stays centred.
+        let mut lx = x - 8.;
+        if let Some(w) = self.record_width(s) {
+            lx -= w;
+            let rect = Rect::from_xywh(lx, PILL_Y, w, PILL_H).unwrap();
+            self.pill(pm, t, rect, self.hover == Some(Seg::Record));
+            self.draw_record(pm, s, lx, PILL_Y);
+            self.segs.push((rect, Seg::Record));
+            lx -= 8.;
+        }
+        if let Some(w) = self.share_width() {
+            lx -= w;
+            let rect = Rect::from_xywh(lx, PILL_Y, w, PILL_H).unwrap();
+            self.pill(pm, t, rect, self.hover == Some(Seg::Share));
+            self.draw_share(pm, s, lx, PILL_Y);
+            self.segs.push((rect, Seg::Share));
+        }
         if let Some(w) = clock_w {
             let rect = Rect::from_xywh(x, PILL_Y, w, PILL_H).unwrap();
             self.pill(pm, t, rect, self.hover == Some(Seg::Clock));

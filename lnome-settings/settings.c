@@ -170,6 +170,23 @@ const Option OPTIONS[] = {
 	 "true=True colour|palette=Palette (see Palette above)|green=Green phosphor|amber=Amber phosphor|white=White"},
 	{"wallpaper", "ascii-bg", OPT_BOOL, "false", 0, 0, 0, "Tinted background",
 	 "Fill each character's cell with a dark shade of its colour", NULL, "ASCII style", "wallpaper.style=ascii"},
+
+	// Read by lnome-recorder each time a recording starts (Print, then Record).
+	{"recording", "format", OPT_CHOICE, "webm", 0, 0, 0, "Format",
+	 "WebM plays in browsers and on the web; MP4 and MOV almost everywhere", NULL, "Video", NULL,
+	 "webm=WebM (VP8, Opus)|mp4=MP4 (H.264, AAC)|mkv=MKV (H.264, Opus)|mov=MOV (H.264, AAC)"},
+	{"recording", "scale", OPT_CHOICE, "100", 0, 0, 0, "Resolution",
+	 "Of the screen or area being recorded; smaller makes smaller files", NULL, "Video", NULL,
+	 "100=Full size|75=75 %|67=Two thirds|50=Half|33=A third|25=A quarter"},
+	{"recording", "frame-rate", OPT_CHOICE, "30", 0, 0, 0, "Frame rate", NULL, NULL, "Video", NULL,
+	 "15=15 fps|24=24 fps|30=30 fps|60=60 fps"},
+	{"recording", "quality", OPT_CHOICE, "medium", 0, 0, 0, "Quality", "Higher is sharper, and bigger", NULL,
+	 "Video", NULL, "low=Low (small files)|medium=Medium|high=High"},
+	{"recording", "encoder", OPT_CHOICE, "auto", 0, 0, 0, "Encoder",
+	 "Automatic uses the graphics card for H.264 when it can (NVIDIA), else the processor", NULL, "Video",
+	 "recording.format!=webm", "auto=Automatic|software=Processor only"},
+	{"recording", "audio", OPT_CHOICE, "desktop", 0, 0, 0, "Sound", "Recorded along with the screen", NULL,
+	 "Sound", NULL, "none=None|desktop=Desktop sound|mic=Microphone|both=Desktop sound and microphone"},
 };
 // clang-format on
 const size_t N_OPTIONS = G_N_ELEMENTS(OPTIONS);
@@ -180,6 +197,7 @@ const Page PAGES[] = {
 	{"dock", "Dock", "view-app-grid-symbolic"},
 	{"topbar", "Top Bar", "preferences-system-time-symbolic"},
 	{"idle", "Lock & Idle", "system-lock-screen-symbolic"},
+	{"recording", "Screen Recording", "media-record-symbolic"},
 };
 const size_t N_PAGES = G_N_ELEMENTS(PAGES);
 

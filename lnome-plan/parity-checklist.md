@@ -228,12 +228,24 @@ dock side/size, the cost view.
 
 ## C. Screenshot & screen recording (replaces GNOME tool + OBS for capture)
 
+Done (2026-12-09): Print opens niri's screenshot UI with **Screenshot | Record** and **Selection |
+Screen** buttons (keys V, S, C, as in GNOME); Record starts **lnome-recorder** (C, GStreamer) on the
+area or the whole screen, with or without the pointer (P). A red dot with the time so far shows left
+of the clock (lnome-shell); clicking it, Print again, or Ctrl+Shift+Alt+R stops it, and a
+notification offers Open / Show in Files (~/Videos/Screencasts). lnome Settings → Screen Recording:
+format **WebM by default** (owner, 2026-12-09; VP8 + Opus), MP4 / MKV / MOV (H.264, on NVENC when it
+works, else x264), resolution scale, frame rate, quality, sound (none / desktop / mic / both).
+Screen sharing goes through xdg-desktop-portal-gnome → niri's PipeWire casts; lnome-shell shows an
+orange "screen shared" pill while an app captures the screen (click: stop sharing).
+Not yet: window recording, pause/resume, separate audio tracks, per-app audio, webcam, replay buffer,
+zero-copy capture, HEVC / AV1 / VP9.
+
 - [x/r] Screenshot: area / window / full screen, show pointer toggle, copy to clipboard + save, PrtSc shortcuts
 - [x] Recording: area / window / monitor, show pointer, pause/resume, stop from status area
 - [x] Audio: **system audio + mic**, separate tracks option, per-app audio (PipeWire)
 - [x] Webcam overlay (corner, optional)
 - [x] **Replay buffer** ("save last 30s" hotkey) — cheap with hardware encode, big OBS replacement
-- [x] Container: **MKV default** (crash-safe; remux to MP4 on stop optional), MP4, WebM
+- [x] Container: ~~MKV default~~ **WebM default** (owner, 2026-12-09), MP4, MKV, MOV
 - [x] Codec: **default = hardware H.264 (VA-API / NVENC)** → near-zero CPU; fallback x264 `ultrafast`; options HEVC, AV1, VP9, lossless
 - [x] Bitrate / quality (CQP), FPS (30/60/native), resolution scale
 - [x] Zero-copy path: compositor frame (dmabuf) → encoder directly, no CPU readback

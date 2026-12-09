@@ -409,6 +409,16 @@ fn main() -> anyhow::Result<()> {
             TimeoutAction::ToDuration(Duration::from_secs(next as u64))
         })
         .map_err(|e| anyhow::anyhow!("{e}"))?;
+    // The recording's elapsed time, next to the clock.
+    shell
+        .handle
+        .insert_source(Timer::from_duration(Duration::from_secs(1)), |_, _, shell: &mut Shell| {
+            if shell.status.recording() {
+                shell.draw_status();
+            }
+            TimeoutAction::ToDuration(Duration::from_secs(1))
+        })
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     // CPU / RAM / disk in the status pill (when turned on in lnome Settings).
     shell
         .handle
@@ -1678,6 +1688,7 @@ impl PointerHandler for Shell {
                         }
                     }
                     PointerEventKind::Press { button, serial, .. } => match hover {
+                        Some(seg @ (status::Seg::Record | status::Seg::Share)) => self.status.click(seg, button),
                         Some(seg @ (status::Seg::Clock | status::Seg::Notify)) if button == BTN_LEFT => {
                             self.toggle_center(Some(serial), seg);
                         }

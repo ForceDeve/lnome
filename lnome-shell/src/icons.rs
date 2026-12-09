@@ -68,15 +68,24 @@ impl IconCache {
 
     /// A symbolic icon (`*-symbolic`) recoloured to white, for drawing on dark backgrounds.
     pub fn get_symbolic(&mut self, name: &str, size: u32) -> Option<&Pixmap> {
-        let key = (format!("{name}#white"), size);
+        self.get_symbolic_tinted(name, size, [255, 255, 255, 255])
+    }
+
+    /// A symbolic icon recoloured to `rgba`.
+    pub fn get_symbolic_tinted(&mut self, name: &str, size: u32, rgba: [u8; 4]) -> Option<&Pixmap> {
+        let key = if rgba == [255; 4] {
+            (format!("{name}#white"), size)
+        } else {
+            (format!("{name}#{rgba:?}"), size)
+        };
         if !self.cache.contains_key(&key) {
             let tinted = self.get(name, size).cloned().map(|mut pm| {
                 for px in pm.data_mut().chunks_exact_mut(4) {
-                    // Premultiplied white keeps the shape (alpha) and drops the theme's colour.
-                    let a = px[3];
-                    px[0] = a;
-                    px[1] = a;
-                    px[2] = a;
+                    // Premultiplied colour keeps the shape (alpha) and drops the theme's colour.
+                    let a = px[3] as u32;
+                    px[0] = (rgba[0] as u32 * a / 255) as u8;
+                    px[1] = (rgba[1] as u32 * a / 255) as u8;
+                    px[2] = (rgba[2] as u32 * a / 255) as u8;
                 }
                 pm
             });

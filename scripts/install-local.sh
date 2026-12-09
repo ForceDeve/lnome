@@ -54,6 +54,11 @@ cmake -S "$REPO/lnome-notifyd" -B "$TARGET/lnome-notifyd" -G Ninja >/dev/null
 ninja -C "$TARGET/lnome-notifyd"
 install -m755 "$TARGET/lnome-notifyd/lnome-notifyd" "$BIN/.lnome-notifyd.new" && mv -f "$BIN/.lnome-notifyd.new" "$BIN/lnome-notifyd"
 
+echo "==> lnome-recorder (C): screen recording (Print, then Record); WebM, MP4, MKV or MOV"
+cmake -S "$REPO/lnome-recorder" -B "$TARGET/lnome-recorder" -G Ninja >/dev/null
+ninja -C "$TARGET/lnome-recorder"
+install -m755 "$TARGET/lnome-recorder/lnome-recorder" "$BIN/.lnome-recorder.new" && mv -f "$BIN/.lnome-recorder.new" "$BIN/lnome-recorder"
+
 echo "==> lnome-wallpaper (C): pictures, animations and videos; normal, dithered or ASCII"
 cmake -S "$REPO/lnome-wallpaper" -B "$TARGET/lnome-wallpaper" -G Ninja >/dev/null
 ninja -C "$TARGET/lnome-wallpaper"

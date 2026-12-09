@@ -740,9 +740,22 @@ impl State {
                 self.niri.screenshot_ui.toggle_pointer();
                 self.niri.queue_redraw_all();
             }
+            Action::ScreenshotRecordMode(on) => {
+                self.niri.screenshot_ui.set_record(on);
+                self.niri.queue_redraw_all();
+            }
+            Action::ScreenshotScreenMode(on) => {
+                self.niri.screenshot_ui.set_screen(on);
+                self.niri.queue_redraw_all();
+            }
             Action::Screenshot(show_cursor, path) => {
-                self.open_screenshot_ui(show_cursor, path);
-                self.niri.cancel_mru();
+                // lnome: Print while recording stops the recording.
+                if self.niri.is_recording() {
+                    crate::utils::spawning::spawn(vec!["lnome-recorder", "--stop"], None);
+                } else {
+                    self.open_screenshot_ui(show_cursor, path);
+                    self.niri.cancel_mru();
+                }
             }
             Action::ScreenshotWindow(write_to_disk, show_pointer, path) => {
                 let focus = self.niri.layout.focus_with_output();

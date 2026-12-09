@@ -693,7 +693,11 @@ binds {
     Mod+Space       { switch-layout "next"; }
     Mod+Shift+Space { switch-layout "prev"; }
 
-    Print { screenshot; }
+    // Screenshot or screen recording: choose with the Screenshot / Record buttons (or V), and
+    // a selection or the whole screen (S / C). While recording, Print stops it.
+    Print hotkey-overlay-title="Screenshot or Recording" { screenshot; }
+    // Start / stop recording the whole focused screen right away (as in GNOME).
+    Ctrl+Shift+Alt+R hotkey-overlay-title="Start / Stop Screen Recording" { spawn "lnome-recorder" "--toggle"; }
     Ctrl+Print { screenshot-screen; }
     Alt+Print { screenshot-window; }
 

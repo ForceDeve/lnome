@@ -2018,6 +2018,34 @@ impl State {
     }
 
     pub fn confirm_screenshot(&mut self, write_to_disk: bool) {
+        // lnome: in Record mode, start lnome-recorder on the selection instead.
+        if self.niri.screenshot_ui.is_record_mode() {
+            if let Some(req) = self.niri.screenshot_ui.record_request() {
+                let mut cmd = vec![
+                    "lnome-recorder".to_owned(),
+                    "--output".to_owned(),
+                    req.output.name(),
+                    "--size".to_owned(),
+                    format!("{}x{}", req.size.w, req.size.h),
+                ];
+                if !req.whole {
+                    let r = req.rect;
+                    cmd.push("--area".to_owned());
+                    cmd.push(format!("{},{},{},{}", r.loc.x, r.loc.y, r.size.w, r.size.h));
+                }
+                if req.pointer {
+                    cmd.push("--pointer".to_owned());
+                }
+                crate::utils::spawning::spawn(cmd, None);
+            }
+            self.niri.screenshot_ui.close();
+            self.niri
+                .cursor_manager
+                .set_cursor_image(CursorImageStatus::default_named());
+            self.niri.queue_redraw_all();
+            return;
+        }
+
         let ScreenshotUi::Open { path, .. } = &mut self.niri.screenshot_ui else {
             return;
         };
@@ -5826,6 +5854,20 @@ impl Niri {
         });
 
         Ok(())
+    }
+
+    /// lnome: whether a recording is running (Mutter "is-recording" casts or lnome-recorder).
+    pub fn is_recording(&self) -> bool {
+        #[cfg(feature = "xdp-gnome-screencast")]
+        if !self.casting.recording_sessions.is_empty() {
+            return true;
+        }
+        self.screencopy_state.queues().any(|queue| {
+            queue.cast().is_some()
+                && queue
+                    .credentials()
+                    .is_some_and(|creds| crate::utils::is_lnome_recorder(creds.pid))
+        })
     }
 
     pub fn is_locked(&self) -> bool {

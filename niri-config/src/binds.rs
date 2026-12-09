@@ -120,6 +120,11 @@ pub enum Action {
     CancelScreenshot,
     #[knuffel(skip)]
     ScreenshotTogglePointer,
+    // lnome: the screenshot UI's Screenshot / Record and Selection / Screen choices.
+    #[knuffel(skip)]
+    ScreenshotRecordMode(bool),
+    #[knuffel(skip)]
+    ScreenshotScreenMode(bool),
     Screenshot(
         #[knuffel(property(name = "show-pointer"), default = true)] bool,
         // Path; not settable from knuffel
