@@ -68,6 +68,9 @@ char *settings_get_string(GKeyFile *kf, const char *group, const char *key);
 // Writes settings.ini and settings.kdl. Returns FALSE and sets *err on failure.
 gboolean settings_save(GKeyFile *kf, GError **err);
 gboolean settings_write_kdl(GKeyFile *kf, GError **err);
+// FHI uses theme `id` (file `theme_path`, NULL for the built-in look): its settings.ini [fhi] gets
+// the theme's keys, as FHI's own theme menu writes them. TRUE (nothing done) without FHI.
+gboolean settings_sync_fhi(const char *id, const char *theme_path, GError **err);
 char *settings_generate_kdl(GKeyFile *kf);
 
 char *settings_dir(void);

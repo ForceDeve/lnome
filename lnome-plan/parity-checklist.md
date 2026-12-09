@@ -128,6 +128,10 @@ dock side/size, the cost view.
     owner's FHI theme), GNOME Light, Nord, Dracula, Catppuccin Mocha, Gruvbox Dark, Solarized Light,
     Tokyo Night, Rosé Pine, Everforest, Pastel Pink. Live in the shell. Not yet: fonts, glass/blur, the
     lock screen (keeps its own look over the wallpaper), GTK apps other than lnome's.
+    Theme builder (2026-12-09), Appearance → Colours: name, pills+dock, pop-ups+windows, text, accent,
+    alerts, opacity, corners, dark/light; a preset is copied to "My …" first, own themes edited in place
+    (Delete). "Use in FHI too" (on): the theme's keys go into FHI's settings.ini [fhi] (owner's choice
+    over changing FHI; FHI windows opened afterwards follow). Next (owner): more dock / top bar options.
 - [r] Animations: speed slider, per-animation off
 - [r] Workspaces: count, wrap-around, switch animation
 - [r] Screen recorder defaults (see section C)

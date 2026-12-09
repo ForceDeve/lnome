@@ -751,13 +751,21 @@ impl Shell {
     /// Applies a changed settings.ini (lnome Settings writes it on every change).
     fn reload_settings(&mut self) {
         let new = settings::Settings::load();
+        // The theme file itself may have changed (lnome Settings' theme builder saves it, then
+        // settings.ini), so it's read again even when settings.ini says the same.
+        let theme_changed = theme::set(theme::load(&new.theme));
+        if theme_changed {
+            info!("theme {:?}", new.theme);
+        }
         if new == self.settings {
+            if theme_changed {
+                self.draw_status();
+                self.redraw_if_visible();
+                self.draw_quick();
+            }
             return;
         }
         info!("settings changed");
-        if theme::set(theme::load(&new.theme)) {
-            info!("theme {:?}", new.theme);
-        }
         self.settings = new.clone();
         self.dock.show_dots = new.dock_running_dots;
         self.status.cfg = new.clone();

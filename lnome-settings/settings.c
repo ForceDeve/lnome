@@ -415,3 +415,35 @@ char **settings_idle_argv(GKeyFile *kf) {
 	g_ptr_array_add(a, NULL);
 	return (char **)g_ptr_array_free(a, FALSE);
 }
+
+// FHI keeps the theme it uses inside its settings.ini: the [fhi] group holds the theme's keys next to
+// FHI's other settings, plus theme=<id>. FHI layers what it finds over its defaults, so the old
+// theme's keys go first. Opacity stays FHI's when the theme doesn't set one (as FHI does).
+// FHI reads the file when it starts: windows already open keep their look, and save it back when
+// something is changed in FHI's own menu.
+gboolean settings_sync_fhi(const char *id, const char *theme_path, GError **err) {
+	static const char *const keys[] = {"name", "scheme", "window_bg", "window_fg", "panel_bg", "accent", "term_bg",
+	                                   "term_fg", "cursor", "palette", "touch", "create", "dest", "remove", "radius",
+	                                   "custom_term", NULL};
+	g_autofree char *dir = g_build_filename(g_get_user_config_dir(), "fhi", NULL);
+	if (!g_file_test(dir, G_FILE_TEST_IS_DIR))
+		return TRUE;
+	g_autofree char *path = g_build_filename(dir, "settings.ini", NULL);
+	g_autoptr(GKeyFile) out = g_key_file_new();
+	g_key_file_load_from_file(out, path, G_KEY_FILE_KEEP_COMMENTS, NULL); // none yet: a new one
+	g_autoptr(GKeyFile) th = g_key_file_new();
+	if (theme_path && !g_key_file_load_from_file(th, theme_path, G_KEY_FILE_NONE, err))
+		return FALSE;
+	for (const char *const *k = keys; *k; k++) {
+		g_key_file_remove_key(out, "fhi", *k, NULL);
+		g_autofree char *v = lnome_theme_value(theme_path ? th : NULL, *k);
+		if (v && *v)
+			g_key_file_set_string(out, "fhi", *k, v);
+	}
+	g_autofree char *op = lnome_theme_value(theme_path ? th : NULL, "opacity");
+	if (op && *op)
+		g_key_file_set_string(out, "fhi", "opacity", op);
+	g_key_file_set_string(out, "fhi", "theme", id);
+	g_autofree char *data = g_key_file_to_data(out, NULL, NULL);
+	return g_file_set_contents(path, data, -1, err);
+}

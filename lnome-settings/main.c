@@ -478,18 +478,79 @@ static GtkWidget *options_page(const char *group) {
 
 // ---- Appearance: lnome's theme, GNOME's keys ---------------------------------------------------
 // The theme (lnome-common/theme.h, FHI's file format) colours lnome-shell, lnome's dialogs, niri's
-// focus ring (settings.kdl) and this window. Picking one also sets GNOME's dark style to match.
+// focus ring (settings.kdl), this window and, while "Use in FHI too" is on, FHI (its settings.ini).
+// Picking one also sets GNOME's dark style to match.
+//
+// The builder (Colours) edits the theme in use. A preset (or a theme from FHI's folder) is first
+// copied into ~/.config/lnome/themes as "My <name>", so presets never change; the user's own
+// themes are edited in place. Every edit is saved at once: lnome-shell redraws, FHI follows.
+
+enum { TB_PANEL, TB_BG, TB_FG, TB_ACCENT, TB_RED, TB_COLORS };
+static const char *const TB_KEYS[TB_COLORS] = {"panel_bg", "window_bg", "window_fg", "accent", "remove"};
 
 static struct {
 	GtkCssProvider *css;
 	GPtrArray *themes;   // LnomeTheme*, in the order of the drop-down
+	GtkWidget *picker;   // the drop-down
 	GtkWidget *dark;     // the Dark style switch
 	GSettings *iface;
+	GtkWidget *color[TB_COLORS];
+	GtkWidget *opacity, *radius, *scheme, *name, *delete_row, *copy_note;
+	gboolean syncing;    // widgets being set from the theme, not edited
+	guint name_id, fhi_id;
 } th;
+
+static char *user_theme_dir(void) {
+	return g_build_filename(g_get_user_config_dir(), "lnome", "themes", NULL);
+}
+
+static char *current_theme_id(void) {
+	char *id = g_key_file_get_string(app.kf, "appearance", "theme", NULL);
+	if (!id || !*id) {
+		g_free(id);
+		id = g_strdup(LNOME_THEME_DEFAULT);
+	}
+	return id;
+}
+
+// One of the user's own lnome themes (edited in place)?
+static gboolean is_user_theme(const char *path) {
+	if (!path)
+		return FALSE;
+	g_autofree char *dir = user_theme_dir();
+	g_autofree char *parent = g_path_get_dirname(path);
+	return !g_strcmp0(dir, parent);
+}
+
+// "Use in FHI too": on unless switched off.
+static gboolean fhi_follows(void) {
+	GError *e = NULL;
+	gboolean v = g_key_file_get_boolean(app.kf, "appearance", "fhi", &e);
+	if (e) {
+		g_error_free(e);
+		return TRUE;
+	}
+	return v;
+}
+
+static gboolean do_sync_fhi(gpointer data) {
+	(void)data;
+	th.fhi_id = 0;
+	if (!fhi_follows())
+		return G_SOURCE_REMOVE;
+	g_autofree char *id = current_theme_id();
+	LnomeTheme t;
+	lnome_theme_load(&t, id);
+	g_autoptr(GError) err = NULL;
+	if (!settings_sync_fhi(t.id, t.path, &err))
+		g_warning("FHI's settings: %s", err ? err->message : "not written");
+	lnome_theme_clear(&t);
+	return G_SOURCE_REMOVE;
+}
 
 // This window in theme `id` (from app.kf, so before it's saved too).
 static void apply_theme(void) {
-	g_autofree char *id = g_key_file_get_string(app.kf, "appearance", "theme", NULL);
+	g_autofree char *id = current_theme_id();
 	LnomeTheme t;
 	lnome_theme_load(&t, id);
 	g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", t.dark, NULL);
@@ -504,25 +565,220 @@ static void apply_theme(void) {
 	lnome_theme_clear(&t);
 }
 
+// After any theme change: this window, settings.ini (lnome-shell and niri follow it), FHI.
+static void theme_applied(void) {
+	apply_theme();
+	if (app.save_id)
+		g_source_remove(app.save_id);
+	app.save_id = g_timeout_add(250, do_save, NULL);
+	if (th.fhi_id)
+		g_source_remove(th.fhi_id);
+	th.fhi_id = g_timeout_add(300, do_sync_fhi, NULL);
+}
+
+// GNOME's dark style (other apps) to match the theme.
+static void match_gnome_style(gboolean dark) {
+	if (th.iface)
+		g_settings_set_string(th.iface, "color-scheme", dark ? "prefer-dark" : "default");
+	if (th.dark)
+		gtk_switch_set_active(GTK_SWITCH(th.dark), dark);
+}
+
+// The drop-down from the theme files again (after a copy, rename or delete).
+static void picker_refresh(void) {
+	if (!th.picker)
+		return;
+	g_autofree char *cur = current_theme_id();
+	if (th.themes)
+		g_ptr_array_unref(th.themes);
+	th.themes = lnome_theme_list();
+	GtkStringList *names = gtk_string_list_new(NULL);
+	guint sel = GTK_INVALID_LIST_POSITION;
+	for (guint i = 0; i < th.themes->len; i++) {
+		const LnomeTheme *t = g_ptr_array_index(th.themes, i);
+		gtk_string_list_append(names, t->name);
+		if (!g_strcmp0(t->id, cur))
+			sel = i;
+	}
+	th.syncing = TRUE;
+	gtk_drop_down_set_model(GTK_DROP_DOWN(th.picker), G_LIST_MODEL(names));
+	gtk_drop_down_set_selected(GTK_DROP_DOWN(th.picker), sel);
+	th.syncing = FALSE;
+	g_object_unref(names);
+}
+
+// The builder's rows show the theme in use.
+static void theme_to_widgets(void) {
+	if (!th.name)
+		return;
+	g_autofree char *id = current_theme_id();
+	LnomeTheme t;
+	lnome_theme_load(&t, id);
+	const guint8 *c[TB_COLORS] = {t.panel, t.bg, t.fg, t.accent, t.red};
+	th.syncing = TRUE;
+	for (int i = 0; i < TB_COLORS; i++) {
+		GdkRGBA rgba = {c[i][0] / 255.0, c[i][1] / 255.0, c[i][2] / 255.0, 1};
+		gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(th.color[i]), &rgba);
+	}
+	gtk_spin_button_set_value(GTK_SPIN_BUTTON(th.opacity), t.opacity);
+	gtk_spin_button_set_value(GTK_SPIN_BUTTON(th.radius), t.radius >= 0 ? t.radius : 8);
+	gtk_drop_down_set_selected(GTK_DROP_DOWN(th.scheme), t.dark ? 0 : 1);
+	gtk_editable_set_text(GTK_EDITABLE(th.name), t.name);
+	gboolean own = is_user_theme(t.path);
+	gtk_widget_set_visible(th.delete_row, own);
+	gtk_widget_set_visible(th.copy_note, !own);
+	th.syncing = FALSE;
+	lnome_theme_clear(&t);
+}
+
+// The file edits go to: the theme in use if it's the user's own, else a new copy of it ("my-nord").
+static char *editable_theme_path(void) {
+	g_autofree char *id = current_theme_id();
+	LnomeTheme t;
+	lnome_theme_load(&t, id);
+	if (is_user_theme(t.path)) {
+		char *p = g_strdup(t.path);
+		lnome_theme_clear(&t);
+		return p;
+	}
+	g_autofree char *dir = user_theme_dir();
+	g_mkdir_with_parents(dir, 0755);
+	char *path = NULL;
+	g_autofree char *new_id = NULL;
+	for (int n = 1;; n++) {
+		g_free(new_id);
+		new_id = n == 1 ? g_strdup_printf("my-%s", t.id) : g_strdup_printf("my-%s-%d", t.id, n);
+		LnomeTheme other;
+		gboolean taken = lnome_theme_load(&other, new_id);
+		lnome_theme_clear(&other);
+		if (!taken)
+			break;
+	}
+	g_autofree char *file = g_strconcat(new_id, ".ini", NULL);
+	path = g_build_filename(dir, file, NULL);
+	// Everything the original has (FHI's terminal colours too); the edited keys are set after this.
+	g_autoptr(GKeyFile) kf = g_key_file_new();
+	if (t.path)
+		g_key_file_load_from_file(kf, t.path, G_KEY_FILE_KEEP_COMMENTS, NULL);
+	g_autofree char *name = g_strdup_printf("My %s", t.name);
+	g_key_file_set_string(kf, "theme", "name", name);
+	g_key_file_save_to_file(kf, path, NULL);
+	g_key_file_set_string(app.kf, "appearance", "theme", new_id);
+	lnome_theme_clear(&t);
+	picker_refresh();
+	return path;
+}
+
+// A colour, see-through, corners or style changed: all of them into the theme file.
+static void builder_write(void) {
+	if (th.syncing)
+		return;
+	g_autofree char *path = editable_theme_path();
+	g_autoptr(GKeyFile) kf = g_key_file_new();
+	g_key_file_load_from_file(kf, path, G_KEY_FILE_KEEP_COMMENTS, NULL);
+	for (int i = 0; i < TB_COLORS; i++) {
+		GdkRGBA c;
+		gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(th.color[i]), &c);
+		guint8 rgb[3] = {(guint8)(c.red * 255 + 0.5), (guint8)(c.green * 255 + 0.5), (guint8)(c.blue * 255 + 0.5)};
+		char hex[8];
+		lnome_theme_hex(rgb, hex);
+		g_key_file_set_string(kf, "theme", TB_KEYS[i], hex);
+	}
+	gboolean dark = gtk_drop_down_get_selected(GTK_DROP_DOWN(th.scheme)) == 0;
+	g_key_file_set_string(kf, "theme", "scheme", dark ? "dark" : "light");
+	g_key_file_set_integer(kf, "theme", "radius", gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(th.radius)));
+	int op = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(th.opacity));
+	if (op >= 100)
+		g_key_file_remove_key(kf, "theme", "opacity", NULL);
+	else
+		g_key_file_set_integer(kf, "theme", "opacity", op);
+	g_autoptr(GError) err = NULL;
+	if (!g_key_file_save_to_file(kf, path, &err))
+		g_warning("theme %s: %s", path, err->message);
+	theme_to_widgets();
+	match_gnome_style(dark);
+	theme_applied();
+}
+
+static void on_builder_color(GObject *o, GParamSpec *ps, gpointer data) {
+	(void)o, (void)ps, (void)data;
+	builder_write();
+}
+
+static void on_builder_spin(GtkSpinButton *s, gpointer data) {
+	(void)s, (void)data;
+	builder_write();
+}
+
+static gboolean name_commit(gpointer data) {
+	(void)data;
+	th.name_id = 0;
+	g_autofree char *name = g_strstrip(g_strdup(gtk_editable_get_text(GTK_EDITABLE(th.name))));
+	if (!*name)
+		return G_SOURCE_REMOVE;
+	g_autofree char *path = editable_theme_path();
+	g_autoptr(GKeyFile) kf = g_key_file_new();
+	g_key_file_load_from_file(kf, path, G_KEY_FILE_KEEP_COMMENTS, NULL);
+	g_key_file_set_string(kf, "theme", "name", name);
+	g_key_file_save_to_file(kf, path, NULL);
+	picker_refresh();
+	th.syncing = TRUE; // the copy note and Delete row; keep the text as typed
+	gtk_widget_set_visible(th.delete_row, TRUE);
+	gtk_widget_set_visible(th.copy_note, FALSE);
+	th.syncing = FALSE;
+	theme_applied();
+	return G_SOURCE_REMOVE;
+}
+
+static void on_builder_name(GtkEditable *e, gpointer data) {
+	(void)e, (void)data;
+	if (th.syncing)
+		return;
+	if (th.name_id)
+		g_source_remove(th.name_id);
+	th.name_id = g_timeout_add(700, name_commit, NULL);
+}
+
+static void on_theme_delete(GtkButton *b, gpointer data) {
+	(void)b, (void)data;
+	g_autofree char *id = current_theme_id();
+	LnomeTheme t;
+	lnome_theme_load(&t, id);
+	if (is_user_theme(t.path) && g_unlink(t.path) != 0)
+		g_warning("cannot delete %s: %s", t.path, g_strerror(errno));
+	lnome_theme_clear(&t);
+	g_key_file_set_string(app.kf, "appearance", "theme", LNOME_THEME_DEFAULT);
+	picker_refresh();
+	theme_to_widgets();
+	match_gnome_style(TRUE);
+	theme_applied();
+}
+
+static void on_fhi_follow(GObject *sw, GParamSpec *ps, gpointer data) {
+	(void)ps, (void)data;
+	if (th.syncing)
+		return;
+	g_key_file_set_boolean(app.kf, "appearance", "fhi", gtk_switch_get_active(GTK_SWITCH(sw)));
+	theme_applied();
+}
+
 static void on_theme(GObject *dd, GParamSpec *ps, gpointer data) {
 	(void)ps;
 	(void)data;
+	if (th.syncing)
+		return;
 	guint i = gtk_drop_down_get_selected(GTK_DROP_DOWN(dd));
 	if (!th.themes || i >= th.themes->len)
 		return;
 	const LnomeTheme *t = g_ptr_array_index(th.themes, i);
-	g_autofree char *cur = g_key_file_get_string(app.kf, "appearance", "theme", NULL);
+	g_autofree char *cur = current_theme_id();
 	if (!g_strcmp0(cur, t->id))
 		return;
 	g_key_file_set_string(app.kf, "appearance", "theme", t->id);
-	apply_theme();
-	if (th.iface)
-		g_settings_set_string(th.iface, "color-scheme", t->dark ? "prefer-dark" : "default");
-	if (th.dark)
-		gtk_switch_set_active(GTK_SWITCH(th.dark), t->dark);
-	if (app.save_id)
-		g_source_remove(app.save_id);
-	app.save_id = g_timeout_add(250, do_save, NULL);
+	gboolean dark = t->dark;
+	theme_to_widgets();
+	match_gnome_style(dark);
+	theme_applied();
 }
 
 static void on_themes_folder(GtkButton *b, gpointer data) {
@@ -881,30 +1137,81 @@ static GtkWidget *appearance_page(void) {
 	add_heading(column, "Theme");
 	GtkWidget *tlist = new_list();
 	gtk_box_append(GTK_BOX(column), tlist);
-	th.themes = lnome_theme_list();
-	g_autofree char *cur = g_key_file_get_string(app.kf, "appearance", "theme", NULL);
-	if (!cur)
-		cur = g_strdup(LNOME_THEME_DEFAULT);
-	GtkStringList *names = gtk_string_list_new(NULL);
-	guint sel = GTK_INVALID_LIST_POSITION;
-	for (guint i = 0; i < th.themes->len; i++) {
-		const LnomeTheme *t = g_ptr_array_index(th.themes, i);
-		gtk_string_list_append(names, t->name);
-		if (!g_strcmp0(t->id, cur))
-			sel = i;
-	}
-	GtkWidget *dd = gtk_drop_down_new(G_LIST_MODEL(names), NULL);
+	GtkWidget *dd = th.picker = gtk_drop_down_new(NULL, NULL);
 	gtk_widget_set_valign(dd, GTK_ALIGN_CENTER);
-	if (sel != GTK_INVALID_LIST_POSITION)
-		gtk_drop_down_set_selected(GTK_DROP_DOWN(dd), sel);
+	picker_refresh();
 	g_signal_connect(dd, "notify::selected", G_CALLBACK(on_theme), NULL);
 	gtk_list_box_append(GTK_LIST_BOX(tlist), make_row("Theme",
 		"Colours of the top bar, dock, pop-ups, lnome's windows and the focus ring. Same files as FHI", dd));
+	g_autofree char *fhi_dir = g_build_filename(g_get_user_config_dir(), "fhi", NULL);
+	g_autofree char *fhi_bin = g_find_program_in_path("FHI");
+	if (fhi_bin || g_file_test(fhi_dir, G_FILE_TEST_IS_DIR)) {
+		GtkWidget *fhi = gtk_switch_new();
+		gtk_widget_set_valign(fhi, GTK_ALIGN_CENTER);
+		gtk_switch_set_active(GTK_SWITCH(fhi), fhi_follows());
+		g_signal_connect(fhi, "notify::active", G_CALLBACK(on_fhi_follow), NULL);
+		gtk_list_box_append(GTK_LIST_BOX(tlist), make_row("Use in FHI too",
+			"FHI windows opened after a change use this theme", fhi));
+	}
 	GtkWidget *folder = gtk_button_new_with_label("Open Folder");
 	gtk_widget_set_valign(folder, GTK_ALIGN_CENTER);
 	g_signal_connect(folder, "clicked", G_CALLBACK(on_themes_folder), NULL);
 	gtk_list_box_append(GTK_LIST_BOX(tlist), make_row("Your themes",
 		"Put .ini theme files in ~/.config/lnome/themes; FHI's from ~/.config/fhi/themes show up too", folder));
+
+	// The theme builder.
+	add_heading(column, "Colours");
+	th.copy_note = gtk_label_new("Changing a preset saves your version as a new theme (\"My …\"); the preset stays as it is.");
+	gtk_label_set_wrap(GTK_LABEL(th.copy_note), TRUE);
+	gtk_label_set_xalign(GTK_LABEL(th.copy_note), 0);
+	gtk_widget_add_css_class(th.copy_note, "dim-label");
+	gtk_widget_set_margin_start(th.copy_note, 4);
+	gtk_widget_set_margin_bottom(th.copy_note, 8);
+	gtk_box_append(GTK_BOX(column), th.copy_note);
+	GtkWidget *blist = new_list();
+	gtk_box_append(GTK_BOX(column), blist);
+	th.name = gtk_entry_new();
+	gtk_widget_set_valign(th.name, GTK_ALIGN_CENTER);
+	gtk_widget_set_size_request(th.name, 220, -1);
+	g_signal_connect(th.name, "changed", G_CALLBACK(on_builder_name), NULL);
+	gtk_list_box_append(GTK_LIST_BOX(blist), make_row("Name", NULL, th.name));
+	static const char *const labels[TB_COLORS][2] = {
+		{"Top bar pills and dock", "The pills' and the dock's background"},
+		{"Pop-ups and windows", "Quick settings, notifications, menus, the app grid's folders, lnome's windows"},
+		{"Text and icons", NULL},
+		{"Accent", "Switches, sliders, selection, default buttons, the focus ring"},
+		{"Alerts", "Destructive buttons and errors"},
+	};
+	for (int i = 0; i < TB_COLORS; i++) {
+		GdkRGBA black = {0, 0, 0, 1};
+		th.color[i] = gtk_color_button_new_with_rgba(&black);
+		gtk_widget_set_valign(th.color[i], GTK_ALIGN_CENTER);
+		g_signal_connect(th.color[i], "notify::rgba", G_CALLBACK(on_builder_color), NULL);
+		gtk_list_box_append(GTK_LIST_BOX(blist), make_row(labels[i][0], labels[i][1], th.color[i]));
+	}
+	th.opacity = gtk_spin_button_new_with_range(20, 100, 5);
+	gtk_widget_set_valign(th.opacity, GTK_ALIGN_CENTER);
+	g_signal_connect(th.opacity, "value-changed", G_CALLBACK(on_builder_spin), NULL);
+	gtk_list_box_append(GTK_LIST_BOX(blist), make_row("Opacity",
+		"Percent; below 100 the pills, dock and pop-ups (and FHI's windows) let the wallpaper through", th.opacity));
+	th.radius = gtk_spin_button_new_with_range(0, 24, 1);
+	gtk_widget_set_valign(th.radius, GTK_ALIGN_CENTER);
+	g_signal_connect(th.radius, "value-changed", G_CALLBACK(on_builder_spin), NULL);
+	gtk_list_box_append(GTK_LIST_BOX(blist), make_row("Corners",
+		"Rounding (px) of lists, buttons and fields in lnome's windows and in FHI", th.radius));
+	const char *const schemes[] = {"Dark", "Light", NULL};
+	th.scheme = gtk_drop_down_new_from_strings(schemes);
+	gtk_widget_set_valign(th.scheme, GTK_ALIGN_CENTER);
+	g_signal_connect(th.scheme, "notify::selected", G_CALLBACK(on_builder_color), NULL);
+	gtk_list_box_append(GTK_LIST_BOX(blist), make_row("Style",
+		"Dark or light apps to go with it (GNOME's dark style)", th.scheme));
+	GtkWidget *del = gtk_button_new_with_label("Delete Theme");
+	gtk_widget_add_css_class(del, "destructive-action");
+	gtk_widget_set_valign(del, GTK_ALIGN_CENTER);
+	g_signal_connect(del, "clicked", G_CALLBACK(on_theme_delete), NULL);
+	th.delete_row = make_row("Delete this theme", "Removes its file; the default theme is used again", del);
+	gtk_list_box_append(GTK_LIST_BOX(blist), th.delete_row);
+	theme_to_widgets();
 
 	add_heading(column, "Style");
 	GtkWidget *list = new_list();
