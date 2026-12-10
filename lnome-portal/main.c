@@ -76,6 +76,8 @@ static void on_request_method(GDBusConnection *c, const char *sender, const char
 	const char *method, GVariant *params, GDBusMethodInvocation *inv, gpointer data) {
 	Request *r = data;
 	g_dbus_method_invocation_return_value(inv, NULL);
+	if (r->cancel)
+		r->cancel(r);
 	request_finish(r, RESPONSE_FAILED, NULL);
 }
 
