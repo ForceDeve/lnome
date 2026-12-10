@@ -6,7 +6,8 @@
 //   lnome-settings --run-idle   exec swayidle with the [idle] settings (spawned at login; idle.c)
 //
 // Pages built from the options table (settings.c) plus Appearance (themes, dark style, text size),
-// Wallpaper (the pictures folder, options, palette editor, cost), Displays (displays.c), Power (power.c) and More
+// Wallpaper (the pictures folder, options, palette editor, cost), Displays (displays.c), Power (power.c), Wi-Fi (wifi.c),
+// Bluetooth (bluetooth.c) and More
 // Settings (what still opens in GNOME Settings, until lnome has its own page for it). sidebar.c
 // lists and searches them. Every change is saved and applied immediately (Displays: on Apply).
 #define _GNU_SOURCE // memmem
@@ -1500,9 +1501,7 @@ static void on_open_panel(GtkButton *b, gpointer panel) {
 
 static GtkWidget *more_page(void) {
 	static const char *const panels[][3] = {
-		{"Connections", "wifi", "Wi-Fi"},
 		{"Connections", "network", "Network and VPN"},
-		{"Connections", "bluetooth", "Bluetooth"},
 		{"Devices", "sound", "Sound"},
 		{"Devices", "keyboard", "Keyboard and shortcuts"},
 		{"Devices", "mouse", "Mouse and touchpad"},
@@ -1556,6 +1555,9 @@ static const char CSS[] =
 	".lnome-list > row:last-child { border-bottom: none; }"
 	".lnome-list > row:first-child { border-top-left-radius: 12px; border-top-right-radius: 12px; }"
 	".lnome-list > row:last-child { border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
+	"button.suggested-action:disabled { opacity: 0.45; }"
+	".lnome-form { padding: 22px; }"
+	".lnome-code { font-size: 2.2em; font-weight: bold; letter-spacing: 4px; margin: 6px; }"
 	".lnome-big { font-size: 1.5em; font-weight: bold; }"
 	".subtitle { font-size: smaller; opacity: 0.65; }"
 	".lnome-banner { padding: 8px 16px; background-color: alpha(#e5a50a, 0.25); }"
@@ -1577,11 +1579,13 @@ static const SidebarPage SIDEBAR[] = {
 	{"Desktop", "windows", "focus-windows-symbolic", "focus ring border gaps"},
 	{"Desktop", "dock", "view-app-grid-symbolic", "launcher"},
 	{"Desktop", "topbar", "preferences-system-time-symbolic", "panel clock status notifications"},
+	{"Connections", "wifi", "network-wireless-symbolic", "wireless internet network password hidden hotspot ssid"},
+	{"Connections", "bluetooth", "bluetooth-active-symbolic", "pair headphones mouse keyboard phone device"},
 	{"System", "displays", "video-display-symbolic", "monitor screen resolution refresh rate scale orientation brightness"},
 	{"System", "idle", "system-lock-screen-symbolic", "screen off idle"},
 	{"System", "power", "battery-symbolic", "battery charging saver performance suspend sleep dim power button low"},
 	{"System", "recording", "media-record-symbolic", "video capture"},
-	{"System", "more", "preferences-system-symbolic", "wifi bluetooth sound users printers"},
+	{"System", "more", "preferences-system-symbolic", "vpn network sound users printers"},
 };
 
 static void add_page(GtkStack *stack, GtkWidget *page, const char *name, const char *title) {
@@ -1637,6 +1641,8 @@ static void build_window(GtkApplication *gapp) {
 	add_page(GTK_STACK(stack), wallpaper_page(), "wallpaper", "Wallpaper");
 	for (size_t i = 0; i < N_PAGES; i++)
 		add_page(GTK_STACK(stack), options_page(PAGES[i].group), PAGES[i].group, PAGES[i].title);
+	add_page(GTK_STACK(stack), wifi_page(), "wifi", "Wi-Fi");
+	add_page(GTK_STACK(stack), bluetooth_page(), "bluetooth", "Bluetooth");
 	add_page(GTK_STACK(stack), displays_page(), "displays", "Displays");
 	add_page(GTK_STACK(stack), power_page(), "power", "Power");
 	add_page(GTK_STACK(stack), more_page(), "more", "More Settings");

@@ -414,7 +414,7 @@ impl Status {
             (Seg::Volume, _) => spawn("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"),
             (Seg::Network, _) => spawn(match self.net {
                 Net::Wired => "gnome-control-center network",
-                _ => "gnome-control-center wifi",
+                _ => "lnome-settings --page wifi",
             }),
             (Seg::Battery, _) => spawn("lnome-settings --page power"),
             (Seg::Cpu | Seg::Ram | Seg::Disk, _) => spawn("gnome-system-monitor"),

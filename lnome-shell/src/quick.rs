@@ -806,8 +806,8 @@ impl Quick {
             Hit::Link(sub) => Act::Spawn(
                 match sub {
                     Sub::Output => "gnome-control-center sound",
-                    Sub::Wifi => "gnome-control-center wifi",
-                    Sub::Bluetooth => "gnome-control-center bluetooth",
+                    Sub::Wifi => "lnome-settings --page wifi",
+                    Sub::Bluetooth => "lnome-settings --page bluetooth",
                     Sub::Profile => "lnome-settings --page power",
                     Sub::Caffeine => "lnome-settings --page idle",
                     Sub::Power => "gnome-control-center",

@@ -33,9 +33,14 @@ dock side/size, the cost view.
 
 ### Connectivity
 - [x] **Wi-Fi** — scan/connect, hidden networks, saved networks (forget), hotspot, QR share, per-network details (IP, DNS, MAC randomisation, metered)
+  - *Status: Wi-Fi page in lnome Settings (scan, connect, wrong password asked again, hidden, enterprise
+    PEAP/TTLS/PWD, saved networks, forget, connect by itself, limited data, show password, details).
+    To do: hotspot, QR share, MAC randomisation, enterprise with a client certificate (TLS).*
 - [x] **Network** — wired, VPN (WireGuard/OpenVPN import), proxy (manual/auto/PAC)
 - [x] **Airplane mode** (rfkill: wifi + bluetooth + WWAN together)
 - [x] **Bluetooth** — on/off, pair, PIN dialog, forget, device battery levels, file send
+  - *Status: Bluetooth page in lnome Settings (on/off, pair, code and PIN dialogs, connect, forget, battery).
+    To do: file send; pairing started by the other device only works once the page has been opened.*
 - [x] **Mobile broadband / WWAN** — SIM PIN, APN, data toggle (laptops with modems only)
 
 ### Devices
@@ -202,7 +207,7 @@ dock side/size, the cost view.
     by niri) restarts the shell after a crash with default settings (`LNOME_SHELL_SAFE=1`) until settings.ini
     changes; gives up after 5 crashes a minute.
     To do: niri sends layer-shell popups frame callbacks only ~1/s (worked around in the shell; fix in niri).
-    Still to do: hidden/enterprise Wi-Fi (goes to GNOME Settings), Bluetooth pairing, hibernate,
+    Still to do: hibernate,
     inhibitor dialog, keyboard navigation of the tiles, the Wi-Fi password is briefly on nmcli's command line.
 - [x] "Apps are blocking logout" inhibitor dialog + 60s countdown — *2026-12-08:* `lnome-dialogs` owns
   `org.gnome.SessionManager` (Inhibit/Uninhibit/IsInhibited/GetInhibitors, inhibitor objects, RegisterClient stub,

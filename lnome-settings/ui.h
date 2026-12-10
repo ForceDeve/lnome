@@ -21,6 +21,28 @@ GtkWidget *option_row_of(const char *group, const char *key);
 // displays.c
 GtkWidget *displays_page(void);
 
+// wifi.c, bluetooth.c
+GtkWidget *wifi_page(void);
+GtkWidget *bluetooth_page(void);
+
+// widgets.c: a row whose texts change; the search doesn't find it.
+typedef struct {
+	GtkWidget *row, *box, *icon, *title, *subtitle;
+} LiveRow;
+
+LiveRow live_row(const char *icon);
+void live_row_text(LiveRow *r, const char *title, const char *subtitle);
+GtkWidget *live_row_add(LiveRow *r, GtkWidget *w); // at its right end; returns `w`
+
+// A small window over the main one; Escape closes it. Put things in column, then present it.
+typedef struct {
+	GtkWidget *window, *column, *buttons;
+} Dialog;
+
+Dialog dialog_new(const char *title, const char *text);
+GtkWidget *dialog_field(Dialog *d, const char *label, GtkWidget *control); // returns the line
+GtkWidget *dialog_button(Dialog *d, const char *label, const char *css_class, GCallback cb, gpointer data); // no cb: closes
+
 // power.c
 GtkWidget *power_page(void);
 
