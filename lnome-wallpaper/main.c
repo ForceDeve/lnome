@@ -71,7 +71,30 @@ static const struct {
 	{"nebula", {"violet", "teal", "crimson", "gold"}},
 	{"starfield", {NULL}},
 	{"plasma", {"sunset", "ocean", "neon", "candy"}},
+	{"meadow", {NULL}}, // any colour: meadow_grass
 };
+#define MEADOW 6
+
+static const struct {
+	const char *id;
+	uint32_t color;
+} GRASSES[] = {
+	{"green", 0x5f9a32}, {"spring", 0x9cc93c}, {"deep", 0x2f7a45}, {"wheat", 0xd0a94a},
+	{"autumn", 0xb8622e}, {"lavender", 0x8f7ad0}, {"pink", 0xd9789a}, {"silver", 0x9fb0a8},
+};
+
+// The grass's colour: one of the above, or "own" with the colour in meadow-own ("#rrggbb", maybe with an alpha).
+static uint32_t meadow_grass(GKeyFile *kf) {
+	g_autofree char *id = kf_str(kf, "meadow-grass", "green");
+	for (int i = 0; i < (int)G_N_ELEMENTS(GRASSES); i++)
+		if (!strcmp(id, GRASSES[i].id))
+			return GRASSES[i].color;
+	g_autofree char *own = kf_str(kf, "meadow-own", "#5f9a32");
+	g_autofree char *rgb = own[0] == '#' ? g_strndup(own + 1, 6) : g_strdup("");
+	char *end;
+	uint32_t c = (uint32_t)strtoul(rgb, &end, 16);
+	return end == rgb + 6 ? c : GRASSES[0].color;
+}
 
 // Defaults match lnome-settings' table.
 void config_load(Config *c) {
@@ -102,6 +125,12 @@ void config_load(Config *c) {
 	c->gen_stars = kf_int(kf, "gen-stars", 100, 0, 300);
 	c->gen_scale = kf_int(kf, "gen-scale", 100, 25, 400);
 	c->gen_drift = kf_bool(kf, "gen-drift", TRUE);
+	g_autofree char *hour = kf_str(kf, "meadow-hour", "10");
+	c->meadow_hour = CLAMP(g_ascii_strtod(hour, NULL), 0, 24);
+	c->meadow_clock = kf_bool(kf, "meadow-clock", FALSE);
+	c->meadow_wind = kf_int(kf, "meadow-wind", 100, 0, 250);
+	c->meadow_clouds = kf_int(kf, "meadow-clouds", 100, 0, 175);
+	c->meadow_grass = meadow_grass(kf);
 	c->bh_size = kf_int(kf, "bh-size", 100, 30, 300);
 	c->bh_x = kf_int(kf, "bh-x", 50, 0, 100);
 	c->bh_y = kf_int(kf, "bh-y", 50, 0, 100);
@@ -141,7 +170,8 @@ void config_clear(Config *c) {
 gboolean config_equal(const Config *a, const Config *b) {
 	return !g_strcmp0(a->file, b->file) && !g_strcmp0(a->generated, b->generated) && a->gen_variant == b->gen_variant &&
 	       a->gen_speed == b->gen_speed && a->gen_stars == b->gen_stars && a->gen_scale == b->gen_scale &&
-	       a->gen_drift == b->gen_drift && a->bh_size == b->bh_size && a->bh_x == b->bh_x && a->bh_y == b->bh_y &&
+	       a->gen_drift == b->gen_drift && a->meadow_hour == b->meadow_hour && a->meadow_clock == b->meadow_clock &&
+	       a->meadow_wind == b->meadow_wind && a->meadow_clouds == b->meadow_clouds && a->meadow_grass == b->meadow_grass && a->bh_size == b->bh_size && a->bh_x == b->bh_x && a->bh_y == b->bh_y &&
 	       a->bh_tilt == b->bh_tilt && a->fit == b->fit && a->style == b->style && a->resolution == b->resolution &&
 	       a->sharp == b->sharp && a->fps == b->fps && !g_strcmp0(a->palette, b->palette) && !g_strcmp0(a->palette_source, b->palette_source) &&
 	       a->colors == b->colors && !g_strcmp0(a->custom_palette, b->custom_palette) &&
@@ -602,6 +632,14 @@ static void gen_layout(int pw, int ph, int *cols, int *rows, int *ox, int *oy) {
 	*ox = (pw - *cols * cw) / 2, *oy = (ph - *rows * ch) / 2;
 }
 
+// Hours since midnight, for the meadow's sky.
+static double meadow_hour(void) {
+	if (!W.cfg.meadow_clock)
+		return W.cfg.meadow_hour;
+	g_autoptr(GDateTime) now = g_date_time_new_now_local();
+	return g_date_time_get_hour(now) + g_date_time_get_minute(now) / 60.0 + g_date_time_get_seconds(now) / 3600.0;
+}
+
 // Generated, on lnome's niri: the header (program, parameters, style), the black hole's map, and
 // for ASCII the font, go up once; after that a frame is the time in the header (one row of
 // damage) and the GPU draws the rest, working the picture out once per character or dithered
@@ -656,6 +694,12 @@ static gboolean draw_generated_gpu(Output *o, int pw, int ph) {
 			ascii ? 2u : dither ? 1u : 0u, (uint32_t)MAX(W.cfg.pixel_size, 1), matrix, (uint32_t)npal, (uint32_t)nglyph,
 			(uint32_t)cw, (uint32_t)ch, (uint32_t)ox & 0xffffff, (uint32_t)oy & 0xffffff, (uint32_t)cols, (uint32_t)rows,
 			flags, mono, W.pal ? (uint32_t)CLAMP(palette_spread(W.pal), 0, 255) : 0};
+		if (W.cfg.gen_program == MEADOW) {
+			vals[6] = (uint32_t)W.cfg.meadow_wind * 10;
+			vals[7] = (uint32_t)W.cfg.gen_speed * 1000;
+			vals[8] = (uint32_t)W.cfg.meadow_clouds * 10;
+			vals[10] = W.cfg.meadow_grass;
+		}
 		for (int i = 0; i < GEN_HEADER; i++)
 			hdr[i] = vals[i] | 0xff000000;
 		for (int i = 0; i < npal; i++)
@@ -663,6 +707,8 @@ static gboolean draw_generated_gpu(Output *o, int pw, int ph) {
 		b->layout = layout;
 	}
 	hdr[2] = ms | 0xff000000;
+	if (W.cfg.gen_program == MEADOW)
+		hdr[5] = (uint32_t)lround(meadow_hour() * 1000) | 0xff000000;
 	if (!full)
 		wl_surface_damage_buffer(o->surface, 0, 0, GEN_HEADER, 1);
 	commit(o, b, full);
@@ -1419,6 +1465,20 @@ static gpointer bh_thread(gpointer data) {
 	return NULL;
 }
 
+// The meadow's colours: its own grass, dark to light, then the sky and the clouds at any hour.
+static Palette *meadow_palette(void) {
+	uint32_t c[24] = {0x050810, 0x101a30, 0x22304f, 0x3d4f7c, 0x2c68c0, 0x4a86d8, 0x78aeea, 0xa8d4f6, 0xd8ecfa, 0xffffff,
+		0xf8f2dc, 0xffcf8a, 0xf59a62, 0xc76a5a, 0x7d5070, 0xb4c4d8};
+	static const int SHADES[] = {12, 25, 40, 55, 75, 100, 125, 155};
+	for (int i = 0; i < 8; i++) {
+		int r = MIN((int)(W.cfg.meadow_grass >> 16 & 255) * SHADES[i] / 100, 255);
+		int g = MIN((int)(W.cfg.meadow_grass >> 8 & 255) * SHADES[i] / 100, 255);
+		int b = MIN((int)(W.cfg.meadow_grass & 255) * SHADES[i] / 100, 255);
+		c[16 + i] = (uint32_t)(r << 16 | g << 8 | b);
+	}
+	return palette_new(c, G_N_ELEMENTS(c));
+}
+
 // Built from the picture, for generated wallpapers: a palette chosen for each.
 static Palette *gen_auto_palette(void) {
 	static const uint32_t bh[] = {0x000000, 0x0b0604, 0x1d0d06, 0x34160a, 0x52200c, 0x75300f, 0x9a4312, 0xbd5a18,
@@ -1434,6 +1494,7 @@ static Palette *gen_auto_palette(void) {
 	case 2: return palette_new(aurora, G_N_ELEMENTS(aurora));
 	case 3: return palette_new(nebula, G_N_ELEMENTS(nebula));
 	case 4: return palette_new(stars, G_N_ELEMENTS(stars));
+	case MEADOW: return meadow_palette();
 	default: return palette_preset("pico8");
 	}
 }

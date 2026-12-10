@@ -90,7 +90,7 @@ struct GenLayout {
 const GEN_MAGIC: u32 = 0x4c4e47;
 const GEN_HEADER: usize = 28;
 const GEN_PALETTE_AT: usize = 32;
-const GEN_PROGRAMS: u32 = 5;
+const GEN_PROGRAMS: u32 = 6;
 
 impl GenLayout {
     fn read(elem: &WaylandSurfaceRenderElement<impl NiriRenderer>) -> Option<Self> {

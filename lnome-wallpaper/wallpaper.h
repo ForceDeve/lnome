@@ -21,12 +21,16 @@ typedef enum { STYLE_NORMAL, STYLE_DITHER, STYLE_ASCII } Style;
 
 typedef struct {
 	char *file; // path; NULL = GNOME's wallpaper
-	char *generated; // instead of a file: blackhole aurora nebula starfield plasma
-	int gen_program; // 1..5 (the shader's numbering), 0 = off
+	char *generated; // instead of a file: blackhole aurora nebula starfield plasma meadow
+	int gen_program; // 1..6 (the shader's numbering), 0 = off
 	int gen_variant; // the program's colour choice (<program>-color)
 	int gen_speed;   // % of normal
 	int gen_stars;   // % of normal, 0 = none
 	int gen_scale;   // % (nebula, plasma: size of the shapes)
+	double meadow_hour; // time of day, 0..24
+	gboolean meadow_clock; // the real time instead
+	int meadow_wind, meadow_clouds; // % of normal, 0 = none
+	uint32_t meadow_grass; // 0xRRGGBB
 	gboolean gen_drift; // move the whole picture a few pixels, slowly (OLED care)
 	int bh_size, bh_x, bh_y, bh_tilt; // black hole: %, % across, % down, degrees
 	Fit fit;

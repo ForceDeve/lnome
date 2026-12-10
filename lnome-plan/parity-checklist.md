@@ -97,7 +97,7 @@ dock side/size, the cost view.
   (text-mode style), pixel size / sharp send only the small picture and niri scales it with sharp pixels. Other
   compositors (or an older niri) get the CPU-drawn frames.
   Generated wallpapers (Settings → Wallpaper → Generated drop-down): Black hole, Aurora, Nebula, Starfield,
-  Plasma, each with its own settings (colours, speed, stars 0 = none, shape size, slow drift for OLED; black
+  Plasma, Grassy field (wind, time of day or the clock's, grass colour, clouds), each with its own settings (colours, speed, stars 0 = none, shape size, slow drift for OLED; black
   hole: size, position, viewing angle). Drawn by niri's shader; the client only sends the time (one row a
   frame), ~0% CPU. The black hole's rays are traced once (~0.5 s, all cores) and its disk rotates (rigid spin
   plus crossfaded Kepler shear, so it never winds up). Dithered and ASCII styles work on them, done in the same

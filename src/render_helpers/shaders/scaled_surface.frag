@@ -37,7 +37,7 @@ uniform vec3 mono;         // fixed foreground colour, (0,0,0) = the cell's own
 uniform float nglyph;
 
 // Generated (resources/lnome-wallpaper-v1.xml has the header these come from):
-uniform vec4 g0; // program (1 black hole, 2 aurora, 3 nebula, 4 starfield, 5 plasma), time (s), drift (px), style (0 normal, 1 dithered, 2 ASCII)
+uniform vec4 g0; // program (1 black hole, 2 aurora, 3 nebula, 4 starfield, 5 plasma, 6 meadow), time (s), drift (px), style (0 normal, 1 dithered, 2 ASCII)
 uniform vec4 g1; // black hole: disk inner, outer radius; speed; Doppler beaming
 uniform vec4 g2; // exposure, colour variant, stars, scale
 uniform vec4 g3; // pixel size, dither matrix (0, 4, 8), palette size, glyphs
@@ -293,6 +293,298 @@ vec3 gen_plasma(vec2 q) {
     return (0.5 + 0.5 * cos(6.2832 * (v * 0.12 + off))) * 0.6;
 }
 
+// Meadow: long grass in the wind under a blue sky with a few fluffy clouds.
+// g1: hour of the day (0..24), wind (1 = normal), speed, clouds (1 = normal); g2.y: the grass's
+// colour, 0xRRGGBB. Lengths are in screen heights; x from the middle, up from the bottom.
+
+// The wind at a place in the field (across, away): 0 calm .. 1 a gust. The gusts roll to the right.
+float gust(vec2 w, float t) {
+    return 0.65 * vnoise(vec2(w.x * 0.5 - t * 0.8, w.y * 0.4), 0.0)
+        + 0.35 * vnoise(vec2(w.x * 1.4 - t * 1.5, w.y * 1.1 + 7.0), 0.0);
+}
+
+// Round bumps packed together, 0..1: what makes the clouds billow.
+float puffs(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = p - i;
+    float d = 1.0;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            vec2 c = vec2(float(x), float(y));
+            vec2 o = c + vec2(hash2(i + c), hash2(i + c + 41.7)) - f;
+            d = min(d, dot(o, o));
+        }
+    }
+    return 1.0 - d;
+}
+
+// How far a cloud bulges towards you at p (its own coordinates, about -1..1); below 0 = none.
+// fine: with the small curls.
+float cloud_bulge(vec2 p, float seed, float t, bool fine) {
+    vec2 s = p + seed * 17.0 + vec2(t * 0.006, -t * 0.004);
+    // Wide and flat below, heaped up above: a few heaps of different heights.
+    float heap = 0.55 + 0.75 * vnoise(vec2(p.x * 2.3 + seed * 31.0, seed * 5.0), 0.0);
+    vec2 e = vec2(p.x * 0.62, p.y < 0.0 ? p.y * 2.7 : p.y / heap);
+    float env = 1.0 - abs(e.x * e.x * e.x) - e.y * e.y;
+    if (env < -0.25)
+        return -1.0;
+    s += 0.22 * (vec2(vnoise(s * 2.6, 0.0), vnoise(s * 2.6 + 9.0, 0.0)) - 0.5);
+    float b = env * 0.95 - 0.86 + 0.52 * puffs(s * 1.7) + 0.21 * puffs(s * 3.9);
+    if (fine)
+        b += 0.5 * (fbm(s * 6.0) - 0.47);
+    return b;
+}
+
+struct Light {
+    vec3 zenith, horizon; // the sky
+    vec3 sun;             // the sun's or the moon's light
+    vec3 shade;           // what lights the shadows
+    vec2 at;              // where the sun or the moon is
+    float night;          // 0 day .. 1 night
+    float low;            // 1 = sunrise or sunset
+};
+
+Light meadow_light(float hour, float aspect) {
+    Light l;
+    float day = (hour - 6.0) / 12.0;
+    float e = sin(day * 3.14159); // the sun's height, 1 at noon, below 0 at night
+    l.night = 1.0 - smoothstep(-0.32, -0.02, e);
+    float high = smoothstep(0.02, 0.45, e);
+    l.low = (1.0 - high) * (1.0 - l.night);
+    l.zenith = mix(mix(vec3(0.20, 0.25, 0.50), vec3(0.17, 0.42, 0.78), high), vec3(0.016, 0.030, 0.085), l.night);
+    l.horizon = mix(mix(vec3(1.0, 0.56, 0.30), vec3(0.66, 0.85, 0.97), high), vec3(0.085, 0.14, 0.26), l.night);
+    l.sun = mix(mix(vec3(1.0, 0.56, 0.28), vec3(1.0, 0.97, 0.88), high), vec3(0.30, 0.40, 0.60), l.night);
+    l.shade = mix(mix(vec3(0.34, 0.29, 0.42), vec3(0.50, 0.62, 0.78), high), vec3(0.11, 0.16, 0.28), l.night);
+    float a = e > -0.17 ? day : fract((hour - 18.0) / 12.0 + 2.0);
+    float up = e > -0.17 ? e : sin(a * 3.14159);
+    l.at = vec2((a - 0.5) * aspect * 0.86, 0.40 + 0.50 * up);
+    return l;
+}
+
+vec3 meadow_sky(vec2 p, vec2 q, Light l, float t) {
+    float up = clamp((p.y - 0.38) / 0.62, 0.0, 1.0);
+    vec3 col = mix(l.horizon, l.zenith, 1.0 - pow(1.0 - up, 2.2));
+    float d = length(p - l.at);
+    // Near a low sun the horizon glows; on the other side it's dull.
+    col += l.sun * l.low * 0.35 * exp(-d * 2.2);
+    if (l.night > 0.01)
+        col += vec3(stars(q, g2.z)) * l.night * (0.3 + 0.7 * up);
+    if (l.night < 0.5) {
+        col += l.sun * (0.30 * exp(-d * 5.0) + 0.5 * exp(-d * 22.0));
+        col = mix(col, vec3(1.0, 0.98, 0.90), 1.0 - smoothstep(0.030, 0.036, d));
+    } else {
+        col += vec3(0.5, 0.6, 0.8) * 0.16 * exp(-d * 9.0);
+        float moon = 1.0 - smoothstep(0.029, 0.032, d);
+        col = mix(col, vec3(0.86, 0.89, 0.95) * (0.82 + 0.18 * vnoise(p * 70.0, 0.0)), moon);
+    }
+
+    // The cloud here, if any: found first and drawn once (in the loop, the driver would compile
+    // the drawing once per cloud, for seconds).
+    float aspect = elem_size.x / elem_size.y;
+    float span = aspect + 1.3;
+    float best = 0.0;
+    float seed, size;
+    vec2 c, at;
+    for (int i = 0; i < 7; i++) {
+        float fi = float(i);
+        if (fi >= 4.0 * g1.w)
+            break;
+        float sd = hash2(vec2(fi + 2.0, 8.0));
+        float sz = mix(0.10, 0.22, fract(fi * 0.618 + 0.45));
+        // The smaller the further: lower in the sky, and slower.
+        vec2 m = vec2(mod(fi * 0.382 * span + 0.35 + t * sz * 0.030, span) - 0.5 * span, 0.44 + sz * 1.25 + 0.07 * sd);
+        vec2 k = (p - m) / sz;
+        vec2 o = vec2(k.x, k.y - 0.4) / vec2(2.0, 1.35);
+        float in_it = (1.0 - dot(o, o)) * sz;
+        if (in_it > best) {
+            best = in_it;
+            seed = sd;
+            size = sz;
+            c = k;
+            at = m;
+        }
+    }
+    if (best > 0.0) {
+        float b = cloud_bulge(c, seed, t, false);
+        float edge = b < -0.3 ? -1.0 : cloud_bulge(c, seed, t, true);
+        float cover = smoothstep(-0.02, 0.24, edge);
+        // Which way its surface faces, from how the bulge changes.
+        const float E = 0.09;
+        vec2 n = vec2(b - cloud_bulge(c + vec2(E, 0.0), seed, t, false), b - cloud_bulge(c + vec2(0.0, E), seed, t, false)) / E;
+        n /= sqrt(1.0 + dot(n, n));
+        vec2 to = normalize(l.at - at + vec2(0.0, 0.25));
+        float lit = 0.50 + 0.30 * dot(n, to) + 0.42 * clamp(c.y + 0.1, -0.7, 0.8) + 0.45 * (edge - b);
+        lit = clamp(lit, 0.0, 1.0);
+        vec3 dark = mix(l.shade, l.horizon, 0.35 - 0.3 * l.low) * mix(1.02, 0.6, l.night);
+        vec3 bright = mix(l.sun * 1.03, vec3(1.0), 0.35 * (1.0 - l.night)) * mix(1.0, 0.62, l.night);
+        vec3 cc = mix(dark, bright, lit * lit * (3.0 - 2.0 * lit));
+        // The sun through its thin edges.
+        cc += l.sun * (1.0 - smoothstep(0.0, 0.35, b)) * 0.5 * exp(-d * 3.5) * (1.0 - l.night);
+        // The far ones melt into the air.
+        cc = mix(cc, l.horizon, 0.22 * (1.0 - smoothstep(0.13, 0.26, size)));
+        col = mix(col, cc, cover);
+    }
+    return col;
+}
+
+vec3 grass_tone(vec3 grass, float h, float r1, float r2, float sheen, Light l) {
+    vec3 c = mix(grass, grass * vec3(1.22, 1.06, 0.55), r2 * 0.6) * (0.78 + 0.44 * r1);
+    // Dark down between the blades, light at the tips, paler where the wind lays them over.
+    float depth = 0.14 + 0.86 * h * sqrt(h);
+    vec3 light = l.shade * 0.55 * (0.35 + 0.65 * h) + l.sun * 0.86 * depth;
+    c *= light;
+    c += (grass * 0.55 + 0.25) * l.sun * sheen * h;
+    return c;
+}
+
+vec3 gen_meadow(vec2 q) {
+    float aspect = elem_size.x / elem_size.y;
+    vec2 p = vec2((q.x - 0.5 * elem_size.x) / elem_size.y, 1.0 - q.y / elem_size.y);
+    float px = (g0.w > 1.5 ? g4.y : g0.w > 0.5 ? g3.x : 1.0) / elem_size.y; // one drawn pixel
+    float wind = g1.y;
+    float t = g0.y * g1.z;
+    float wt = t * (0.45 + 0.55 * wind); // the wind's own time
+    vec3 grass = vec3(floor(g2.y / 65536.0), floor(mod(g2.y, 65536.0) / 256.0), mod(g2.y, 256.0)) / 255.0;
+    Light l = meadow_light(g1.x, aspect);
+
+    vec3 col = vec3(0.0);
+    float left = 1.0; // how much of what's behind still shows
+
+    // A few tall stalks close by, up against the sky.
+    for (int k = 0; k < 3; k++) {
+        float fk = float(k);
+        float s = 0.085 - fk * 0.017;
+        float top = 0.60 - fk * 0.07;
+        if (p.y > top || p.y < 0.12)
+            continue;
+        float y = p.y + 0.04;
+        float gu = gust(vec2(p.x * (1.0 + fk * 0.4) + fk * 3.0, fk), wt);
+        float lean = wind * (0.05 + 0.30 * gu * gu) * y * y / 0.36;
+        float X = p.x + fk * 5.13 - lean;
+        float id = floor(X / s);
+        for (int j = -1; j <= 1; j++) {
+            float c = id + float(j);
+            float r1 = hash2(vec2(c, fk + 3.0));
+            float r2 = hash2(vec2(c, fk + 13.0));
+            if (r1 > 0.62)
+                continue;
+            float h = top * (0.55 + 0.45 * r2) + 0.04;
+            float tt = y / h;
+            if (tt > 1.0)
+                continue;
+            float bx = (c + 0.5 + (hash2(vec2(c, fk + 23.0)) - 0.5) * 0.8) * s + (r2 - 0.4) * s * 1.2 * tt * tt
+                + (0.002 + 0.006 * wind) * sin(wt * (2.5 + 2.0 * r1) + r2 * 40.0) * tt * tt;
+            float dx = X - bx;
+            float w = 0.0030 * (1.0 - 0.75 * tt);
+            // Two stalks in three carry an ear.
+            float ear = 0.0;
+            if (r2 > 0.33) {
+                float along = (tt - 0.83) / 0.17;
+                if (along > 0.0) {
+                    float grain = abs(fract(along * 8.0) - 0.5) * 2.0;
+                    ear = 0.0048 * sqrt(max(along * (1.0 - along), 0.0)) * 2.0 * (0.72 + 0.28 * grain);
+                }
+            } else {
+                w = 0.0065 * (1.0 - tt) + 0.0004; // the rest are blades
+            }
+            w = max(w, ear);
+            float a = 1.0 - smoothstep(w - 0.7 * px, w + 0.7 * px, abs(dx));
+            a *= smoothstep(0.12, 0.22, p.y); // lost in the grass
+            vec3 g = mix(grass, vec3(0.86, 0.74, 0.42), ear > 0.0 ? 0.55 : 0.12);
+            vec3 c3 = grass_tone(g, 0.35 + 0.6 * min(tt, 1.0), r1, r2, 0.10 * gu * wind, l);
+            c3 *= 0.86 + 0.3 * smoothstep(-w, w, dx * sign(l.at.x - p.x + 0.001));
+            c3 += l.sun * grass * 0.35 * tt * exp(-length(p - l.at) * 3.0);
+            col += left * a * c3;
+            left *= 1.0 - a;
+        }
+    }
+    if (left < 0.02)
+        return col;
+
+    // The field: seen from just above the grass, which is G tall and C below the eye.
+    const float C = 1.0;
+    const float G = 0.62;
+    float hz = 0.385 + 0.020 * sin(p.x * 1.5 + 0.6) + 0.008 * sin(p.x * 3.7 + 2.0);
+    float fringe = 0.004 * vnoise(vec2((p.x - 0.004 * sin(wt * 2.0 + p.x * 30.0)) * 170.0, 3.0), 0.0);
+    float v = hz + fringe - p.y;
+    if (v < 0.0) {
+        // Hills in the distance, then the sky.
+        float ridge = 0.415 + 0.045 * vnoise(vec2(p.x * 1.6 + 4.0, 0.0), 0.0) - 0.020 * abs(p.x);
+        vec3 back = meadow_sky(p, q, l, t) + (hash2(q) - 0.5) / 160.0; // (no bands)
+        vec3 hill = mix(grass * vec3(0.55, 0.75, 0.75) * (l.shade * 0.5 + l.sun * 0.6), l.horizon, 0.38 + 0.25 * smoothstep(-0.03, 0.03, p.y - hz));
+        hill *= 0.94 + 0.12 * vnoise(vec2(p.x * 9.0, p.y * 40.0), 0.0);
+        back = mix(back, hill, smoothstep(0.7 * px, -0.7 * px, p.y - ridge));
+        return col + left * back;
+    }
+    float z0 = (C - G) / max(v, 0.002); // where the line of sight meets the tips
+    float cell_px = 0.045 / (z0 * px);  // a blade's room there, in pixels
+    vec3 haze = mix(l.horizon, l.sun, 0.1);
+
+    float far = 1.0 - smoothstep(1.4, 3.6, cell_px);
+    vec3 fcol = vec3(0.0);
+    if (far > 0.0) {
+        // Too far to tell blades apart.
+        vec2 w = vec2(p.x * z0, z0);
+        float gu = gust(w, wt);
+        float n = vnoise(vec2(p.x / px * 0.35, log(z0) * 46.0), 0.0);
+        float m = vnoise(vec2(w.x * 1.1, z0 * 0.9), 0.0);
+        fcol = grass_tone(grass, 0.72 + 0.22 * n * (1.0 - smoothstep(20.0, 80.0, z0)), m, n, 0.55 * gu * gu * gu * min(wind, 1.6), l);
+        fcol = mix(fcol, haze, 0.45 * (1.0 - exp(-z0 * 0.02)));
+    }
+    vec3 ncol = vec3(0.0);
+    float nleft = 1.0;
+    if (far < 1.0) {
+        // Rows of blades, near to far, until nothing shows between them.
+        const float L = 0.085; // log of one row's distance over the last's
+        const float s = 0.045;
+        float row = ceil(log(z0) / L);
+        for (int k = 0; k < 12; k++) {
+            float z = exp(L * row);
+            float y = C - v * z; // how high above the ground
+            if (y <= 0.0 || nleft < 0.03)
+                break;
+            float yt = y / G;
+            float gu = gust(vec2(p.x * z, z), wt);
+            float bend = wind * (0.05 + 0.50 * gu * gu);
+            bend /= 1.0 + 2.1 * bend; // it can't lie flatter than flat
+            float X = p.x * z + hash2(vec2(row, 91.0)) * 37.0 - bend * yt * yt;
+            float id = floor(X / s);
+            float soft = 0.7 * px * z;
+            float sheen = 0.55 * gu * gu * gu * min(wind, 1.6);
+            float fog = 1.0 - 0.45 * (1.0 - exp(-z * 0.02));
+            for (int j = -1; j <= 1; j++) {
+                vec2 c = vec2(id + float(j), row);
+                float r1 = hash2(c);
+                float h = G * (0.50 + 0.50 * r1);
+                float tt = y / h;
+                if (tt > 1.0)
+                    continue;
+                float r2 = hash2(c + 57.3);
+                float r3 = hash2(c + 113.9);
+                float bx = (c.x + 0.5 + (r2 - 0.5) * 0.9) * s + (r3 - 0.5) * 0.075 * tt * tt
+                    + (0.002 + 0.008 * wind) * sin(wt * (3.0 + 3.0 * r1) + r2 * 40.0) * tt * tt;
+                float w = s * (0.20 + 0.12 * r3) * (1.0 - tt * tt);
+                float dx = X - bx;
+                float a = 1.0 - smoothstep(w - soft, w + soft, abs(dx));
+                if (a <= 0.0)
+                    continue;
+                vec3 c3 = grass_tone(grass, yt, r1, r2, sheen, l);
+                // A blade folds along its middle: one half catches more light.
+                c3 *= 0.88 + 0.24 * smoothstep(-0.3 * w - soft, 0.3 * w + soft, dx);
+                c3 = mix(haze, c3, fog);
+                ncol += nleft * a * c3;
+                nleft *= 1.0 - a;
+            }
+            row += 1.0;
+        }
+        ncol += nleft * grass_tone(grass, 0.12, 0.5, 0.2, 0.0, l);
+    }
+    vec3 field = mix(ncol, fcol, far);
+    // A low sun lights the tips from behind.
+    field += l.sun * grass * l.low * 0.5 * exp(-abs(p.x - l.at.x) * 1.8) * exp(-v * 7.0);
+    return col + left * field;
+}
+
 vec3 generate(vec2 q) {
     if (g0.x < 1.5)
         return gen_black_hole(q);
@@ -302,7 +594,9 @@ vec3 generate(vec2 q) {
         return gen_nebula(q);
     if (g0.x < 4.5)
         return gen_starfield(q);
-    return gen_plasma(q);
+    if (g0.x < 5.5)
+        return gen_plasma(q);
+    return gen_meadow(q);
 }
 
 float luma3(vec3 c) {
@@ -349,12 +643,24 @@ vec3 generated() {
     if (g0.z > 0.0)
         p += floor(g0.z * vec2(sin(time * 0.011), sin(time * 0.017 + 1.3)) + 0.5);
 
+    // Where to work it out. (generate() is called from one place only: every call is compiled
+    // again, and it's big.)
+    vec2 pp = p - g4.zw;
+    vec2 c = floor(pp / g4.xy);
+    float k = max(g3.x, 1.0);
+    vec2 b = floor(p / k);
+    vec2 at = p + 0.5;
     if (g0.w > 1.5) {
-        vec2 pp = p - g4.zw;
-        vec2 c = floor(pp / g4.xy);
         if (pp.x < 0.0 || pp.y < 0.0 || c.x >= g6.x || c.y >= g6.y)
             return vec3(0.0);
-        vec3 col = clamp(generate(g4.zw + (c + 0.5) * g4.xy), 0.0, 1.0);
+        at = g4.zw + (c + 0.5) * g4.xy;
+    } else if (g0.w > 0.5) {
+        at = (b + 0.5) * k;
+    }
+    vec3 col = generate(at);
+
+    if (g0.w > 1.5) {
+        col = clamp(col, 0.0, 1.0);
         float flags = g5.x;
         if (flags > 1.5 && g3.z > 0.5)
             col = nearest(col);
@@ -379,16 +685,13 @@ vec3 generated() {
         return mix(bg, fg, cov);
     }
     if (g0.w > 0.5) {
-        float k = max(g3.x, 1.0);
-        vec2 b = floor(p / k);
-        vec3 col = generate((b + 0.5) * k);
         if (g3.y > 6.0)
             col += (bayer8(b) - 0.5) * g6.z / 255.0;
         else if (g3.y > 2.0)
             col += (bayer4(b) - 0.5) * g6.z / 255.0;
         return nearest(clamp(col, 0.0, 1.0));
     }
-    return generate(p + 0.5);
+    return col;
 }
 
 void main() {
