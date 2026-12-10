@@ -21,6 +21,7 @@ typedef enum {
 	OPT_DOUBLE,
 	OPT_COLOR,  // "#rrggbb" or "#rrggbbaa"
 	OPT_CHOICE, // one of `choices`
+	OPT_SCALE,  // a whole number on a slider
 } OptType;
 
 typedef struct {
@@ -47,6 +48,9 @@ void settings_choices(const Option *o, char ***ids, char ***labels);
 
 extern const Option OPTIONS[];
 extern const size_t N_OPTIONS;
+
+// "ro,us,gb+pl" made of nothing but xkb names; NULL if it isn't.
+char *settings_layouts(GKeyFile *kf);
 
 // Page of each group in the window.
 typedef struct {

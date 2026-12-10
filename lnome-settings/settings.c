@@ -251,6 +251,62 @@ const Option OPTIONS[] = {
 	{"cursor", "shadow-strength", OPT_INT, "40", 5, 100, 5, "Darkness", NULL, "%", "Shadow", "cursor.shadow"},
 	{"cursor", "shadow-offset", OPT_INT, "3", 0, 16, 1, "Distance", NULL, "px", "Shadow", "cursor.shadow"},
 	{"cursor", "shadow-softness", OPT_INT, "3", 0, 16, 1, "Softness", NULL, "px", "Shadow", "cursor.shadow"},
+
+	// Into settings.kdl's input { mouse / touchpad / keyboard }, each replacing config.kdl's.
+	{"mouse", "speed", OPT_SCALE, "0", -100, 100, 5, "Speed", NULL, NULL, "Pointer", NULL},
+	{"mouse", "accel", OPT_CHOICE, "default", 0, 0, 0, "Acceleration",
+	 "Flat moves the pointer as far as the mouse, however fast: better for games", NULL, "Pointer", NULL,
+	 "default=Automatic|adaptive=Faster moves go further|flat=Flat"},
+	{"mouse", "left-handed", OPT_BOOL, "false", 0, 0, 0, "Left-handed", "Swaps the left and right buttons", NULL,
+	 "Buttons", NULL},
+	{"mouse", "middle-emulation", OPT_BOOL, "false", 0, 0, 0, "Both buttons for the middle one",
+	 "Left and right pressed together are a middle click", NULL, "Buttons", NULL},
+	{"mouse", "natural-scroll", OPT_BOOL, "false", 0, 0, 0, "Natural scrolling", "What's on the screen moves with the wheel",
+	 NULL, "Scrolling", NULL},
+	{"mouse", "scroll-speed", OPT_INT, "100", 10, 500, 10, "Speed", NULL, "%", "Scrolling", NULL},
+	{"mouse", "button-scroll", OPT_BOOL, "false", 0, 0, 0, "Scroll by holding the middle button",
+	 "And moving the mouse. A short press is still a middle click", NULL, "Scrolling", NULL},
+
+	{"touchpad", "enabled", OPT_CHOICE, "on", 0, 0, 0, "Touchpad", NULL, NULL, "Touchpad", NULL,
+	 "on=On|mouse=Off while a mouse is plugged in|off=Off"},
+	{"touchpad", "dwt", OPT_BOOL, "false", 0, 0, 0, "Off while typing", "A palm on it does nothing", NULL, "Touchpad", NULL},
+	{"touchpad", "speed", OPT_SCALE, "0", -100, 100, 5, "Pointer speed", NULL, NULL, "Touchpad", NULL},
+	{"touchpad", "accel", OPT_CHOICE, "default", 0, 0, 0, "Acceleration", NULL, NULL, "Touchpad", NULL,
+	 "default=Automatic|adaptive=Faster moves go further|flat=Flat"},
+	{"touchpad", "tap", OPT_BOOL, "false", 0, 0, 0, "Tap to click", "One finger: left, two: right, three: middle", NULL,
+	 "Clicking", NULL},
+	{"touchpad", "drag", OPT_BOOL, "true", 0, 0, 0, "Tap and drag", "Tap, then touch again and move", NULL, "Clicking",
+	 "touchpad.tap"},
+	{"touchpad", "drag-lock", OPT_BOOL, "false", 0, 0, 0, "Keep dragging", "Lifting the finger for a moment doesn't let go",
+	 NULL, "Clicking", "touchpad.drag"},
+	{"touchpad", "click", OPT_CHOICE, "default", 0, 0, 0, "Right click", "When pressing it down", NULL, "Clicking", NULL,
+	 "default=Automatic|fingers=With two fingers|areas=In the bottom right corner"},
+	{"touchpad", "left-handed", OPT_BOOL, "false", 0, 0, 0, "Left-handed", "Swaps the left and right clicks", NULL, "Clicking",
+	 NULL},
+	{"touchpad", "natural-scroll", OPT_BOOL, "true", 0, 0, 0, "Natural scrolling", "What's on the screen moves with the fingers",
+	 NULL, "Scrolling", NULL},
+	{"touchpad", "scroll", OPT_CHOICE, "default", 0, 0, 0, "Scroll", NULL, NULL, "Scrolling", NULL,
+	 "default=Automatic|two-finger=With two fingers|edge=Along the edge|no-scroll=Never"},
+	{"touchpad", "scroll-speed", OPT_INT, "100", 10, 500, 10, "Speed", NULL, "%", "Scrolling", NULL},
+
+	// [keyboard] layouts is keyboard.c's.
+	{"keyboard", "per-window", OPT_BOOL, "false", 0, 0, 0, "A layout for each window", "Every window remembers its own", NULL,
+	 "Switching layouts", NULL},
+	{"keyboard", "switch", OPT_CHOICE, "none", 0, 0, 0, "Also switch with", "Besides Super+Space", NULL, "Switching layouts", NULL,
+	 "none=Nothing else|alt-shift=Alt+Shift|ctrl-shift=Ctrl+Shift|shifts=Both Shift keys"},
+	{"keyboard", "caps", OPT_CHOICE, "default", 0, 0, 0, "Caps Lock key", NULL, NULL, "Special keys", NULL,
+	 "default=Caps Lock|escape=Escape|swap=Swapped with Escape|ctrl=Ctrl|backspace=Backspace|none=Does nothing"},
+	{"keyboard", "compose", OPT_CHOICE, "none", 0, 0, 0, "Compose key",
+	 "Press it, then two characters that make a third: e and ' for é", NULL, "Special keys", NULL,
+	 "none=None|ralt=Right Alt|rctrl=Right Ctrl|rwin=Right Super|menu=Menu"},
+	{"keyboard", "numlock", OPT_BOOL, "true", 0, 0, 0, "Num Lock on at login", NULL, NULL, "Special keys", NULL},
+	{"keyboard", "repeat-delay", OPT_INT, "600", 100, 2000, 50, "Repeat after", "How long a key is held before it repeats",
+	 "ms", "Holding a key", NULL},
+	{"keyboard", "repeat-rate", OPT_INT, "25", 1, 100, 1, "Repeat speed", NULL, "a second", "Holding a key", NULL},
+
+	// Only the Sound page's slider (sound.c).
+	{"sound", "loud", OPT_BOOL, "false", 0, 0, 0, "Louder than 100 %", "The volume slider above goes to 150 %; it can distort",
+	 NULL, "Loudness", NULL},
 };
 // clang-format on
 const size_t N_OPTIONS = G_N_ELEMENTS(OPTIONS);
@@ -264,6 +320,8 @@ const Page PAGES[] = {
 	{"recording", "Screen Recording", "media-record-symbolic"},
 	{"style", "Bar Style", "applications-graphics-symbolic"},
 	{"cursor", "Cursor", "input-mouse-symbolic"},
+	{"mouse", "Mouse", "input-mouse-symbolic"},
+	{"touchpad", "Touchpad", "input-touchpad-symbolic"},
 };
 const size_t N_PAGES = G_N_ELEMENTS(PAGES);
 
@@ -283,6 +341,32 @@ static char *ini_path(void) {
 	return g_build_filename(dir, "settings.ini", NULL);
 }
 
+// [keyboard] layouts, or the ones config.kdl has (from before there was a page for them).
+static char *config_layouts(void) {
+	g_autofree char *dir = settings_dir();
+	g_autofree char *path = g_build_filename(dir, "config.kdl", NULL);
+	g_autofree char *text = NULL;
+	if (!g_file_get_contents(path, &text, NULL, NULL))
+		return NULL;
+	g_autoptr(GRegex) lre = g_regex_new("^\\s*layout\\s+\"([^\"]*)\"", G_REGEX_MULTILINE, 0, NULL);
+	g_autoptr(GRegex) vre = g_regex_new("^\\s*variant\\s+\"([^\"]*)\"", G_REGEX_MULTILINE, 0, NULL);
+	g_autoptr(GMatchInfo) lm = NULL, vm = NULL;
+	if (!g_regex_match(lre, text, 0, &lm))
+		return NULL;
+	g_autofree char *l = g_match_info_fetch(lm, 1);
+	g_autofree char *v = g_regex_match(vre, text, 0, &vm) ? g_match_info_fetch(vm, 1) : NULL;
+	g_auto(GStrv) layouts = g_strsplit(l, ",", -1);
+	g_auto(GStrv) variants = g_strsplit(v ? v : "", ",", -1);
+	guint nv = g_strv_length(variants);
+	GString *out = g_string_new(NULL);
+	for (guint i = 0; layouts[i]; i++) {
+		g_string_append_printf(out, "%s%s", i ? "," : "", g_strstrip(layouts[i]));
+		if (i < nv && *g_strstrip(variants[i]))
+			g_string_append_printf(out, "+%s", variants[i]);
+	}
+	return g_string_free(out, FALSE);
+}
+
 GKeyFile *settings_load(void) {
 	GKeyFile *kf = g_key_file_new();
 	g_autofree char *path = ini_path();
@@ -295,7 +379,7 @@ GKeyFile *settings_load(void) {
 			g_key_file_set_value(kf, o->group, o->key, o->def);
 			continue;
 		}
-		if (o->type == OPT_INT || o->type == OPT_DOUBLE) {
+		if (o->type == OPT_INT || o->type == OPT_DOUBLE || o->type == OPT_SCALE) {
 			double d = g_ascii_strtod(v, NULL);
 			if (d < o->min || d > o->max)
 				g_key_file_set_value(kf, o->group, o->key, o->def);
@@ -308,6 +392,11 @@ GKeyFile *settings_load(void) {
 			g_strfreev(ids);
 			g_strfreev(labels);
 		}
+	}
+	if (!g_key_file_has_key(kf, "keyboard", "layouts", NULL)) {
+		g_autofree char *layouts = config_layouts();
+		if (layouts)
+			g_key_file_set_string(kf, "keyboard", "layouts", layouts);
 	}
 	return kf;
 }
@@ -376,6 +465,100 @@ static char *color(GKeyFile *kf, const char *group, const char *key) {
 	return g_strdup(ok ? c : settings_find(group, key)->def);
 }
 
+char *settings_layouts(GKeyFile *kf) {
+	char *v = g_key_file_get_string(kf, "keyboard", "layouts", NULL);
+	if (v && !g_regex_match_simple("^[A-Za-z0-9_-]+(\\+[A-Za-z0-9_-]+)?(,[A-Za-z0-9_-]+(\\+[A-Za-z0-9_-]+)?)*$", v, 0, 0))
+		g_clear_pointer(&v, g_free);
+	return v;
+}
+
+// input { mouse { … } } or touchpad.
+static void gen_pointer(GString *s, GKeyFile *kf, const char *group) {
+	char num[G_ASCII_DTOSTR_BUF_SIZE];
+	gboolean pad = !strcmp(group, "touchpad");
+	g_string_append_printf(s, "    %s {\n", group);
+	g_ascii_formatd(num, sizeof num, "%.2f", settings_get_int(kf, group, "speed") / 100.0);
+	g_string_append_printf(s, "        accel-speed %s\n", num);
+	g_autofree char *accel = settings_get_string(kf, group, "accel");
+	if (strcmp(accel, "default"))
+		g_string_append_printf(s, "        accel-profile \"%s\"\n", accel);
+	if (settings_get_bool(kf, group, "natural-scroll"))
+		g_string_append(s, "        natural-scroll\n");
+	if (settings_get_bool(kf, group, "left-handed"))
+		g_string_append(s, "        left-handed\n");
+	g_ascii_formatd(num, sizeof num, "%.2f", settings_get_int(kf, group, "scroll-speed") / 100.0);
+	g_string_append_printf(s, "        scroll-factor %s\n", num);
+	if (!pad) {
+		if (settings_get_bool(kf, group, "middle-emulation"))
+			g_string_append(s, "        middle-emulation\n");
+		if (settings_get_bool(kf, group, "button-scroll"))
+			g_string_append(s, "        scroll-method \"on-button-down\"\n        scroll-button 274\n");
+	} else {
+		g_autofree char *on = settings_get_string(kf, group, "enabled");
+		g_autofree char *click = settings_get_string(kf, group, "click");
+		g_autofree char *scroll = settings_get_string(kf, group, "scroll");
+		if (strcmp(on, "on"))
+			g_string_append(s, !strcmp(on, "off") ? "        off\n" : "        disabled-on-external-mouse\n");
+		if (settings_get_bool(kf, group, "dwt"))
+			g_string_append(s, "        dwt\n");
+		if (settings_get_bool(kf, group, "tap")) {
+			gboolean drag = settings_get_bool(kf, group, "drag");
+			g_string_append_printf(s, "        tap\n        drag %s\n", drag ? "true" : "false");
+			if (drag && settings_get_bool(kf, group, "drag-lock"))
+				g_string_append(s, "        drag-lock\n");
+		}
+		if (strcmp(click, "default"))
+			g_string_append_printf(s, "        click-method \"%s\"\n", !strcmp(click, "fingers") ? "clickfinger" : "button-areas");
+		if (strcmp(scroll, "default"))
+			g_string_append_printf(s, "        scroll-method \"%s\"\n", scroll);
+	}
+	g_string_append(s, "    }\n");
+}
+
+static void gen_keyboard(GString *s, GKeyFile *kf) {
+	static const char *const XKB[][3] = { // key, choice, xkb option
+		{"switch", "alt-shift", "grp:alt_shift_toggle"}, {"switch", "ctrl-shift", "grp:ctrl_shift_toggle"},
+		{"switch", "shifts", "grp:shifts_toggle"}, {"caps", "escape", "caps:escape"}, {"caps", "swap", "caps:swapescape"},
+		{"caps", "ctrl", "ctrl:nocaps"}, {"caps", "backspace", "caps:backspace"}, {"caps", "none", "caps:none"},
+		{"compose", "ralt", "compose:ralt"}, {"compose", "rctrl", "compose:rctrl"}, {"compose", "rwin", "compose:rwin"},
+		{"compose", "menu", "compose:menu"},
+	};
+	g_string_append_printf(s, "    keyboard {\n        repeat-delay %d\n        repeat-rate %d\n        track-layout \"%s\"\n        numlock %s\n",
+		settings_get_int(kf, "keyboard", "repeat-delay"), settings_get_int(kf, "keyboard", "repeat-rate"),
+		settings_get_bool(kf, "keyboard", "per-window") ? "window" : "global",
+		settings_get_bool(kf, "keyboard", "numlock") ? "true" : "false");
+	GString *options = g_string_new(NULL);
+	for (size_t i = 0; i < G_N_ELEMENTS(XKB); i++) {
+		g_autofree char *v = settings_get_string(kf, "keyboard", XKB[i][0]);
+		if (!g_strcmp0(v, XKB[i][1]))
+			g_string_append_printf(options, "%s%s", options->len ? "," : "", XKB[i][2]);
+	}
+	// Without layouts niri asks the system (localectl), as long as nothing's set here at all.
+	g_autofree char *all = settings_layouts(kf);
+	if (all || options->len) {
+		g_string_append(s, "        xkb {\n");
+		if (all) {
+			GString *layouts = g_string_new(NULL), *variants = g_string_new(NULL);
+			g_auto(GStrv) list = g_strsplit(all, ",", -1);
+			for (guint i = 0; list[i]; i++) {
+				char *plus = strchr(list[i], '+');
+				if (plus)
+					*plus = '\0';
+				g_string_append_printf(layouts, "%s%s", i ? "," : "", list[i]);
+				g_string_append_printf(variants, "%s%s", i ? "," : "", plus ? plus + 1 : "");
+			}
+			g_string_append_printf(s, "            layout \"%s\"\n            variant \"%s\"\n", layouts->str, variants->str);
+			g_string_free(layouts, TRUE);
+			g_string_free(variants, TRUE);
+		}
+		if (options->len)
+			g_string_append_printf(s, "            options \"%s\"\n", options->str);
+		g_string_append(s, "        }\n");
+	}
+	g_string_free(options, TRUE);
+	g_string_append(s, "    }\n");
+}
+
 char *settings_generate_kdl(GKeyFile *kf) {
 	GString *s = g_string_new(
 		"// Generated by lnome Settings from settings.ini; changes here are overwritten.\n"
@@ -436,6 +619,12 @@ char *settings_generate_kdl(GKeyFile *kf) {
 	g_ascii_formatd(num, sizeof num, "%.2f", settings_get_double(kf, "animations", "slowdown"));
 	g_string_append_printf(s, "animations {\n    %s\n    slowdown %s\n}\n",
 		settings_get_bool(kf, "animations", "enabled") ? "on" : "off", num);
+
+	g_string_append(s, "\ninput {\n");
+	gen_pointer(s, kf, "mouse");
+	gen_pointer(s, kf, "touchpad");
+	gen_keyboard(s, kf);
+	g_string_append(s, "}\n");
 
 	if (settings_get_bool(kf, "windows", "focus-follows-mouse"))
 		g_string_append(s, "\ninput {\n    focus-follows-mouse max-scroll-amount=\"0%\"\n}\n");

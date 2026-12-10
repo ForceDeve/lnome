@@ -59,6 +59,8 @@ dock side/size, the cost view.
     monitors' brightness (DDC).
 - [r] **Night Light** — on/off, sunset-sunrise or manual schedule, temperature
 - [x] **Sound** — output/input device, volume, balance, input level meter, alert sound + volume, **per-app volume**, test speakers, over-amplification
+  - *Status: Sound page in lnome Settings (devices, volume, balance, test, microphone level, volume and device per
+    app, sound cards' profiles, louder than 100 %). To do: alert sounds (lnome plays none yet).*
 - [r] **Power** — power profile (power-profiles-daemon), dim screen, blank screen delay, auto suspend (AC/battery), power button action, show battery %, (newer GNOME: battery charge limit)
   - *Status 2026-12-10:* **lnome Settings → Power** (`lnome-settings/power.c`): battery (level, time left, watts, health),
     charge limit (Lenovo conservation mode, through pkexec), other devices' batteries, power mode, low battery level,
@@ -66,6 +68,8 @@ dock side/size, the cost view.
     settings' Power Mode open it (`lnome-settings --page power`). Idle parts: `lnome-settings/idle.c` (swayidle).
     Suspend greys out where systemd refuses it. Still missing: charge limit on other laptops, lid action.
 - [r] **Mouse & Touchpad** — speed, acceleration profile, natural scroll, primary button, tap-to-click, two-finger / edge scroll, disable while typing, test area
+  - *Status: Mouse and Touchpad pages in lnome Settings, and a Keyboard page (layouts, switching, Caps Lock, Compose,
+    repeat, Num Lock). To do: test area, double-click speed, editing shortcuts.*
 - [x] **Keyboard** — input sources (add/remove/order), per-window vs global layout, switch shortcut, compose key, alternate characters key, **all keyboard shortcuts + custom shortcuts**, repeat rate/delay
 - [x] **Printers** — add (CUPS, IPP everywhere), queue, default printer, options
 - [x] **Removable Media** — autorun per media type (photos, music, software…), "never prompt"

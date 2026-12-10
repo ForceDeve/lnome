@@ -805,7 +805,7 @@ impl Quick {
             Hit::Row(sub, i) => self.row_click(sub, i),
             Hit::Link(sub) => Act::Spawn(
                 match sub {
-                    Sub::Output => "gnome-control-center sound",
+                    Sub::Output => "lnome-settings --page sound",
                     Sub::Wifi => "lnome-settings --page wifi",
                     Sub::Bluetooth => "lnome-settings --page bluetooth",
                     Sub::Profile => "lnome-settings --page power",

@@ -17,6 +17,9 @@ GtkWidget *new_page(GtkWidget **column);
 // The rows of a group of the options table, under their headings; and one of them, once added.
 void options_into(GtkWidget *column, const char *group);
 GtkWidget *option_row_of(const char *group, const char *key);
+// A setting that isn't in the options table (g_free it; NULL: not set). Setting it saves and applies.
+char *ui_get(const char *group, const char *key);
+void ui_set(const char *group, const char *key, const char *value);
 
 // displays.c
 GtkWidget *displays_page(void);
@@ -24,6 +27,14 @@ GtkWidget *displays_page(void);
 // wifi.c, bluetooth.c
 GtkWidget *wifi_page(void);
 GtkWidget *bluetooth_page(void);
+
+// sound.c
+GtkWidget *sound_page(void);
+void sound_set_loud(gboolean loud); // the volume slider goes past 100 %
+GtkWidget *new_slider(double min, double max, double step);
+
+// keyboard.c
+GtkWidget *keyboard_page(void);
 
 // widgets.c: a row whose texts change; the search doesn't find it.
 typedef struct {

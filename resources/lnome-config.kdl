@@ -25,7 +25,7 @@ input {
             // localectl set-x11-keymap.
 
             // lnome: the owner's GNOME input sources (ro, us, gb+pl).
-            // Until lnome's settings app writes this, edit it by hand.
+            // lnome Settings (Keyboard, Mouse, Touchpad) starts from this, then replaces it.
             layout "ro,us,gb"
             variant ",,pl"
         }

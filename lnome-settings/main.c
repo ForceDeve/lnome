@@ -7,7 +7,7 @@
 //
 // Pages built from the options table (settings.c) plus Appearance (themes, dark style, text size),
 // Wallpaper (the pictures folder, options, palette editor, cost), Displays (displays.c), Power (power.c), Wi-Fi (wifi.c),
-// Bluetooth (bluetooth.c) and More
+// Bluetooth (bluetooth.c), Sound (sound.c), Keyboard (keyboard.c) and More
 // Settings (what still opens in GNOME Settings, until lnome has its own page for it). sidebar.c
 // lists and searches them. Every change is saved and applied immediately (Displays: on Apply).
 #define _GNU_SOURCE // memmem
@@ -163,12 +163,29 @@ static gboolean do_save(gpointer _) {
 	return G_SOURCE_REMOVE;
 }
 
+static void save_soon(void);
+
 static void changed(const Option *o) {
 	if (!strcmp(o->group, "idle") || !strcmp(o->group, "power"))
 		app.idle_dirty = TRUE;
+	if (!strcmp(o->group, "sound"))
+		sound_set_loud(settings_get_bool(app.kf, "sound", "loud"));
+	save_soon();
+}
+
+static void save_soon(void) {
 	if (app.save_id)
 		g_source_remove(app.save_id);
 	app.save_id = g_timeout_add(250, do_save, NULL);
+}
+
+char *ui_get(const char *group, const char *key) {
+	return settings_get_string(app.kf, group, key);
+}
+
+void ui_set(const char *group, const char *key, const char *value) {
+	g_key_file_set_string(app.kf, group, key, value);
+	save_soon();
 }
 
 // "group.key=a,b" or "group.key!=a,b".
@@ -286,6 +303,13 @@ static void on_spin(GtkSpinButton *spin, gpointer data) {
 	changed(o);
 }
 
+static void on_scale(GtkRange *scale, gpointer data) {
+	const Option *o = data;
+	int v = (int)(gtk_range_get_value(scale) + (gtk_range_get_value(scale) < 0 ? -.5 : .5));
+	g_key_file_set_integer(app.kf, o->group, o->key, v);
+	changed(o);
+}
+
 static void on_color(GObject *btn, GParamSpec *ps, gpointer data) {
 	(void)ps;
 	const Option *o = data;
@@ -381,6 +405,22 @@ static GtkWidget *option_row(const Option *o) {
 			GtkWidget *u = gtk_label_new(o->unit);
 			gtk_widget_add_css_class(u, "dim-label");
 			gtk_box_append(GTK_BOX(control), u);
+		}
+		break;
+	}
+	case OPT_SCALE: {
+		GtkWidget *scale = new_slider(o->min, o->max, o->step);
+		gtk_scale_add_mark(GTK_SCALE(scale), g_ascii_strtod(o->def, NULL), GTK_POS_BOTTOM, NULL);
+		gtk_scale_add_mark(GTK_SCALE(scale), g_ascii_strtod(o->def, NULL), GTK_POS_TOP, NULL);
+		gtk_range_set_value(GTK_RANGE(scale), settings_get_int(app.kf, o->group, o->key));
+		g_signal_connect(scale, "value-changed", G_CALLBACK(on_scale), (gpointer)o);
+		control = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+		for (int i = 0; i < 2; i++) {
+			GtkWidget *l = gtk_label_new(i ? "Fast" : "Slow"); // all of them are speeds
+			gtk_widget_add_css_class(l, "dim-label");
+			if (i)
+				gtk_box_append(GTK_BOX(control), scale);
+			gtk_box_append(GTK_BOX(control), l);
 		}
 		break;
 	}
@@ -1502,9 +1542,6 @@ static void on_open_panel(GtkButton *b, gpointer panel) {
 static GtkWidget *more_page(void) {
 	static const char *const panels[][3] = {
 		{"Connections", "network", "Network and VPN"},
-		{"Devices", "sound", "Sound"},
-		{"Devices", "keyboard", "Keyboard and shortcuts"},
-		{"Devices", "mouse", "Mouse and touchpad"},
 		{"Devices", "printers", "Printers"},
 		{"Devices", "removable-media", "Removable media"},
 		{"Devices", "color", "Colour profiles"},
@@ -1581,11 +1618,15 @@ static const SidebarPage SIDEBAR[] = {
 	{"Desktop", "topbar", "preferences-system-time-symbolic", "panel clock status notifications"},
 	{"Connections", "wifi", "network-wireless-symbolic", "wireless internet network password hidden hotspot ssid"},
 	{"Connections", "bluetooth", "bluetooth-active-symbolic", "pair headphones mouse keyboard phone device"},
+	{"Devices", "sound", "audio-speakers-symbolic", "volume speakers headphones microphone input output audio balance mute"},
+	{"Devices", "mouse", "input-mouse-symbolic", "pointer speed acceleration scroll wheel buttons"},
+	{"Devices", "touchpad", "input-touchpad-symbolic", "trackpad tap click scroll gestures"},
+	{"Devices", "keyboard", "input-keyboard-symbolic", "layout language input source typing shortcuts repeat caps compose"},
 	{"System", "displays", "video-display-symbolic", "monitor screen resolution refresh rate scale orientation brightness"},
 	{"System", "idle", "system-lock-screen-symbolic", "screen off idle"},
 	{"System", "power", "battery-symbolic", "battery charging saver performance suspend sleep dim power button low"},
 	{"System", "recording", "media-record-symbolic", "video capture"},
-	{"System", "more", "preferences-system-symbolic", "vpn network sound users printers"},
+	{"System", "more", "preferences-system-symbolic", "vpn network users printers"},
 };
 
 static void add_page(GtkStack *stack, GtkWidget *page, const char *name, const char *title) {
@@ -1643,6 +1684,9 @@ static void build_window(GtkApplication *gapp) {
 		add_page(GTK_STACK(stack), options_page(PAGES[i].group), PAGES[i].group, PAGES[i].title);
 	add_page(GTK_STACK(stack), wifi_page(), "wifi", "Wi-Fi");
 	add_page(GTK_STACK(stack), bluetooth_page(), "bluetooth", "Bluetooth");
+	add_page(GTK_STACK(stack), sound_page(), "sound", "Sound");
+	sound_set_loud(settings_get_bool(app.kf, "sound", "loud"));
+	add_page(GTK_STACK(stack), keyboard_page(), "keyboard", "Keyboard");
 	add_page(GTK_STACK(stack), displays_page(), "displays", "Displays");
 	add_page(GTK_STACK(stack), power_page(), "power", "Power");
 	add_page(GTK_STACK(stack), more_page(), "more", "More Settings");
