@@ -123,7 +123,7 @@ char **idle_argv(GKeyFile *kf) {
 	// lnome-dialogs runs this again when the charger comes or goes.
 	int suspend = settings_get_int(kf, "power", on_battery() ? "suspend-battery" : "suspend-plugged") * 60;
 	// Caffeine (lnome-shell's quick settings): a flag file that ends with the session; while it's
-	// there, nothing happens by itself. lnome-shell runs this again when it changes.
+	// there, nothing happens by itself (what's in the file doesn't matter here). lnome-shell runs this again when it changes.
 	g_autofree char *caffeine = runtime_file("caffeine");
 	if (g_file_test(caffeine, G_FILE_TEST_EXISTS))
 		lock = off = suspend = 0;

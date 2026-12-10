@@ -60,6 +60,7 @@ static void on_startup(GApplication *app, gpointer _) {
 		polkit_agent_start();
 		session_manager_start();
 		battery_start();
+		awake_start();
 	}
 }
 

@@ -11,6 +11,7 @@ use tiny_skia::{Color, FillRule, Pixmap, PixmapPaint, Rect, Transform};
 use crate::dock::{paint, rounded_rect};
 use crate::icons::IconCache;
 use crate::ipc;
+use crate::caffeine::Level;
 use crate::sources::{self, Battery, Charge, Net, Update};
 use crate::text;
 use crate::style;
@@ -105,7 +106,7 @@ pub struct Status {
     /// When the current recording started (as first seen).
     recording_since: Option<std::time::Instant>,
     /// Caffeine is on (caffeine.rs): a cup first in the status pill.
-    pub caffeine: bool,
+    pub caffeine: Level,
 }
 
 impl Status {
@@ -129,7 +130,7 @@ impl Status {
             notify: crate::notify::Badge::default(),
             casts: std::collections::HashMap::new(),
             recording_since: None,
-            caffeine: crate::caffeine::is_on(),
+            caffeine: crate::caffeine::level(),
             pointer: None,
         }
     }
@@ -420,8 +421,8 @@ impl Status {
             (Seg::Clock | Seg::Notify, _) => {} // the notification list (main.rs)
             (Seg::Record, _) => spawn("lnome-recorder --stop"),
             (Seg::Caffeine, _) => {
-                self.caffeine = false;
-                crate::caffeine::set(false);
+                self.caffeine = Level::Off;
+                crate::caffeine::set(Level::Off);
             }
             (Seg::Share, _) => {
                 // Stop the screen sharing (PipeWire casts; wlr-screencopy ones can't be).
@@ -532,8 +533,9 @@ impl Status {
         let white = style::ink();
         // (segment, icon, label, label kept at least as wide as this text)
         let mut parts: Vec<(Seg, Option<String>, String, &str)> = Vec::new();
-        if self.caffeine {
-            parts.push((Seg::Caffeine, Some("lnome-caffeine-symbolic".into()), String::new(), ""));
+        if self.caffeine != Level::Off {
+            let label = if self.caffeine == Level::Max { "400mg" } else { "" };
+            parts.push((Seg::Caffeine, Some("lnome-caffeine-symbolic".into()), label.into(), ""));
         }
         let cfg = &self.cfg;
         for (seg, on, v, name) in [(Seg::Cpu, cfg.cpu, self.cpu, "CPU"), (Seg::Ram, cfg.ram, self.ram, "RAM"), (Seg::Disk, cfg.disk, self.disk, "Disk")] {

@@ -2923,7 +2923,9 @@ fn suspend() -> anyhow::Result<()> {
         "/org/freedesktop/login1",
         Some("org.freedesktop.login1.Manager"),
         "Suspend",
-        &(true),
+        // lnome: not interactive. While something blocks sleep (400mg), asking for a password would
+        // freeze: this waits for the answer, and the dialog asking for it needs us running.
+        &(false),
     )
     .context("error suspending")?;
 

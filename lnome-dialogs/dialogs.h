@@ -3,6 +3,7 @@
 //   session.c — org.gnome.SessionManager (apps' logout inhibitors) and the Log Out / Restart /
 //               Power Off dialog with its 60 s countdown
 //   battery.c — the low battery warning
+//   awake.c   — no sleep at all while 400mg is on
 //   ui.c      — the shared dialog card (lnome-common/dialog-style.h)
 #pragma once
 #include <gtk/gtk.h>
@@ -26,6 +27,9 @@ char *user_real_name(const char *user);
 // ---- polkit.c ----
 void polkit_agent_start(void);
 void polkit_demo(void);
+
+// ---- awake.c ----
+void awake_start(void);
 
 // ---- battery.c ----
 void battery_start(void);

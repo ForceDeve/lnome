@@ -24,6 +24,7 @@ use smithay_client_toolkit::shell::xdg::popup::Popup;
 use tiny_skia::{Color, FillRule, IntRect, Mask, Pixmap, PixmapPaint, Rect, Stroke, Transform};
 use tracing::{info, warn};
 
+use crate::caffeine::{Level, LEVELS};
 use crate::dock::{paint, rounded_rect};
 use crate::icons::IconCache;
 use crate::status::Seg;
@@ -65,8 +66,8 @@ pub struct QState {
     pub dark: bool,
     /// lnome tiling mode (windows tile instead of floating).
     pub tiling: bool,
-    /// Caffeine: no idle lock or screens off (caffeine.rs).
-    pub caffeine: bool,
+    /// Caffeine: no idle lock or screens off, or no sleep at all (caffeine.rs).
+    pub caffeine: Level,
     pub profile: Option<String>,
     pub profiles: Vec<String>,
     pub dnd: Option<bool>,
@@ -202,6 +203,7 @@ pub enum Sub {
     Wifi,
     Bluetooth,
     Profile,
+    Caffeine,
     Power,
 }
 
@@ -264,8 +266,8 @@ pub enum Act {
     SwitchLayout,
     /// Do Not Disturb on/off (lnome-notifyd, through the shell's link to it).
     Dnd(bool),
-    /// Caffeine on/off (the shell shows it in the status pill too).
-    Caffeine(bool),
+    /// Caffeine (the shell shows it in the status pill too).
+    Caffeine(Level),
 }
 
 struct Entry {
@@ -753,6 +755,7 @@ impl Quick {
             "bluetooth" => Sub::Bluetooth,
             "output" => Sub::Output,
             "profile" => Sub::Profile,
+            "caffeine" => Sub::Caffeine,
             "power" => Sub::Power,
             _ => return,
         };
@@ -779,7 +782,7 @@ impl Quick {
                     let _ = self.jobs.send(Job::ScanWifi);
                 }
                 Sub::Bluetooth | Sub::Output | Sub::Profile => self.refresh(false),
-                Sub::Power => {}
+                Sub::Caffeine | Sub::Power => {}
             }
         }
         Act::Redraw
@@ -806,6 +809,7 @@ impl Quick {
                     Sub::Wifi => "gnome-control-center wifi",
                     Sub::Bluetooth => "gnome-control-center bluetooth",
                     Sub::Profile => "lnome-settings --page power",
+                    Sub::Caffeine => "lnome-settings --page idle",
                     Sub::Power => "gnome-control-center",
                 }
                 .into(),
@@ -873,6 +877,13 @@ impl Quick {
                 self.run("sink", &["wpctl", "set-default", &sink.id.to_string()], true);
                 Act::Redraw
             }
+            Sub::Caffeine => {
+                let Some(&level) = LEVELS.get(i) else { return Act::None };
+                self.state.caffeine = level;
+                Act::Caffeine(level)
+            }
+            // Blocked (the row says so).
+            Sub::Power if i == 0 && self.state.caffeine == Level::Max => Act::None,
             Sub::Power => {
                 // Suspend at once; the others open lnome-dialogs' End Session dialog (60 s
                 // countdown, apps with unsaved work).
@@ -935,7 +946,7 @@ impl Quick {
                 set_tiling(self.state.tiling);
             }
             Tile::Caffeine => {
-                self.state.caffeine = !self.state.caffeine;
+                self.state.caffeine = if self.state.caffeine == Level::Off { Level::Caffeine } else { Level::Off };
                 return Act::Caffeine(self.state.caffeine);
             }
             Tile::Profile => {}
@@ -992,10 +1003,15 @@ impl Quick {
             Tile::Dnd => (st.dnd == Some(true), st.dnd.is_some(), "Do Not Disturb", onoff(st.dnd).into(), "notifications-disabled-symbolic".into()),
             Tile::Tiling => (st.tiling, true, "Tiling", if st.tiling { "On" } else { "Off" }.into(), "view-grid-symbolic".into()),
             Tile::Caffeine => (
-                st.caffeine,
+                st.caffeine != Level::Off,
                 true,
                 "Caffeine",
-                if st.caffeine { "Stays awake" } else { "Off" }.into(),
+                match st.caffeine {
+                    Level::Off => "Off",
+                    Level::Caffeine => "Screen stays on",
+                    Level::Max => "400mg",
+                }
+                .into(),
                 "lnome-caffeine-symbolic".into(),
             ),
         }
@@ -1089,6 +1105,13 @@ impl Quick {
                 rows.push(Row::Link("Power Settings".into(), Hit::Link(sub)));
                 ("Power Mode", profile_icon(self.state.profile.as_deref().unwrap_or("balanced")).into(), rows)
             }
+            Sub::Caffeine => {
+                for (i, (level, label)) in LEVELS.into_iter().zip(["Off", "Caffeine: the screen stays on", "400mg: no sleep at all"]).enumerate() {
+                    rows.push(item("lnome-caffeine-symbolic", label.into(), self.state.caffeine == level, Hit::Row(sub, i)));
+                }
+                rows.push(Row::Note("Even with the lid closed: mind the heat".into(), false));
+                ("Caffeine", "lnome-caffeine-symbolic".into(), rows)
+            }
             Sub::Power => {
                 let items = [
                     ("media-playback-pause-symbolic", "Suspend"),
@@ -1102,7 +1125,7 @@ impl Quick {
                         label: label.into(),
                         check: false,
                         lock: false,
-                        right: None,
+                        right: (i == 0 && self.state.caffeine == Level::Max).then(|| "Blocked by 400mg".into()),
                         hit: Hit::Row(sub, i),
                         danger: false,
                     });
@@ -1227,6 +1250,7 @@ impl Quick {
             let below = match row {
                 0 => sub_pos.filter(|s| matches!(s, Sub::Wifi | Sub::Bluetooth)),
                 2 => sub_pos.filter(|s| *s == Sub::Profile),
+                3 => sub_pos.filter(|s| *s == Sub::Caffeine),
                 _ => None,
             };
             if let Some(sub) = below {
@@ -1316,6 +1340,7 @@ impl Quick {
         let sub = match tile {
             Tile::Wifi => Some(Sub::Wifi),
             Tile::Bluetooth => Some(Sub::Bluetooth),
+            Tile::Caffeine => Some(Sub::Caffeine),
             _ => None,
         };
         let h = self.hov(Hit::Tile(tile));
@@ -1705,7 +1730,7 @@ pub fn set_tiling(on: bool) {
 fn read_state() -> QState {
     let mut st = QState::default();
     st.tiling = saved_tiling();
-    st.caffeine = crate::caffeine::is_on();
+    st.caffeine = crate::caffeine::level();
 
     // Backlight, straight from sysfs.
     if let Ok(mut dir) = std::fs::read_dir("/sys/class/backlight") {

@@ -232,6 +232,8 @@ dock side/size, the cost view.
     no idle lock and no screens off while on. A flag file `$XDG_RUNTIME_DIR/lnome/caffeine` (ends with the
     session); `lnome-settings --run-idle` leaves swayidle's timeouts out while it exists ("lock before suspend"
     stays) and the shell restarts swayidle on each change.
+  - *2026-12-10:* the Caffeine tile's menu also has **400mg**: no sleep at all, lid and Suspend included. The flag file
+    says "400mg"; `lnome-dialogs/awake.c` then holds logind's block lock. The pill's cup says "400mg".
 - [r] Lid close action, low battery warning, **critical battery action** (hibernate/shutdown)
   - *Status 2026-12-10:* the warning is `lnome-dialogs/battery.c`: at the level set in Settings → Power (20 %), then
     critical ones at 10 % and 5 %; gone once plugged in. The last step is UPower's (its UPower.conf: at 2 %).

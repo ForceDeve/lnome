@@ -213,7 +213,7 @@ fn main() -> anyhow::Result<()> {
     }
     // Client mode: ask the running shell to open/close the app grid (Super+D).
     // Client mode: open/close quick settings (keyboard shortcuts, tests).
-    // `--toggle-quick wifi|bluetooth|output|profile|power` also opens that submenu (tests).
+    // `--toggle-quick wifi|bluetooth|output|profile|caffeine|power` also opens that submenu (tests).
     if args.get(1).map(String::as_str) == Some("--toggle-quick") {
         let mut sock = std::os::unix::net::UnixStream::connect(control_socket_path())?;
         let sub = args.get(2).map_or(String::new(), |s| format!(" {s}"));
