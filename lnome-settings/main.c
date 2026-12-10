@@ -7,7 +7,7 @@
 //
 // Pages built from the options table (settings.c) plus Appearance (themes, dark style, text size),
 // Wallpaper (the pictures folder, options, palette editor, cost), Displays (displays.c), Power (power.c), Wi-Fi (wifi.c),
-// Bluetooth (bluetooth.c), Sound (sound.c), Keyboard (keyboard.c) and More
+// Bluetooth (bluetooth.c), Sound (sound.c), Keyboard (keyboard.c), packages' pages (pages.c) and More
 // Settings (what still opens in GNOME Settings, until lnome has its own page for it). sidebar.c
 // lists and searches them. Every change is saved and applied immediately (Displays: on Apply).
 #define _GNU_SOURCE // memmem
@@ -507,8 +507,8 @@ GtkWidget *option_row_of(const char *group, const char *key) {
 void options_into(GtkWidget *column, const char *group) {
 	const char *section = NULL;
 	GtkWidget *list = NULL;
-	for (size_t i = 0; i < N_OPTIONS; i++) {
-		const Option *o = &OPTIONS[i];
+	for (size_t i = 0; i < settings_count(); i++) {
+		const Option *o = settings_option(i);
 		if (strcmp(o->group, group))
 			continue;
 		if (!section || strcmp(section, o->section)) {
@@ -524,6 +524,7 @@ void options_into(GtkWidget *column, const char *group) {
 			app.rows = g_hash_table_new(g_str_hash, g_str_equal);
 		g_hash_table_insert(app.rows, g_strdup_printf("%s.%s", o->group, o->key), row); // as long as the app
 	}
+	update_dependents(); // a package's page can come at any time
 }
 
 static GtkWidget *options_page(const char *group) {
@@ -1657,6 +1658,11 @@ static void on_map(GtkWidget *w, gpointer _) {
 		g_signal_connect(clock, "after-paint", G_CALLBACK(on_painted), NULL);
 }
 
+static void packages_changed(void) {
+	settings_fill(app.kf);
+	save_soon();
+}
+
 static void build_window(GtkApplication *gapp) {
 	trace("building window");
 	GtkCssProvider *css = gtk_css_provider_new();
@@ -1693,6 +1699,7 @@ static void build_window(GtkApplication *gapp) {
 	update_dependents();
 
 	GtkWidget *sidebar = sidebar_new(GTK_WINDOW(win), GTK_STACK(stack), SIDEBAR, G_N_ELEMENTS(SIDEBAR));
+	pages_into(GTK_STACK(stack), packages_changed);
 
 	// Banner for problems (generated settings rejected, include missing).
 	app.banner = gtk_revealer_new();
@@ -1758,6 +1765,7 @@ static void startup(GtkApplication *gapp, gpointer _) {
 }
 
 int main(int argc, char **argv) {
+	pages_load();
 	if (argc > 1 && !strcmp(argv[1], "--apply")) {
 		g_autoptr(GKeyFile) kf = settings_load();
 		GError *err = NULL;

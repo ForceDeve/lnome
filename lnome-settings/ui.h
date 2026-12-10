@@ -57,6 +57,9 @@ GtkWidget *dialog_button(Dialog *d, const char *label, const char *css_class, GC
 // power.c
 GtkWidget *power_page(void);
 
+// pages.c: packages' pages (page.h), for as long as they're installed. `changed`: they just did.
+void pages_into(GtkStack *stack, void (*changed)(void));
+
 // sidebar.c: the list of pages, grouped, with a search box over it.
 typedef struct {
 	const char *category; // pages of one category follow each other
@@ -66,6 +69,9 @@ typedef struct {
 } SidebarPage;
 
 GtkWidget *sidebar_new(GtkWindow *window, GtkStack *stack, const SidebarPage *pages, size_t n);
+// One more, at the end of its category; its page is in the stack.
+void sidebar_add(const SidebarPage *page);
+void sidebar_show(const char *page, gboolean show);
 // make_row tells the search about each row.
 void sidebar_index_row(GtkWidget *row, const char *title, const char *subtitle);
 // For a row that doesn't live as long as the app: the search leaves it out.

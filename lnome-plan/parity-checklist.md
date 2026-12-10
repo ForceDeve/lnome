@@ -17,6 +17,8 @@ See section D for the items marked `[x]` that cannot simply be kept once mutter 
 
 ## A. Settings app — every GNOME Settings panel
 
+What's built in, what's a package and what's dropped: `packages.md`.
+
 *Status 2026-12-10:* pages grouped in the sidebar (Aesthetics, Desktop, System) with a search over pages and rows
 (`lnome-settings/sidebar.c`). GNOME Settings' panels move in one at a time; what's left is linked from "More Settings".
 The text never compares itself with GNOME.
@@ -75,6 +77,7 @@ dock side/size, the cost view.
 - [x] **Removable Media** — autorun per media type (photos, music, software…), "never prompt"
 - [x] **Color** — ICC profiles per display/printer, calibration
 - [x] **Wacom / tablets** — area mapping, pen buttons, pressure (skip unless you own one?)
+  - *Status: the `lnome-tablet` package (screen, on/off, left-handed, try the pen). To do: pen buttons, pressure.*
 - [x] **Thunderbolt** — device authorization (boltd)
 
 ### Appearance & behaviour

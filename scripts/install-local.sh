@@ -44,6 +44,13 @@ install -m644 "$REPO/resources/lnome-settings.desktop" "$APPS/"
 # Writes settings.ini (defaults on first run) and the settings.kdl that config.kdl includes.
 "$BIN/lnome-settings" --apply
 
+# Optional parts, as Debian packages: left for the user to install (sudo apt install <file>).
+cmake -S "$REPO/lnome-packages" -B "$TARGET/lnome-packages" -G Ninja >/dev/null
+ninja -C "$TARGET/lnome-packages"
+mkdir -p "$(dirname "$BIN")/packages"
+cpack --config "$TARGET/lnome-packages/CPackConfig.cmake" -B "$(dirname "$BIN")/packages" >/dev/null
+rm -rf "$(dirname "$BIN")/packages/_CPack_Packages"
+
 echo "==> lnome-askpass (C/GTK4): password prompt for ssh / git (SSH_ASKPASS in config.kdl)"
 cmake -S "$REPO/lnome-askpass" -B "$TARGET/lnome-askpass" -G Ninja >/dev/null
 ninja -C "$TARGET/lnome-askpass"

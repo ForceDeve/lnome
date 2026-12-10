@@ -46,8 +46,10 @@ typedef struct {
 // OPT_CHOICE: the ids and labels (g_strfreev both).
 void settings_choices(const Option *o, char ***ids, char ***labels);
 
-extern const Option OPTIONS[];
-extern const size_t N_OPTIONS;
+// Every option: lnome's own, then the packages' (pages.c).
+size_t settings_count(void);
+const Option *settings_option(size_t i);
+void settings_add_option(const Option *o); // lives as long as the program
 
 // "ro,us,gb+pl" made of nothing but xkb names; NULL if it isn't.
 char *settings_layouts(GKeyFile *kf);
@@ -66,6 +68,7 @@ const Option *settings_find(const char *group, const char *key);
 
 // The loaded values (defaults filled in).
 GKeyFile *settings_load(void);
+void settings_fill(GKeyFile *kf); // the defaults of options added since
 gboolean settings_get_bool(GKeyFile *kf, const char *group, const char *key);
 int settings_get_int(GKeyFile *kf, const char *group, const char *key);
 double settings_get_double(GKeyFile *kf, const char *group, const char *key);
@@ -80,6 +83,11 @@ gboolean settings_sync_fhi(const char *id, const char *theme_path, GError **err)
 char *settings_generate_kdl(GKeyFile *kf);
 
 char *settings_dir(void);
+
+// ---- pages.c ----
+void pages_load(void); // finds the packages' pages; before settings_load
+// What each has for niri's config: a file of its own, that settings.kdl includes.
+void pages_kdl(GKeyFile *kf, void (*each)(const char *name, const char *kdl, gpointer data), gpointer data);
 
 // ---- idle.c ----
 // [idle] and [power] → swayidle's argv (NULL-terminated, g_strfreev it).

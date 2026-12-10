@@ -15,8 +15,7 @@ static GPtrArray *entries; // Entry*, every make_row row; they live as long as t
 
 static struct {
 	GtkStack *stack;
-	const SidebarPage *pages;
-	size_t n;
+	GArray *pages; // SidebarPage, in the order of the rows of `nav`
 	GtkWidget *entry;
 	GtkWidget *lists; // GtkStack: the page list / the results
 	GtkWidget *nav;
@@ -51,13 +50,17 @@ void sidebar_forget_row(GtkWidget *row) {
 	}
 }
 
+static const SidebarPage *page_at(int i) {
+	return &g_array_index(sb.pages, SidebarPage, i);
+}
+
 // The page a row is on; NULL if the row (or something it's in) isn't shown at the moment.
 static GtkWidget *page_of(GtkWidget *row) {
 	for (GtkWidget *w = row; w; w = gtk_widget_get_parent(w)) {
-		if (gtk_widget_get_parent(w) == GTK_WIDGET(sb.stack))
-			return w;
 		if (!gtk_widget_get_visible(w))
 			return NULL;
+		if (gtk_widget_get_parent(w) == GTK_WIDGET(sb.stack))
+			return w;
 	}
 	return NULL;
 }
@@ -148,9 +151,11 @@ static void on_search(GtkSearchEntry *entry, gpointer _) {
 
 	int n = 0;
 	// Pages, then settings whose name matches, then ones where the rest does.
-	for (size_t i = 0; i < sb.n; i++) {
-		GtkWidget *page = gtk_stack_get_child_by_name(sb.stack, sb.pages[i].page);
-		g_autofree char *text = g_strjoin(" ", page_title(page), sb.pages[i].keywords, NULL);
+	for (guint i = 0; i < sb.pages->len; i++) {
+		GtkWidget *page = gtk_stack_get_child_by_name(sb.stack, page_at(i)->page);
+		if (!gtk_widget_get_visible(page)) // a package that was removed
+			continue;
+		g_autofree char *text = g_strjoin(" ", page_title(page), page_at(i)->keywords, NULL);
 		if (has_words(words, text) && n++ < MAX_RESULTS)
 			add_result(page, NULL, page_title(page), NULL);
 	}
@@ -208,14 +213,14 @@ static gboolean on_find_key(GtkWidget *w, GVariant *args, gpointer _) {
 
 static void on_nav(GtkListBox *list, GtkListBoxRow *row, gpointer _) {
 	if (row)
-		gtk_stack_set_visible_child_name(sb.stack, sb.pages[gtk_list_box_row_get_index(row)].page);
+		gtk_stack_set_visible_child_name(sb.stack, page_at(gtk_list_box_row_get_index(row))->page);
 }
 
 // The stack went to another page by itself (search, LNOME_SETTINGS_PAGE).
 static void on_stack_page(GObject *stack, GParamSpec *ps, gpointer _) {
 	const char *name = gtk_stack_get_visible_child_name(sb.stack);
-	for (size_t i = 0; name && i < sb.n; i++)
-		if (!strcmp(sb.pages[i].page, name)) {
+	for (guint i = 0; name && i < sb.pages->len; i++)
+		if (!strcmp(page_at(i)->page, name)) {
 			GtkListBoxRow *row = gtk_list_box_get_row_at_index(GTK_LIST_BOX(sb.nav), (int)i);
 			if (row != gtk_list_box_get_selected_row(GTK_LIST_BOX(sb.nav)))
 				gtk_list_box_select_row(GTK_LIST_BOX(sb.nav), row);
@@ -223,8 +228,8 @@ static void on_stack_page(GObject *stack, GParamSpec *ps, gpointer _) {
 }
 
 static void nav_header(GtkListBoxRow *row, GtkListBoxRow *before, gpointer _) {
-	const SidebarPage *p = &sb.pages[gtk_list_box_row_get_index(row)];
-	if (before && !strcmp(p[-1].category, p->category)) {
+	const SidebarPage *p = page_at(gtk_list_box_row_get_index(row));
+	if (before && !strcmp(page_at(gtk_list_box_row_get_index(before))->category, p->category)) {
 		gtk_list_box_row_set_header(row, NULL);
 	} else if (!gtk_list_box_row_get_header(row)) {
 		GtkWidget *h = gtk_label_new(p->category);
@@ -242,10 +247,34 @@ static GtkWidget *scrolled(GtkWidget *child) {
 	return s;
 }
 
+static GtkWidget *nav_row(const SidebarPage *p) {
+	GtkWidget *h = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+	gtk_box_append(GTK_BOX(h), gtk_image_new_from_icon_name(p->icon));
+	gtk_box_append(GTK_BOX(h), gtk_label_new(page_title(gtk_stack_get_child_by_name(sb.stack, p->page))));
+	return h;
+}
+
+void sidebar_add(const SidebarPage *page) {
+	guint at = sb.pages->len;
+	for (guint i = 0; i < sb.pages->len; i++)
+		if (!strcmp(page_at(i)->category, page->category))
+			at = i + 1;
+	g_array_insert_val(sb.pages, at, *page);
+	gtk_list_box_insert(GTK_LIST_BOX(sb.nav), nav_row(page), (int)at);
+	gtk_list_box_invalidate_headers(GTK_LIST_BOX(sb.nav));
+}
+
+void sidebar_show(const char *page, gboolean show) {
+	for (guint i = 0; i < sb.pages->len; i++)
+		if (!strcmp(page_at(i)->page, page))
+			gtk_widget_set_visible(GTK_WIDGET(gtk_list_box_get_row_at_index(GTK_LIST_BOX(sb.nav), (int)i)), show);
+	gtk_list_box_invalidate_headers(GTK_LIST_BOX(sb.nav));
+}
+
 GtkWidget *sidebar_new(GtkWindow *window, GtkStack *stack, const SidebarPage *pages, size_t n) {
 	sb.stack = stack;
-	sb.pages = pages;
-	sb.n = n;
+	sb.pages = g_array_new(FALSE, FALSE, sizeof(SidebarPage));
+	g_array_append_vals(sb.pages, pages, n);
 
 	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	gtk_widget_add_css_class(box, "sidebar");
@@ -263,12 +292,8 @@ GtkWidget *sidebar_new(GtkWindow *window, GtkStack *stack, const SidebarPage *pa
 	sb.nav = gtk_list_box_new();
 	gtk_list_box_set_selection_mode(GTK_LIST_BOX(sb.nav), GTK_SELECTION_BROWSE);
 	gtk_widget_add_css_class(sb.nav, "navigation-sidebar");
-	for (size_t i = 0; i < n; i++) {
-		GtkWidget *h = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-		gtk_box_append(GTK_BOX(h), gtk_image_new_from_icon_name(pages[i].icon));
-		gtk_box_append(GTK_BOX(h), gtk_label_new(page_title(gtk_stack_get_child_by_name(stack, pages[i].page))));
-		gtk_list_box_append(GTK_LIST_BOX(sb.nav), h);
-	}
+	for (size_t i = 0; i < n; i++)
+		gtk_list_box_append(GTK_LIST_BOX(sb.nav), nav_row(&pages[i]));
 	gtk_list_box_set_header_func(GTK_LIST_BOX(sb.nav), nav_header, NULL, NULL);
 	g_signal_connect(sb.nav, "row-selected", G_CALLBACK(on_nav), NULL);
 	g_signal_connect(stack, "notify::visible-child-name", G_CALLBACK(on_stack_page), NULL);

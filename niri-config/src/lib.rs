@@ -462,10 +462,14 @@ where
 impl Config {
     // lnome: the built-in default is resources/lnome-config.kdl, not niri's default-config.kdl.
     pub fn load_default() -> Self {
-        let res = Config::parse(
-            Path::new("lnome-config.kdl"),
-            include_str!("../../resources/lnome-config.kdl"),
-        );
+        // lnome: it's what a session starts with when the user's config is broken, so it can't have
+        // the include of lnome Settings' file in it.
+        let text: String = include_str!("../../resources/lnome-config.kdl")
+            .lines()
+            .filter(|line| !line.starts_with("include "))
+            .flat_map(|line| [line, "\n"])
+            .collect();
+        let res = Config::parse(Path::new("lnome-config.kdl"), &text);
 
         // Includes in the default config can break its parsing at runtime.
         assert!(
