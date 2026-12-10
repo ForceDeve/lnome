@@ -1,7 +1,7 @@
-// The FileChooser portal. Opening files: FHI (`FHI --pick`), lnome's file manager. Saving, picking
-// folders, dialogs with extra options from the app, and anything without FHI: GTK's file chooser in
-// lnome's theme. Opens where the app says, else in the folder last used from that app
-// (~/.local/state/lnome/portal-folders.ini), else in Downloads or home.
+// The FileChooser portal: FHI (`FHI --pick`, 0.1.8 or later), lnome's file manager. Dialogs with extra
+// options from the app, and anything without FHI: GTK's file chooser in lnome's theme. Opens where the
+// app says, else in the folder last used from that app (~/.local/state/lnome/portal-folders.ini), else
+// in Downloads or home.
 #include "portal.h"
 
 #include <signal.h>
@@ -14,6 +14,7 @@ typedef struct {
 	gboolean open;    // OpenFile
 	gboolean save;    // SaveFile
 	gboolean multiple;
+	gboolean folder;    // a folder is picked: OpenFile with "directory", SaveFiles
 	GVariant *params;   // the call, for another try with GTK's chooser
 	GSubprocess *fhi;   // while FHI is asking
 } Chooser;
@@ -71,21 +72,26 @@ static GFile *free_child(GFile *dir, const char *name) {
 	return f;
 }
 
+// The file picked; with SaveFiles the folder, for each file's place in it.
+static void add_uris(GVariantBuilder *uris, GFile *f, Chooser *c) {
+	if (!c->names) {
+		g_autofree char *uri = g_file_get_uri(f);
+		g_variant_builder_add(uris, "s", uri);
+	}
+	for (char **n = c->names; n && *n; n++) {
+		g_autoptr(GFile) child = free_child(f, *n);
+		g_autofree char *uri = g_file_get_uri(child);
+		g_variant_builder_add(uris, "s", uri);
+	}
+}
+
 static GVariant *chooser_results(GtkFileChooser *fc, Chooser *c) {
 	GVariantBuilder uris, choices, out;
 	g_variant_builder_init(&uris, G_VARIANT_TYPE("as"));
 	g_autoptr(GListModel) files = gtk_file_chooser_get_files(fc);
 	for (guint i = 0; i < g_list_model_get_n_items(files); i++) {
 		g_autoptr(GFile) f = g_list_model_get_item(files, i);
-		if (!c->names) {
-			g_autofree char *uri = g_file_get_uri(f);
-			g_variant_builder_add(&uris, "s", uri);
-		}
-		for (char **n = c->names; n && *n; n++) {
-			g_autoptr(GFile) child = free_child(f, *n);
-			g_autofree char *uri = g_file_get_uri(child);
-			g_variant_builder_add(&uris, "s", uri);
-		}
+		add_uris(&uris, f, c);
 	}
 
 	g_variant_builder_init(&choices, G_VARIANT_TYPE("a(ss)"));
@@ -187,7 +193,18 @@ static void on_fhi_exit(GObject *p, GAsyncResult *res, gpointer data) {
 	request_unref(r);
 }
 
-// All it said: the files' paths, one per line. (It may stay around a little, finishing a copy.)
+// Is that an answer to what was asked?
+static gboolean good_path(Chooser *c, const char *path) {
+	if (*path != '/')
+		return FALSE;
+	if (c->save) {
+		g_autofree char *dir = g_path_get_dirname(path);
+		return g_file_test(dir, G_FILE_TEST_IS_DIR) && !g_file_test(path, G_FILE_TEST_IS_DIR);
+	}
+	return g_file_test(path, c->folder ? G_FILE_TEST_IS_DIR : G_FILE_TEST_EXISTS);
+}
+
+// All it said: the files' paths, each with a NUL after it. (It may stay around a little, finishing a copy.)
 static void on_fhi_said(GObject *out, GAsyncResult *res, gpointer data) {
 	Request *r = data;
 	Chooser *c = r->data;
@@ -199,21 +216,20 @@ static void on_fhi_said(GObject *out, GAsyncResult *res, gpointer data) {
 	g_autoptr(GBytes) bytes = g_memory_output_stream_steal_as_bytes(G_MEMORY_OUTPUT_STREAM(out));
 	gsize size = 0;
 	const char *text = g_bytes_get_data(bytes, &size);
-	g_autofree char *copy = g_strndup(text ? text : "", size);
-	g_auto(GStrv) lines = g_strsplit(copy, "\n", -1);
 
 	GVariantBuilder uris;
 	g_variant_builder_init(&uris, G_VARIANT_TYPE("as"));
 	guint n = 0;
-	for (char **l = lines; *l && (n == 0 || c->multiple); l++) {
-		if (**l != '/' || !g_file_test(*l, G_FILE_TEST_EXISTS))
+	const char *end = text ? text + size : NULL, *nul;
+	for (const char *path = text; path < end && (nul = memchr(path, 0, end - path)); path = nul + 1) {
+		if (!good_path(c, path) || (n > 0 && !c->multiple))
 			continue;
 		if (n++ == 0) {
-			g_autofree char *dir = g_path_get_dirname(*l);
+			g_autofree char *dir = c->names ? g_strdup(path) : g_path_get_dirname(path);
 			remember_folder(c->app_id, dir);
 		}
-		g_autofree char *uri = g_filename_to_uri(*l, NULL, NULL);
-		g_variant_builder_add(&uris, "s", uri);
+		g_autoptr(GFile) f = g_file_new_for_path(path);
+		add_uris(&uris, f, c);
 	}
 	if (n == 0) {
 		g_variant_builder_clear(&uris);
@@ -223,7 +239,8 @@ static void on_fhi_said(GObject *out, GAsyncResult *res, gpointer data) {
 	GVariantBuilder results;
 	g_variant_builder_init(&results, G_VARIANT_TYPE_VARDICT);
 	g_variant_builder_add(&results, "{sv}", "uris", g_variant_builder_end(&uris));
-	g_variant_builder_add(&results, "{sv}", "writable", g_variant_new_boolean(TRUE));
+	if (c->open)
+		g_variant_builder_add(&results, "{sv}", "writable", g_variant_new_boolean(TRUE));
 	request_finish(r, RESPONSE_OK, g_variant_builder_end(&results));
 	request_unref(r);
 }
@@ -235,23 +252,93 @@ static void stop_fhi(Request *r) {
 		g_subprocess_send_signal(c->fhi, SIGTERM);
 }
 
-static gboolean fhi_chooser(Request *r, GVariant *opts) {
+// A portal's filter as FHI's --filter has it: "Pictures|*.png image/jpeg".
+static char *fhi_filter(GVariant *filter) {
+	const char *name;
+	g_autoptr(GVariant) rules = NULL;
+	g_variant_get(filter, "(&s@a(us))", &name, &rules);
+	g_autoptr(GString) s = g_string_new(name);
+	g_string_append_c(s, '|');
+	gsize start = s->len;
+	for (gsize i = 0; i < g_variant_n_children(rules); i++) {
+		guint32 kind;
+		const char *pattern;
+		g_variant_get_child(rules, i, "(u&s)", &kind, &pattern);
+		// FHI tells types from names by the slash, which no name has.
+		if (!*pattern || (kind == 1) != (strchr(pattern, '/') != NULL))
+			continue;
+		if (s->len > start)
+			g_string_append_c(s, ' ');
+		gsize at = s->len;
+		g_string_append(s, pattern);
+		g_strdelimit(s->str + at, " ;|\t\n", '?'); // these separate patterns
+	}
+	if (s->len == start) // a rule FHI can't have: better too many files than none
+		g_string_append_c(s, '*');
+	return g_string_free(g_steal_pointer(&s), FALSE);
+}
+
+static void add_fhi_filters(GStrvBuilder *argv, GVariant *opts) {
+	g_autoptr(GVariant) filters = g_variant_lookup_value(opts, "filters", G_VARIANT_TYPE("a(sa(us))"));
+	g_autoptr(GVariant) current = g_variant_lookup_value(opts, "current_filter", G_VARIANT_TYPE("(sa(us))"));
+	// The first one is the one it starts with.
+	if (current) {
+		g_autofree char *f = fhi_filter(current);
+		g_strv_builder_add_many(argv, "--filter", f, NULL);
+	}
+	for (gsize i = 0; filters && i < g_variant_n_children(filters); i++) {
+		g_autoptr(GVariant) v = g_variant_get_child_value(filters, i);
+		if (current && g_variant_equal(v, current))
+			continue;
+		g_autofree char *f = fhi_filter(v);
+		g_strv_builder_add_many(argv, "--filter", f, NULL);
+	}
+}
+
+static const char *default_title(Chooser *c) {
+	return c->save ? "Save File" : c->folder ? "Select Folder" : c->multiple ? "Open Files" : "Open File";
+}
+
+static gboolean fhi_chooser(Request *r, const char *title, GVariant *opts) {
 	Chooser *c = r->data;
 	g_autofree char *fhi = g_find_program_in_path("FHI");
 	if (!fhi)
 		return FALSE;
-	g_autofree char *dir = start_folder(opts, c->app_id, FALSE);
-	const char *argv[6] = {fhi, "--pick"};
-	int n = 2;
-	if (c->multiple)
-		argv[n++] = "--multiple";
-	argv[n++] = "--";
-	argv[n++] = dir;
+	g_autofree char *dir = start_folder(opts, c->app_id, c->save);
+	g_autoptr(GStrvBuilder) b = g_strv_builder_new();
+	g_strv_builder_add_many(b, fhi, "--pick", "--print0", "--title", NULL);
+	if (!*title)
+		title = default_title(c);
+	g_autofree char *app = *c->app_id ? ui_app_name(c->app_id) : NULL;
+	g_autofree char *full = app ? g_strdup_printf("%s: %s", app, title) : g_strdup(title);
+	g_strv_builder_add(b, full);
+	if (c->multiple && !c->save)
+		g_strv_builder_add(b, "--multiple");
+	if (c->folder)
+		g_strv_builder_add(b, "--directory");
+	else
+		add_fhi_filters(b, opts);
+	if (c->save) {
+		const char *file = NULL, *name = NULL;
+		g_autofree char *base = NULL;
+		g_variant_lookup(opts, "current_name", "&s", &name);
+		if (g_variant_lookup(opts, "current_file", "^&ay", &file) && *file == '/') {
+			g_autofree char *parent = g_path_get_dirname(file);
+			if (g_file_test(parent, G_FILE_TEST_IS_DIR)) {
+				g_free(dir);
+				dir = g_steal_pointer(&parent);
+			}
+			base = g_path_get_basename(file);
+		}
+		g_strv_builder_add_many(b, "--save", name && *name ? name : base ? base : "", NULL);
+	}
+	g_strv_builder_add_many(b, "--", dir, NULL);
+	g_auto(GStrv) argv = g_strv_builder_end(b);
 	g_autoptr(GError) err = NULL;
 	g_autoptr(GSubprocessLauncher) l = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE);
 	g_subprocess_launcher_unsetenv(l, "GSK_RENDERER"); // main() sets these for our own windows
 	g_subprocess_launcher_unsetenv(l, "GTK_USE_PORTAL");
-	c->fhi = g_subprocess_launcher_spawnv(l, argv, &err);
+	c->fhi = g_subprocess_launcher_spawnv(l, (const char *const *)argv, &err);
 	if (!c->fhi) {
 		g_warning("%s", err->message);
 		return FALSE;
@@ -267,9 +354,9 @@ static gboolean fhi_chooser(Request *r, GVariant *opts) {
 // ---- starting -----------------------------------------------------------------------------------
 
 void chooser_call(const char *method, GVariant *params, GDBusMethodInvocation *inv) {
-	const char *handle, *app_id;
+	const char *handle, *app_id, *title;
 	g_autoptr(GVariant) opts = NULL;
-	g_variant_get(params, "(&o&s&s&s@a{sv})", &handle, &app_id, NULL, NULL, &opts);
+	g_variant_get(params, "(&o&s&s&s@a{sv})", &handle, &app_id, NULL, &title, &opts);
 	Request *r = request_new(inv, handle);
 	Chooser *c = g_new0(Chooser, 1);
 	c->app_id = g_strdup(app_id);
@@ -280,11 +367,19 @@ void chooser_call(const char *method, GVariant *params, GDBusMethodInvocation *i
 	r->data = c;
 	r->free_data = chooser_free;
 
-	gboolean directory = FALSE;
-	g_variant_lookup(opts, "directory", "b", &directory);
-	g_autoptr(GVariant) choices = g_variant_lookup_value(opts, "choices", G_VARIANT_TYPE("a(ssa(ss)s)"));
-	gboolean plain = c->open && !directory && !(choices && g_variant_n_children(choices));
-	if (!plain || !fhi_chooser(r, opts))
+	if (c->open)
+		g_variant_lookup(opts, "directory", "b", &c->folder);
+	if (!c->open && !c->save) {
+		c->folder = TRUE;
+		c->multiple = FALSE;
+		g_autoptr(GVariant) files = g_variant_lookup_value(opts, "files", G_VARIANT_TYPE("aay"));
+		c->names = files ? g_variant_dup_bytestring_array(files, NULL) : g_new0(char *, 1);
+	}
+	c->choices = g_variant_lookup_value(opts, "choices", G_VARIANT_TYPE("a(ssa(ss)s)"));
+
+	// FHI can't show an app's extra options.
+	gboolean plain = !c->choices || !g_variant_n_children(c->choices);
+	if (!plain || !fhi_chooser(r, title, opts))
 		gtk_chooser(r);
 }
 
@@ -298,16 +393,15 @@ static void gtk_chooser(Request *r) {
 		return;
 	}
 
-	gboolean multiple = c->multiple, directory = FALSE, modal = TRUE;
-	g_variant_lookup(opts, "directory", "b", &directory);
+	gboolean multiple = c->multiple, modal = TRUE;
 	g_variant_lookup(opts, "modal", "b", &modal);
 
-	gboolean save_one = c->save, folder = directory || (!c->open && !save_one);
+	gboolean save_one = c->save, folder = c->folder;
 
 	GtkFileChooserAction action = save_one ? GTK_FILE_CHOOSER_ACTION_SAVE
 		: folder ? GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER : GTK_FILE_CHOOSER_ACTION_OPEN;
 	if (!*title)
-		title = save_one ? "Save File" : folder ? "Select Folder" : multiple ? "Open Files" : "Open File";
+		title = default_title(c);
 	const char *accept = NULL;
 	if (!g_variant_lookup(opts, "accept_label", "&s", &accept) || !*accept)
 		accept = save_one ? "_Save" : folder ? "_Select" : "_Open";
@@ -332,7 +426,6 @@ static void gtk_chooser(Request *r) {
 	} else if (current) {
 		add_filter(fc, current, current);
 	}
-	c->choices = g_variant_lookup_value(opts, "choices", G_VARIANT_TYPE("a(ssa(ss)s)"));
 	for (gsize i = 0; c->choices && i < g_variant_n_children(c->choices); i++) {
 		g_autoptr(GVariant) v = g_variant_get_child_value(c->choices, i);
 		add_choice(fc, v);
@@ -349,11 +442,6 @@ static void gtk_chooser(Request *r) {
 		}
 		if (g_variant_lookup(opts, "current_name", "&s", &name) && *name)
 			gtk_file_chooser_set_current_name(fc, name);
-	} else if (!c->open) {
-		g_autoptr(GVariant) files = g_variant_lookup_value(opts, "files", G_VARIANT_TYPE("aay"));
-		c->names = files ? g_variant_dup_bytestring_array(files, NULL) : NULL;
-		if (!c->names)
-			c->names = g_new0(char *, 1);
 	}
 
 	g_signal_connect(d, "response", G_CALLBACK(on_response), r);

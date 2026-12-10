@@ -1,7 +1,7 @@
 // lnome-portal: lnome's backend for xdg-desktop-portal, the service sandboxed apps (Flatpak, Snap)
 // and browsers ask for things outside their sandbox. D-Bus starts it on demand.
 //   main.c     — the bus: interfaces, and requests that end with one answer
-//   chooser.c  — FileChooser: Open (asks FHI), Save, Select Folder
+//   chooser.c  — FileChooser: Open, Save, Select Folder (FHI asks)
 //   screen.c   — Screenshot and PickColor (niri does the work), Access (permission dialogs)
 //   settings.c — Settings: dark style and accent from lnome's theme, GNOME's desktop settings
 //   ui.c       — windows in lnome's theme

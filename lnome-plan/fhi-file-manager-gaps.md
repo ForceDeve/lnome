@@ -9,7 +9,6 @@ rename, new folder, undo. lnome uses it directly:
 
 ## Left
 
-- **Thumbnails**: not in FHI yet.
 - **Places** (USB drives, phones, network shares): written, not tested.
 
 ## For the distro
@@ -21,10 +20,8 @@ bus name: keep starting `FHI --service` at login if both are installed. Ship `gv
 
 ## File picking (2026-12-10)
 
-An app's "pick a file" request (the FileChooser portal's OpenFile) runs `FHI --pick` (`lnome-portal/chooser.c`).
-Still GTK's dialog: saving, picking a folder, requests with extra options, and any FHI without `--pick`.
-What FHI could add, so those move too and nothing is lost:
-- `--filter`: the app's file types (e.g. only pictures). Now every file can be picked.
-- `--save NAME` (ask before overwriting) and `--directory` (pick a folder).
-- `--title TEXT`: which app is asking; now always "Select a file".
-- `--print0`: file names with a line break in them can't be told apart now.
+An app asking for a file, a folder or a place to save gets `FHI --pick` (`lnome-portal/chooser.c`; needs FHI
+0.1.8: `--save`, `--directory`, `--filter`, `--title`, `--print0`). GTK's dialog stays for requests with the
+app's own extra options (a check box or drop-down in the dialog), and when FHI is missing, too old or crashes.
+Small things FHI doesn't tell: which of the file types was chosen last (an app saving in several formats can't
+know it; the name's extension says it usually).
