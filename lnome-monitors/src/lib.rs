@@ -26,6 +26,8 @@ pub struct MonitorConf {
     pub spec: Spec,
     /// Width, height, refresh rate (Hz).
     pub mode: Option<(u16, u16, f64)>,
+    /// Variable refresh rate (lnome's own addition to the format). `None`: not saved.
+    pub vrr: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +37,8 @@ pub struct Logical {
     pub scale: f64,
     pub transform: Transform,
     pub primary: bool,
+    /// Connected, but turned off (`<disabled>`): the fields above mean nothing.
+    pub off: bool,
     pub monitors: Vec<MonitorConf>,
 }
 
@@ -81,6 +85,14 @@ fn tag<'a>(s: &'a str, name: &str) -> Option<&'a str> {
     blocks(s, name).into_iter().next().map(str::trim)
 }
 
+fn parse_spec(spec: &str) -> Option<Spec> {
+    Some(Spec {
+        connector: tag(spec, "connector")?.to_owned(),
+        product: tag(spec, "product").unwrap_or_default().to_owned(),
+        serial: tag(spec, "serial").unwrap_or_default().to_owned(),
+    })
+}
+
 pub fn parse(xml: &str) -> Vec<Layout> {
     blocks(xml, "configuration")
         .into_iter()
@@ -113,12 +125,9 @@ pub fn parse(xml: &str) -> Vec<Layout> {
                                 ))
                             });
                             Some(MonitorConf {
-                                spec: Spec {
-                                    connector: tag(spec, "connector")?.to_owned(),
-                                    product: tag(spec, "product").unwrap_or_default().to_owned(),
-                                    serial: tag(spec, "serial").unwrap_or_default().to_owned(),
-                                },
+                                spec: parse_spec(spec)?,
                                 mode,
+                                vrr: tag(m, "vrr").map(|v| v == "yes"),
                             })
                         })
                         .collect();
@@ -128,9 +137,25 @@ pub fn parse(xml: &str) -> Vec<Layout> {
                         scale: tag(lm, "scale").and_then(|s| s.parse().ok()).unwrap_or(1.),
                         transform,
                         primary: tag(lm, "primary") == Some("yes"),
+                        off: false,
                         monitors,
                     })
                 })
+                .chain(blocks(conf, "disabled").into_iter().flat_map(|d| blocks(d, "monitorspec")).map(|spec| {
+                    Some(Logical {
+                        x: 0,
+                        y: 0,
+                        scale: 1.,
+                        transform: Transform::Normal,
+                        primary: false,
+                        off: true,
+                        monitors: vec![MonitorConf {
+                            spec: parse_spec(spec)?,
+                            mode: None,
+                            vrr: None,
+                        }],
+                    })
+                }))
                 .collect::<Option<Layout>>()
         })
         .collect()
@@ -159,6 +184,10 @@ pub type Placement<'a> = (String, &'a Logical, &'a MonitorConf);
 /// mirror yet).
 pub fn find<'a>(layouts: &'a [Layout], outputs: &HashMap<String, Output>) -> Option<Vec<Placement<'a>>> {
     'layouts: for layout in layouts {
+        // All of them off would leave nothing to undo it with.
+        if layout.iter().all(|l| l.off) {
+            continue;
+        }
         if layout.iter().any(|l| l.monitors.len() != 1) || layout.len() != outputs.len() {
             continue;
         }
@@ -183,7 +212,7 @@ pub fn find<'a>(layouts: &'a [Layout], outputs: &HashMap<String, Output>) -> Opt
 /// panel (mutter's default), else the top-left one.
 pub fn primary(layouts: &[Layout], outputs: &HashMap<String, Output>) -> Option<String> {
     if let Some(plan) = find(layouts, outputs) {
-        if let Some((name, _, _)) = plan.iter().find(|(_, l, _)| l.primary) {
+        if let Some((name, _, _)) = plan.iter().find(|(n, l, _)| l.primary && outputs[n].logical.is_some()) {
             return Some(name.clone());
         }
     }
@@ -264,6 +293,24 @@ mod tests {
         let outputs = HashMap::from([output("eDP-1", "0x0838", None, 0)]);
         let plan = find(&layouts, &outputs).unwrap();
         assert_eq!(plan[0].1.transform, Transform::_90);
+
+        // The laptop panel saved as off: still matches both monitors.
+        let off = parse(
+            "<configuration><logicalmonitor><x>0</x><y>0</y><scale>1</scale><primary>yes</primary>\
+             <monitor><monitorspec><connector>HDMI-1</connector><product>LF24T35</product><serial>H4ZN904635</serial></monitorspec>\
+             <vrr>yes</vrr></monitor></logicalmonitor>\
+             <disabled><monitorspec><connector>eDP-1</connector><product>0x0838</product><serial>0x0</serial></monitorspec></disabled>\
+             </configuration>",
+        );
+        let outputs = HashMap::from([
+            output("HDMI-A-1", "LF24T35", Some("H4ZN904635"), 1920),
+            output("eDP-1", "0x0838", None, 0),
+        ]);
+        let plan = find(&off, &outputs).unwrap();
+        for (name, logical, mc) in plan {
+            assert_eq!(logical.off, name == "eDP-1");
+            assert_eq!(mc.vrr, (name == "HDMI-A-1").then_some(true));
+        }
 
         // An unknown monitor: no saved layout; the laptop panel is the main display.
         let outputs = HashMap::from([output("DP-1", "OTHER", Some("1"), 0), output("eDP-1", "X", None, 1920)]);

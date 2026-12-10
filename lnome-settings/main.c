@@ -4,9 +4,10 @@
 //   lnome-settings --apply      write settings.ini (defaults filled in) and settings.kdl, then exit
 //   lnome-settings --run-idle   exec swayidle with the [idle] settings (spawned at login)
 //
-// Pages built from the options table (settings.c) plus Appearance (GNOME's own keys: dark
-// style, text size), Wallpaper (options + file, palette editor, cost) and GNOME Settings (links to its panels for what lnome keeps
-// from GNOME: Wi-Fi, sound, users, …). Every change is saved and applied immediately.
+// Pages built from the options table (settings.c) plus Appearance (themes, dark style, text size),
+// Wallpaper (the pictures folder, options, palette editor, cost), Displays (displays.c) and More
+// Settings (what still opens in GNOME Settings, until lnome has its own page for it). sidebar.c
+// lists and searches them. Every change is saved and applied immediately (Displays: on Apply).
 #define _GNU_SOURCE // memmem
 #include <gtk/gtk.h>
 #include <glib/gstdio.h>
@@ -17,6 +18,7 @@
 #include <unistd.h>
 
 #include "settings.h"
+#include "ui.h"
 #include "../lnome-common/theme.h"
 
 #define APP_ID "dev.lnome.Settings"
@@ -40,6 +42,10 @@ typedef struct {
 } RowDep;
 
 static App app;
+
+GtkWindow *ui_window(void) {
+	return app.window;
+}
 
 // ---- applying -------------------------------------------------------------------------------
 
@@ -119,7 +125,7 @@ static void validate(void) {
 	}
 }
 
-static void spawn_detached(const char *const *argv) {
+void spawn_detached(const char *const *argv) {
 	GError *err = NULL;
 	GSubprocessLauncher *l = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE);
 	GSubprocess *p = g_subprocess_launcher_spawnv(l, argv, &err);
@@ -325,7 +331,7 @@ static GdkRGBA parse_hex(const char *hex) {
 }
 
 /// A row: title (+ subtitle) on the left, `control` on the right.
-static GtkWidget *make_row(const char *title, const char *subtitle, GtkWidget *control) {
+GtkWidget *make_row(const char *title, const char *subtitle, GtkWidget *control) {
 	GtkWidget *row = gtk_list_box_row_new();
 	gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), FALSE);
 	GtkWidget *h = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
@@ -349,6 +355,7 @@ static GtkWidget *make_row(const char *title, const char *subtitle, GtkWidget *c
 		gtk_box_append(GTK_BOX(h), control);
 	}
 	gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), h);
+	sidebar_index_row(row, title, subtitle);
 	return row;
 }
 
@@ -418,14 +425,14 @@ static GtkWidget *option_row(const Option *o) {
 	return row;
 }
 
-static GtkWidget *new_list(void) {
+GtkWidget *new_list(void) {
 	GtkWidget *list = gtk_list_box_new();
 	gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_NONE);
 	gtk_widget_add_css_class(list, "lnome-list");
 	return list;
 }
 
-static GtkWidget *add_heading(GtkWidget *page, const char *text) {
+GtkWidget *add_heading(GtkWidget *page, const char *text) {
 	GtkWidget *h = gtk_label_new(text);
 	gtk_label_set_xalign(GTK_LABEL(h), 0);
 	gtk_widget_add_css_class(h, "lnome-heading");
@@ -439,8 +446,8 @@ static void track_section(GtkWidget *list, GtkWidget *heading) {
 	g_ptr_array_add(app.sections, list);
 }
 
-/// A scrollable page column, centred like GNOME Settings'.
-static GtkWidget *new_page(GtkWidget **column) {
+/// A scrollable page column, centred.
+GtkWidget *new_page(GtkWidget **column) {
 	GtkWidget *scroll = gtk_scrolled_window_new();
 	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
 	*column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -834,7 +841,7 @@ static void update_file_label(void) {
 		g_autofree char *base = g_path_get_basename(file);
 		gtk_label_set_text(GTK_LABEL(wp.file_label), base);
 	} else {
-		gtk_label_set_text(GTK_LABEL(wp.file_label), "GNOME's wallpaper");
+		gtk_label_set_text(GTK_LABEL(wp.file_label), "The system's default picture");
 	}
 }
 
@@ -852,12 +859,187 @@ static void set_wallpaper_file(const char *path) {
 	ensure_wallpaper();
 }
 
+// Wallpapers live in ~/.local/share/backgrounds, the folder other desktops use too. A picture
+// chosen from elsewhere is copied there; the page shows what's in it.
+#define THUMB_W 160
+#define THUMB_H 90
+
+static GtkWidget *gallery;
+static void gallery_fill(void);
+
+static char *wallpaper_dir(void) {
+	char *dir = g_build_filename(g_get_user_data_dir(), "backgrounds", NULL);
+	g_mkdir_with_parents(dir, 0755);
+	return dir;
+}
+
+static gboolean same_contents(GFile *a, GFile *b) {
+	g_autoptr(GFileInputStream) x = g_file_read(a, NULL, NULL), y = g_file_read(b, NULL, NULL);
+	if (!x || !y)
+		return FALSE;
+	enum { CHUNK = 1 << 16 };
+	g_autofree char *p = g_malloc(CHUNK), *q = g_malloc(CHUNK);
+	for (;;) {
+		gsize n, m;
+		if (!g_input_stream_read_all(G_INPUT_STREAM(x), p, CHUNK, &n, NULL, NULL)
+			|| !g_input_stream_read_all(G_INPUT_STREAM(y), q, CHUNK, &m, NULL, NULL) || n != m || memcmp(p, q, n))
+			return FALSE;
+		if (n < CHUNK)
+			return TRUE;
+	}
+}
+
+// In a thread: copies the picture into the folder under a free name; returns where it is.
+static void add_wallpaper_thread(GTask *task, gpointer src, gpointer data, GCancellable *c) {
+	g_autofree char *dir = wallpaper_dir();
+	g_autoptr(GFile) folder = g_file_new_for_path(dir);
+	GFile *file = data;
+	if (g_file_has_prefix(file, folder)) {
+		g_task_return_pointer(task, g_file_get_path(file), g_free);
+		return;
+	}
+	g_autofree char *base = g_file_get_basename(file);
+	char *dot = strrchr(base, '.');
+	g_autofree char *ext = g_strdup(dot && dot != base ? dot : "");
+	if (dot && dot != base)
+		*dot = '\0';
+	for (int n = 1;; n++) {
+		g_autofree char *name = n == 1 ? g_strconcat(base, ext, NULL) : g_strdup_printf("%s (%d)%s", base, n, ext);
+		g_autoptr(GFile) to = g_file_get_child(folder, name);
+		GError *err = NULL;
+		gboolean ok = g_file_copy(file, to, G_FILE_COPY_TARGET_DEFAULT_PERMS, NULL, NULL, NULL, &err);
+		if (!ok && g_error_matches(err, G_IO_ERROR, G_IO_ERROR_EXISTS)) {
+			g_clear_error(&err);
+			if (!same_contents(file, to))
+				continue;
+			ok = TRUE; // already added
+		}
+		if (ok)
+			g_task_return_pointer(task, g_file_get_path(to), g_free);
+		else
+			g_task_return_error(task, err);
+		return;
+	}
+}
+
+static void on_wallpaper_added(GObject *src, GAsyncResult *res, gpointer _) {
+	g_autoptr(GError) err = NULL;
+	g_autofree char *path = g_task_propagate_pointer(G_TASK(res), &err);
+	if (!path) { // a full disk, say: use it from where it is
+		g_autofree char *msg = g_strdup_printf("Couldn't copy the picture to the wallpaper folder: %s", err->message);
+		show_banner(msg, FALSE);
+		path = g_file_get_path(g_task_get_task_data(G_TASK(res)));
+	}
+	if (path)
+		set_wallpaper_file(path);
+	gallery_fill();
+}
+
+static void add_wallpaper(GFile *file) {
+	GTask *task = g_task_new(NULL, NULL, on_wallpaper_added, NULL);
+	g_task_set_task_data(task, g_object_ref(file), g_object_unref);
+	g_task_run_in_thread(task, add_wallpaper_thread);
+	g_object_unref(task);
+}
+
+static void thumb_thread(GTask *task, gpointer src, gpointer path, GCancellable *c) {
+	GError *err = NULL;
+	int w, h;
+	if (!gdk_pixbuf_get_file_info(path, &w, &h) || w < 1 || h < 1) {
+		g_task_return_pointer(task, NULL, NULL);
+		return;
+	}
+	// Twice the size (for scaled screens), filling the box; what sticks out is cut off.
+	double k = MAX(2.0 * THUMB_W / w, 2.0 * THUMB_H / h);
+	w = MAX((int)(w * k + 0.5), 2 * THUMB_W), h = MAX((int)(h * k + 0.5), 2 * THUMB_H);
+	g_autoptr(GdkPixbuf) pb = gdk_pixbuf_new_from_file_at_scale(path, w, h, FALSE, &err);
+	if (!pb) {
+		g_task_return_error(task, err);
+		return;
+	}
+	g_autoptr(GdkPixbuf) part = gdk_pixbuf_new_subpixbuf(pb, (w - 2 * THUMB_W) / 2, (h - 2 * THUMB_H) / 2, 2 * THUMB_W, 2 * THUMB_H);
+	g_task_return_pointer(task, gdk_pixbuf_copy(part), g_object_unref);
+}
+
+static void on_thumb(GObject *picture, GAsyncResult *res, gpointer _) {
+	g_autoptr(GdkPixbuf) pb = g_task_propagate_pointer(G_TASK(res), NULL);
+	if (!pb)
+		return; // a video: just its name
+	g_autoptr(GdkTexture) t = gdk_texture_new_for_pixbuf(pb);
+	gtk_picture_set_paintable(GTK_PICTURE(picture), GDK_PAINTABLE(t));
+}
+
+static void on_gallery_pick(GtkFlowBox *box, GtkFlowBoxChild *child, gpointer _) {
+	const char *path = g_object_get_data(G_OBJECT(child), "path");
+	if (path)
+		set_wallpaper_file(path);
+}
+
+static int by_name(gconstpointer a, gconstpointer b) {
+	return g_utf8_collate(*(char *const *)a, *(char *const *)b);
+}
+
+static void gallery_fill(void) {
+	GtkWidget *old;
+	while ((old = gtk_widget_get_first_child(gallery)))
+		gtk_flow_box_remove(GTK_FLOW_BOX(gallery), old);
+	g_autofree char *dir = wallpaper_dir();
+	g_autoptr(GDir) d = g_dir_open(dir, 0, NULL);
+	g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
+	const char *n;
+	while (d && (n = g_dir_read_name(d))) {
+		g_autofree char *type = g_content_type_guess(n, NULL, 0, NULL);
+		g_autofree char *mime = g_content_type_get_mime_type(type);
+		if (*n != '.' && mime && (g_str_has_prefix(mime, "image/") || g_str_has_prefix(mime, "video/")))
+			g_ptr_array_add(names, g_strdup(n));
+	}
+	g_ptr_array_sort(names, by_name);
+	for (guint i = 0; i < names->len; i++) {
+		char *path = g_build_filename(dir, names->pdata[i], NULL);
+		GtkWidget *pic = gtk_picture_new();
+		gtk_picture_set_can_shrink(GTK_PICTURE(pic), TRUE);
+		gtk_widget_set_size_request(pic, THUMB_W, THUMB_H);
+		gtk_widget_set_halign(pic, GTK_ALIGN_CENTER);
+		gtk_widget_set_overflow(pic, GTK_OVERFLOW_HIDDEN);
+		gtk_widget_add_css_class(pic, "lnome-thumb");
+		GtkWidget *label = gtk_label_new(names->pdata[i]);
+		gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_MIDDLE);
+		gtk_label_set_max_width_chars(GTK_LABEL(label), 18);
+		gtk_widget_add_css_class(label, "subtitle");
+		GtkWidget *v = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+		gtk_box_append(GTK_BOX(v), pic);
+		gtk_box_append(GTK_BOX(v), label);
+		GtkWidget *child = gtk_flow_box_child_new();
+		gtk_flow_box_child_set_child(GTK_FLOW_BOX_CHILD(child), v);
+		gtk_widget_set_tooltip_text(child, names->pdata[i]);
+		g_object_set_data_full(G_OBJECT(child), "path", path, g_free);
+		gtk_flow_box_append(GTK_FLOW_BOX(gallery), child);
+		GTask *task = g_task_new(pic, NULL, on_thumb, NULL);
+		g_task_set_task_data(task, g_strdup(path), g_free);
+		g_task_run_in_thread(task, thumb_thread);
+		g_object_unref(task);
+	}
+	if (!names->len) {
+		GtkWidget *none = gtk_label_new("No pictures yet: add one with \"Add a picture\" above");
+		gtk_widget_add_css_class(none, "dim-label");
+		gtk_flow_box_append(GTK_FLOW_BOX(gallery), none);
+	}
+}
+
+static void on_gallery_map(GtkWidget *w, gpointer _) {
+	gallery_fill(); // files may have come or gone
+}
+
+static void on_wallpaper_folder(GtkButton *b, gpointer _) {
+	g_autofree char *dir = wallpaper_dir();
+	const char *argv[] = {"xdg-open", dir, NULL};
+	spawn_detached(argv);
+}
+
 static void on_wallpaper_chosen(GtkNativeDialog *d, int response, gpointer _) {
 	if (response == GTK_RESPONSE_ACCEPT) {
 		g_autoptr(GFile) f = gtk_file_chooser_get_file(GTK_FILE_CHOOSER(d));
-		g_autofree char *path = g_file_get_path(f);
-		if (path)
-			set_wallpaper_file(path);
+		add_wallpaper(f);
 	}
 	g_object_unref(d);
 }
@@ -874,10 +1056,6 @@ static void on_choose_wallpaper(GtkButton *b, gpointer _) {
 	g_object_unref(f);
 	g_signal_connect(d, "response", G_CALLBACK(on_wallpaper_chosen), NULL);
 	gtk_native_dialog_show(GTK_NATIVE_DIALOG(d));
-}
-
-static void on_use_gnome_wallpaper(GtkButton *b, gpointer _) {
-	set_wallpaper_file(NULL);
 }
 
 // A process of ours by name (for niri: the session one).
@@ -1092,13 +1270,14 @@ static GtkWidget *wallpaper_page(void) {
 	GtkWidget *list = new_list();
 	gtk_box_append(GTK_BOX(column), list);
 	GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-	GtkWidget *choose = gtk_button_new_with_label("Choose…");
+	GtkWidget *choose = gtk_button_new_with_label("Add…");
 	g_signal_connect(choose, "clicked", G_CALLBACK(on_choose_wallpaper), NULL);
-	GtkWidget *gnome = gtk_button_new_with_label("Use GNOME's");
-	g_signal_connect(gnome, "clicked", G_CALLBACK(on_use_gnome_wallpaper), NULL);
-	gtk_box_append(GTK_BOX(buttons), gnome);
+	GtkWidget *folder = gtk_button_new_with_label("Open Folder");
+	g_signal_connect(folder, "clicked", G_CALLBACK(on_wallpaper_folder), NULL);
+	gtk_box_append(GTK_BOX(buttons), folder);
 	gtk_box_append(GTK_BOX(buttons), choose);
-	GtkWidget *row = make_row("Picture, animation or video", "PNG, JPEG, WebP, GIF, MP4, WebM, MKV…", buttons);
+	GtkWidget *row = make_row("Add a picture, animation or video",
+		"PNG, JPEG, WebP, GIF, MP4, WebM, MKV… Copied to your wallpaper folder", buttons);
 	gtk_list_box_append(GTK_LIST_BOX(list), row);
 	wp.file_label = gtk_label_new(NULL);
 	gtk_label_set_xalign(GTK_LABEL(wp.file_label), 0);
@@ -1106,6 +1285,17 @@ static GtkWidget *wallpaper_page(void) {
 	gtk_widget_add_css_class(wp.file_label, "dim-label");
 	gtk_list_box_append(GTK_LIST_BOX(list), make_row("Now showing", NULL, wp.file_label));
 	update_file_label();
+	gallery = gtk_flow_box_new();
+	gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(gallery), GTK_SELECTION_NONE);
+	gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(gallery), 2);
+	gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(gallery), 3);
+	gtk_flow_box_set_homogeneous(GTK_FLOW_BOX(gallery), TRUE);
+	g_signal_connect(gallery, "child-activated", G_CALLBACK(on_gallery_pick), NULL);
+	g_signal_connect(gallery, "map", G_CALLBACK(on_gallery_map), NULL);
+	GtkWidget *grow = gtk_list_box_row_new();
+	gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(grow), FALSE);
+	gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(grow), gallery);
+	gtk_list_box_append(GTK_LIST_BOX(list), grow);
 
 	options_into(column, "wallpaper");
 	palette_editor(column);
@@ -1204,7 +1394,7 @@ static GtkWidget *appearance_page(void) {
 	gtk_widget_set_valign(th.scheme, GTK_ALIGN_CENTER);
 	g_signal_connect(th.scheme, "notify::selected", G_CALLBACK(on_builder_color), NULL);
 	gtk_list_box_append(GTK_LIST_BOX(blist), make_row("Style",
-		"Dark or light apps to go with it (GNOME's dark style)", th.scheme));
+		"Whether apps are dark or light with it", th.scheme));
 	GtkWidget *del = gtk_button_new_with_label("Delete Theme");
 	gtk_widget_add_css_class(del, "destructive-action");
 	gtk_widget_set_valign(del, GTK_ALIGN_CENTER);
@@ -1220,7 +1410,7 @@ static GtkWidget *appearance_page(void) {
 	g_autofree char *scheme = g_settings_get_string(iface, "color-scheme");
 	gtk_switch_set_active(GTK_SWITCH(dark), !g_strcmp0(scheme, "prefer-dark"));
 	g_signal_connect(dark, "notify::active", G_CALLBACK(on_dark), iface);
-	gtk_list_box_append(GTK_LIST_BOX(list), make_row("Dark style", "Apps that follow GNOME's style switch to dark", dark));
+	gtk_list_box_append(GTK_LIST_BOX(list), make_row("Dark style", "Apps that can be dark or light use dark", dark));
 
 	GtkWidget *scale = gtk_spin_button_new_with_range(0.5, 3.0, 0.05);
 	gtk_spin_button_set_digits(GTK_SPIN_BUTTON(scale), 2);
@@ -1231,7 +1421,7 @@ static GtkWidget *appearance_page(void) {
 	return scroll;
 }
 
-// ---- GNOME Settings links -------------------------------------------------------------------
+// ---- More Settings: GNOME Settings' panels -------------------------------------------------------------------
 
 static void on_open_panel(GtkButton *b, gpointer panel) {
 	(void)b;
@@ -1239,12 +1429,11 @@ static void on_open_panel(GtkButton *b, gpointer panel) {
 	spawn_detached(argv);
 }
 
-static GtkWidget *gnome_page(void) {
+static GtkWidget *more_page(void) {
 	static const char *const panels[][3] = {
 		{"Connections", "wifi", "Wi-Fi"},
 		{"Connections", "network", "Network and VPN"},
 		{"Connections", "bluetooth", "Bluetooth"},
-		{"Devices", "display", "Displays"},
 		{"Devices", "sound", "Sound"},
 		{"Devices", "power", "Power"},
 		{"Devices", "keyboard", "Keyboard and shortcuts"},
@@ -1265,7 +1454,7 @@ static GtkWidget *gnome_page(void) {
 	};
 	GtkWidget *column;
 	GtkWidget *scroll = new_page(&column);
-	GtkWidget *note = gtk_label_new("These parts of GNOME work in lnome as they are, so they open in GNOME Settings.");
+	GtkWidget *note = gtk_label_new("These open in a window of their own.");
 	gtk_label_set_wrap(GTK_LABEL(note), TRUE);
 	gtk_label_set_xalign(GTK_LABEL(note), 0);
 	gtk_widget_add_css_class(note, "dim-label");
@@ -1280,7 +1469,7 @@ static GtkWidget *gnome_page(void) {
 			gtk_box_append(GTK_BOX(column), list);
 		}
 		GtkWidget *open = gtk_button_new_from_icon_name("adw-external-link-symbolic");
-		gtk_widget_set_tooltip_text(open, "Open in GNOME Settings");
+		gtk_widget_set_tooltip_text(open, "Open");
 		g_signal_connect(open, "clicked", G_CALLBACK(on_open_panel), (gpointer)panels[i][1]);
 		gtk_list_box_append(GTK_LIST_BOX(list), make_row(panels[i][2], NULL, open));
 	}
@@ -1301,7 +1490,29 @@ static const char CSS[] =
 	".lnome-list > row:last-child { border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
 	".subtitle { font-size: smaller; opacity: 0.65; }"
 	".lnome-banner { padding: 8px 16px; background-color: alpha(#e5a50a, 0.25); }"
-	"stacksidebar row { padding: 8px 10px; }";
+	".lnome-sidebar > entry { margin: 12px 12px 6px 12px; }"
+	".lnome-sidebar row { padding: 8px 10px; margin: 1px 8px; border-radius: 8px; }"
+	".lnome-category { font-size: smaller; font-weight: bold; opacity: 0.6; margin: 14px 20px 4px 20px; }"
+	".lnome-list > row { transition: background-color 400ms; }"
+	".lnome-list > row.lnome-found { background-color: alpha(@accent_bg_color, 0.35); }"
+	".lnome-thumb { border-radius: 8px; background-color: alpha(currentColor, 0.1); }"
+	".lnome-applybar { padding: 10px 16px; border-top: 1px solid alpha(currentColor, 0.12); }";
+
+// The sidebar: what's where.
+static const SidebarPage SIDEBAR[] = {
+	{"Aesthetics", "appearance", "preferences-desktop-appearance-symbolic", "theme colours dark light font look"},
+	{"Aesthetics", "wallpaper", "preferences-desktop-wallpaper-symbolic", "background picture video"},
+	{"Aesthetics", "style", "applications-graphics-symbolic", "pill shape material glass"},
+	{"Aesthetics", "cursor", "input-mouse-symbolic", "pointer mouse"},
+	{"Aesthetics", "animations", "media-playback-start-symbolic", "motion speed"},
+	{"Desktop", "windows", "focus-windows-symbolic", "focus ring border gaps"},
+	{"Desktop", "dock", "view-app-grid-symbolic", "launcher"},
+	{"Desktop", "topbar", "preferences-system-time-symbolic", "panel clock status notifications"},
+	{"System", "displays", "video-display-symbolic", "monitor screen resolution refresh rate scale orientation brightness"},
+	{"System", "idle", "system-lock-screen-symbolic", "screen off suspend sleep power"},
+	{"System", "recording", "media-record-symbolic", "video capture"},
+	{"System", "more", "preferences-system-symbolic", "wifi bluetooth sound users printers"},
+};
 
 static void add_page(GtkStack *stack, GtkWidget *page, const char *name, const char *title) {
 	gtk_stack_add_titled(stack, page, name, title);
@@ -1355,12 +1566,11 @@ static void build_window(GtkApplication *gapp) {
 	add_page(GTK_STACK(stack), wallpaper_page(), "wallpaper", "Wallpaper");
 	for (size_t i = 0; i < N_PAGES; i++)
 		add_page(GTK_STACK(stack), options_page(PAGES[i].group), PAGES[i].group, PAGES[i].title);
-	add_page(GTK_STACK(stack), gnome_page(), "gnome", "GNOME Settings");
+	add_page(GTK_STACK(stack), displays_page(), "displays", "Displays");
+	add_page(GTK_STACK(stack), more_page(), "more", "More Settings");
 	update_dependents();
 
-	GtkWidget *sidebar = gtk_stack_sidebar_new();
-	gtk_stack_sidebar_set_stack(GTK_STACK_SIDEBAR(sidebar), GTK_STACK(stack));
-	gtk_widget_set_size_request(sidebar, 210, -1);
+	GtkWidget *sidebar = sidebar_new(GTK_WINDOW(win), GTK_STACK(stack), SIDEBAR, G_N_ELEMENTS(SIDEBAR));
 
 	// Banner for problems (generated settings rejected, include missing).
 	app.banner = gtk_revealer_new();

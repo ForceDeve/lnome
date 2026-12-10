@@ -17,6 +17,10 @@ See section D for the items marked `[x]` that cannot simply be kept once mutter 
 
 ## A. Settings app — every GNOME Settings panel
 
+*Status 2026-12-10:* pages grouped in the sidebar (Aesthetics, Desktop, System) with a search over pages and rows
+(`lnome-settings/sidebar.c`). GNOME Settings' panels move in one at a time; what's left is linked from "More Settings".
+The text never compares itself with GNOME.
+
 *Status 2026-12-08:* **lnome Settings** v1 = `lnome-settings/` (C23 + GTK4, no Rust/Python). Source of truth
 `~/.config/lnome/settings.ini`; it generates `~/.config/lnome/settings.kdl`, which config.kdl includes **last**
 (`include optional=true "settings.kdl"`), and checks it with `niri validate` (banner on errors). One options table
@@ -42,7 +46,12 @@ dock side/size, the cost view.
     `LNOME_MONITOR_LAYOUT=0` = off). Main display ("primary"): from the saved layout,
     else the laptop panel; Settings shows and changes it (saved as `<primary>`); the dock and top bar live on it and move
     when it changes (lnome-shell watches `~/.config/lnome/`). Shared parsing: `lnome-monitors/` crate.
-    Still missing: mirroring, disabled monitors in saved layouts, night light.
+  - *Status 2026-12-10:* **lnome Settings → Displays** (`lnome-settings/displays.c`), same D-Bus interface: arrangement by
+    dragging (snaps; monitors always touch, never overlap), main display, on/off, resolution, refresh rate, scale,
+    orientation, variable refresh rate, laptop brightness; Apply, then "keep?" with 15 s to go back by itself. Saved
+    layouts now also remember turned-off monitors (`<disabled>`) and VRR (`<vrr>`, lnome's own), and lnome-shell applies
+    a layout only when the set of connected monitors changes. Still missing: mirroring, night light, external
+    monitors' brightness (DDC).
 - [r] **Night Light** — on/off, sunset-sunrise or manual schedule, temperature
 - [x] **Sound** — output/input device, volume, balance, input level meter, alert sound + volume, **per-app volume**, test speakers, over-amplification
 - [x] **Power** — power profile (power-profiles-daemon), dim screen, blank screen delay, auto suspend (AC/battery), power button action, show battery %, (newer GNOME: battery charge limit)
@@ -64,7 +73,8 @@ dock side/size, the cost view.
   or your own (editor in Settings, can start from the automatic one). ASCII is a real cheap path: decodes at one pixel
   per character, redraws only changed cells, damages only changed rows. Videos decoded small enough are pre-rendered
   once to `~/.local/state/lnome/wallpaper/` (VP8). Pauses when covered / on battery; still pictures stop the decoder.
-  Settings shows the measured CPU/memory cost. No file chosen = GNOME's wallpaper.
+  Settings shows the measured CPU/memory cost. Pictures live in `~/.local/share/backgrounds` (made if missing): adding
+  one copies it there, and the page shows the folder as a gallery. No file chosen = the desktop's default picture.
   On lnome's niri (private protocol `lnome_wallpaper_v1`, resources/lnome-wallpaper-v1.xml) the GPU does the
   last step: ASCII sends one texel per character cell + the font once and niri's shader draws the characters
   (text-mode style), pixel size / sharp send only the small picture and niri scales it with sharp pixels. Other

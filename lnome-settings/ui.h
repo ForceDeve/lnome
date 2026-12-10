@@ -1,0 +1,30 @@
+// lnome-settings: what the pages in their own files share with main.c and each other.
+#pragma once
+
+#include <gtk/gtk.h>
+
+// main.c
+GtkWindow *ui_window(void);
+void spawn_detached(const char *const *argv);
+// A row: title (+ subtitle, may be NULL) on the left, `control` (may be NULL) on the right. The
+// sidebar's search finds it by its texts.
+GtkWidget *make_row(const char *title, const char *subtitle, GtkWidget *control);
+GtkWidget *new_list(void);
+GtkWidget *add_heading(GtkWidget *page, const char *text);
+// A scrollable page; *column is where its headings and lists go.
+GtkWidget *new_page(GtkWidget **column);
+
+// displays.c
+GtkWidget *displays_page(void);
+
+// sidebar.c: the list of pages, grouped, with a search box over it.
+typedef struct {
+	const char *category; // pages of one category follow each other
+	const char *page;     // its name in the stack
+	const char *icon;
+	const char *keywords; // more words the search finds the page by
+} SidebarPage;
+
+GtkWidget *sidebar_new(GtkWindow *window, GtkStack *stack, const SidebarPage *pages, size_t n);
+// make_row tells the search about each row.
+void sidebar_index_row(GtkWidget *row, const char *title, const char *subtitle);

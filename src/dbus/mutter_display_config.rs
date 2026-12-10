@@ -92,6 +92,13 @@ impl DisplayConfig {
                 String::from("is-builtin"),
                 OwnedValue::from(is_laptop_panel),
             );
+            // lnome: for lnome Settings (mutter has no such property).
+            if output.vrr_supported {
+                properties.insert(
+                    String::from("lnome-vrr"),
+                    OwnedValue::from(output.vrr_enabled),
+                );
+            }
 
             let mut modes: Vec<Mode> = output
                 .modes
@@ -194,12 +201,17 @@ impl DisplayConfig {
                     "Mirroring is not yet supported".to_owned(),
                 ));
             }
-            for (connector, mode, _props) in requested_config.monitors {
-                if !current_conf.values().any(|o| o.name == connector) {
+            for (connector, mode, props) in requested_config.monitors {
+                let Some(current) = current_conf.values().find(|o| o.name == connector) else {
                     return Err(zbus::fdo::Error::Failed(format!(
                         "Connector '{connector}' not found",
                     )));
-                }
+                };
+                // lnome: as asked for, else as it is now.
+                let vrr = props
+                    .get("lnome-vrr")
+                    .and_then(|v| bool::try_from(v).ok())
+                    .unwrap_or(current.vrr_enabled);
                 new_conf.insert(
                     connector.clone(),
                     Some(niri_config::Output {
@@ -233,7 +245,8 @@ impl DisplayConfig {
                                 ))
                             })?,
                         }),
-                        // FIXME: VRR
+                        variable_refresh_rate: vrr
+                            .then_some(niri_config::Vrr { on_demand: false }),
                         ..Default::default()
                     }),
                 );
@@ -456,7 +469,36 @@ fn save_lnome_monitors_xml(
                 );
             }
         }
+        if out.vrr_supported {
+            let vrr = if o.variable_refresh_rate.is_some() {
+                "yes"
+            } else {
+                "no"
+            };
+            let _ = writeln!(conf, "        <vrr>{vrr}</vrr>");
+        }
         let _ = writeln!(conf, "      </monitor>\n    </logicalmonitor>");
+    }
+    // The ones turned off, as mutter writes them.
+    let mut off: Vec<_> = current
+        .values()
+        .filter(|out| !matches!(new_conf.get(&out.name), Some(Some(_))))
+        .collect();
+    off.sort_by(|a, b| a.name.cmp(&b.name));
+    if !off.is_empty() {
+        let _ = writeln!(conf, "    <disabled>");
+        for out in off {
+            let serial = out.serial.as_deref().unwrap_or("0x00000000");
+            let _ = writeln!(
+                conf,
+                "      <monitorspec>\n        <connector>{}</connector>\n        <vendor>{}</vendor>\n        <product>{}</product>\n        <serial>{}</serial>\n      </monitorspec>",
+                xml_escape(&out.name),
+                xml_escape(&out.make),
+                xml_escape(&out.model),
+                xml_escape(serial)
+            );
+        }
+        let _ = writeln!(conf, "    </disabled>");
     }
     conf.push_str("  </configuration>\n");
 

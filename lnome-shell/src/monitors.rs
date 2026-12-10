@@ -5,7 +5,7 @@
 
 use lnome_monitors::{find, load_layouts, primary};
 use niri_ipc::{
-    ConfiguredMode, ConfiguredPosition, ModeToSet, OutputAction, PositionToSet, Reply, Request, Response, ScaleToSet,
+    ConfiguredMode, ConfiguredPosition, ModeToSet, OutputAction, PositionToSet, Reply, Request, Response, ScaleToSet, VrrToSet,
 };
 use tracing::{debug, info, warn};
 
@@ -17,7 +17,9 @@ fn request(req: Request) -> anyhow::Result<Response> {
 }
 
 /// Applies the saved layout for the connected monitors, if there is one, and returns the
-/// connector name of the main display.
+/// connector name of the main display. Only when the set of connected monitors isn't the one it
+/// was last applied for: otherwise a monitor being turned off or on (Settings trying a layout out)
+/// would bring the saved layout back.
 pub fn apply_saved_layout(dry_run: bool) -> Option<String> {
     let outputs = match request(Request::Outputs) {
         Ok(Response::Outputs(o)) => o,
@@ -32,6 +34,16 @@ pub fn apply_saved_layout(dry_run: bool) -> Option<String> {
     if dry_run {
         println!("main display: {main:?}");
     }
+    let mut connected: Vec<String> = outputs.keys().cloned().collect();
+    connected.sort();
+    if !dry_run {
+        static APPLIED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let mut applied = APPLIED.lock().unwrap();
+        if *applied == connected {
+            return main;
+        }
+        *applied = connected;
+    }
     let Some(plan) = find(&layouts, &outputs) else {
         if dry_run {
             println!("no saved layout for the connected monitors");
@@ -42,6 +54,24 @@ pub fn apply_saved_layout(dry_run: bool) -> Option<String> {
     for (name, logical, mc) in plan {
         let out = &outputs[&name];
         let mut actions = Vec::new();
+        if logical.off {
+            if out.logical.is_some() {
+                actions.push(OutputAction::Off);
+            }
+            run(&name, actions, dry_run);
+            continue;
+        }
+        if out.logical.is_none() {
+            actions.push(OutputAction::On);
+        }
+        if let Some(vrr) = mc.vrr.filter(|v| out.vrr_supported && *v != out.vrr_enabled) {
+            actions.push(OutputAction::Vrr {
+                vrr: VrrToSet {
+                    vrr,
+                    on_demand: false,
+                },
+            });
+        }
         if let Some((width, height, rate)) = mc.mode {
             let current = out.current_mode.and_then(|i| out.modes.get(i));
             let same = current.is_some_and(|m| {
@@ -76,21 +106,25 @@ pub fn apply_saved_layout(dry_run: bool) -> Option<String> {
                 }),
             });
         }
-        if dry_run {
-            println!("{name}: {actions:?}");
-            continue;
-        }
-        if !actions.is_empty() {
-            info!("monitors: applying saved layout to {name}: {actions:?}");
-        }
-        for action in actions {
-            if let Err(err) = request(Request::Output {
-                output: name.clone(),
-                action,
-            }) {
-                warn!("monitors: {name}: {err:#}");
-            }
-        }
+        run(&name, actions, dry_run);
     }
     main
+}
+
+fn run(name: &str, actions: Vec<OutputAction>, dry_run: bool) {
+    if dry_run {
+        println!("{name}: {actions:?}");
+        return;
+    }
+    if !actions.is_empty() {
+        info!("monitors: applying saved layout to {name}: {actions:?}");
+    }
+    for action in actions {
+        if let Err(err) = request(Request::Output {
+            output: name.to_owned(),
+            action,
+        }) {
+            warn!("monitors: {name}: {err:#}");
+        }
+    }
 }
