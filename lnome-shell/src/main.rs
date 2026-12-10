@@ -9,6 +9,8 @@ mod apps;
 mod caffeine;
 mod cover;
 mod dock;
+mod greet;
+mod greetd;
 mod icons;
 mod ipc;
 mod lock;
@@ -17,6 +19,7 @@ mod monitors;
 mod notify;
 mod pam;
 mod quick;
+mod sessions;
 mod settings;
 mod sources;
 mod status;
@@ -177,6 +180,13 @@ fn main() -> anyhow::Result<()> {
     if args.get(1).map(String::as_str) == Some("--lock") {
         let daemonize = args.iter().any(|a| a == "-f" || a == "--daemonize");
         return lock::run(daemonize);
+    }
+    // The login screen, started by greetd (resources/greeter).
+    if args.get(1).map(String::as_str) == Some("--greet") {
+        if args.iter().any(|a| a == "--check") {
+            return Ok(()); // for the installer: yes, this lnome-shell has a login screen
+        }
+        return greet::run();
     }
     // Dev check of the PAM setup: reads a password from stdin, prints whether it's right.
     if args.get(1).map(String::as_str) == Some("--check-password") {

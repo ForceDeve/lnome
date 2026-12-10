@@ -211,6 +211,8 @@ pub struct Niri {
     pub event_loop: LoopHandle<'static, State>,
     pub scheduler: Scheduler<()>,
     pub stop_signal: LoopSignal,
+    /// lnome: where `publish_wallpaper` leaves stills for the login screen.
+    pub login_backgrounds: Option<PathBuf>,
     pub display_handle: DisplayHandle,
 
     /// Whether niri was run with `--session`
@@ -2582,6 +2584,7 @@ impl Niri {
             event_loop,
             scheduler,
             stop_signal,
+            login_backgrounds: None,
             socket_name,
             display_handle,
             is_session_instance,
@@ -6515,6 +6518,72 @@ impl Niri {
         }
     }
 
+    /// lnome: a small still of the wallpaper for the login screen (lnome-shell's `greet.rs`), in
+    /// `login_backgrounds` as `<uid>.rgba`; nothing if lnome's login screen isn't installed.
+    /// As `snapshot_wallpaper`, of the biggest screen. Waits for the file if `wait`.
+    pub fn publish_wallpaper(&mut self, renderer: &mut GlesRenderer, wait: bool) {
+        let Some(dir) = self.login_backgrounds.clone() else {
+            return;
+        };
+        let size = |o: &Output| o.current_mode().map(|m| m.size).unwrap_or_default();
+        let biggest = self.output_state.keys().max_by_key(|o| size(o).w * size(o).h).cloned();
+        let Some(output) = biggest else { return };
+        let size = output.current_transform().transform_size(size(&output));
+        if size.w < 1 || size.h < 1 {
+            return;
+        }
+        let scale = Scale::from(output.current_scale().fractional_scale());
+
+        let mut elements = Vec::new();
+        for for_backdrop in [false, true] {
+            let ctx = RenderCtx {
+                renderer: &mut *renderer,
+                target: RenderTarget::Output,
+                xray: None,
+            };
+            self.render_layer_normal(
+                ctx,
+                None,
+                &layer_map_for_output(&output),
+                Layer::Background,
+                XrayPos::default(),
+                for_backdrop,
+                &mut |elem| elements.push(elem),
+            );
+        }
+        if elements.is_empty() {
+            return;
+        }
+        let pixels = match render_to_vec(
+            renderer,
+            size,
+            scale,
+            Transform::Normal,
+            Fourcc::Abgr8888,
+            elements.iter().rev(),
+        ) {
+            Ok(pixels) => pixels,
+            Err(err) => return warn!("error reading the wallpaper: {err:?}"),
+        };
+        let save = move || {
+            let uid = unsafe { libc::getuid() };
+            let path = dir.join(format!("{uid}.rgba"));
+            if let Err(err) =
+                write_lock_background(&dir, &path, &pixels, size.w as usize, size.h as usize)
+            {
+                warn!("error saving {}: {err:?}", path.display());
+            }
+        };
+        if wait {
+            save();
+        } else if let Err(err) = std::thread::Builder::new()
+            .name("login-background".into())
+            .spawn(save)
+        {
+            warn!("error starting the login background thread: {err:?}");
+        }
+    }
+
     pub fn do_screen_transition(&mut self, renderer: &mut GlesRenderer, delay_ms: Option<u16>) {
         let _span = tracy_client::span!("Niri::do_screen_transition");
 
@@ -6849,7 +6918,10 @@ fn write_lock_background(
     }
     std::fs::create_dir_all(dir)?;
     let tmp = path.with_extension("rgba.new");
-    std::fs::write(&tmp, &out)?;
+    // The login screen's folder is everyone's: never write through something already there.
+    let _ = std::fs::remove_file(&tmp);
+    let mut file = std::fs::File::create_new(&tmp)?;
+    std::io::Write::write_all(&mut file, &out)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }

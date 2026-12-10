@@ -1,0 +1,32 @@
+// niri's settings for lnome's login screen. No key bindings at all: before anyone has logged in,
+// no key may start anything. (Ctrl+Alt+F3 and friends still work: they're built in.)
+//
+// The keyboard layout is the system's (niri asks systemd-localed).
+
+// When the login screen ends, for whatever reason, so does niri; lnome-greeter takes it from there.
+spawn-sh-at-startup "/usr/local/lib/lnome-greeter/lnome-shell --greet; exec /usr/local/lib/lnome-greeter/niri msg action quit --skip-confirmation"
+
+hotkey-overlay {
+    skip-at-startup
+}
+
+xwayland-satellite {
+    off
+}
+
+input {
+    keyboard {
+        numlock
+    }
+    touchpad {
+        tap
+    }
+}
+
+layout {
+    background-color "#1c1c22"
+}
+
+screenshot-path null
+
+binds {}

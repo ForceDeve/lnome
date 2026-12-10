@@ -1,0 +1,31 @@
+#!/bin/sh
+# lnome-greeter: what greetd runs, as its _greetd user, to let people log in: niri with lnome's
+# login screen in it. If that doesn't work, a plain text login on the same screen.
+
+DIR=/usr/local/lib/lnome-greeter
+CACHE=/var/cache/lnome-greeter
+
+# _greetd's own home isn't writable. Without a shader cache every start would compile them anew.
+HOME=$CACHE
+XDG_CACHE_HOME=$CACHE
+XDG_SESSION_TYPE=wayland
+__GL_SHADER_DISK_CACHE_PATH=$CACHE
+# lnome-login, for `lnome-shell --greet`.
+LNOME_GREET_LOGIN=$DIR/lnome-login
+export HOME XDG_CACHE_HOME XDG_SESSION_TYPE __GL_SHADER_DISK_CACHE_PATH LNOME_GREET_LOGIN
+unset WAYLAND_DISPLAY DISPLAY NIRI_SOCKET
+cd / || exit 1
+
+rm -f "$CACHE/ok"
+# With settings it can't read niri would use its defaults, which have keys that start programs.
+if "$DIR/niri" validate -c "$DIR/config.kdl" >/dev/null 2>&1; then
+    systemd-cat -t lnome-greeter "$DIR/niri" -c "$DIR/config.kdl"
+    # Somebody logged in: greetd starts their desktop once this ends.
+    [ -e "$CACHE/ok" ] && exit 0
+fi
+
+echo
+echo "lnome's login screen could not start (see: journalctl -t lnome-greeter)."
+echo "Log in here for a shell. Then: lnome-session starts lnome, startx starts X11."
+echo
+exec /usr/sbin/agreety --cmd "$DIR/lnome-login"

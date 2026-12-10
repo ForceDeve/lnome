@@ -1,0 +1,71 @@
+#!/bin/sh
+# lnome-login: runs as the person who logged in, started by greetd.
+#
+#   lnome-login wayland|x11 FILE   start the desktop of that .desktop file
+#   lnome-login                    a shell (the text login)
+
+# The command of a .desktop file: the Exec line without its field codes (%U and such).
+command_of() {
+    sed -n '/^\[Desktop Entry\]/,$ { s/^Exec[[:space:]]*=[[:space:]]*//p }' "$1" | head -n 1 | sed 's/ *%[a-zA-Z]//g'
+}
+
+case "$1" in
+"")
+    # From startx below, inside the X session: the desktop itself.
+    if [ -n "$LNOME_LOGIN_X" ]; then
+        file=$LNOME_LOGIN_X
+        unset LNOME_LOGIN_X
+        cmd=$(command_of "$file")
+        exec sh -c "exec $cmd"
+    fi
+    exec "${SHELL:-/bin/sh}" -l
+    ;;
+wayland | x11) ;;
+*)
+    echo "usage: lnome-login [wayland|x11 FILE]" >&2
+    exit 2
+    ;;
+esac
+
+file=$2
+cmd=$(command_of "$file")
+if [ -z "$cmd" ]; then
+    echo "lnome-login: no command in $file" >&2
+    exit 1
+fi
+
+# The login screen shows this person's wallpaper. lnome leaves its own there; for GNOME, its
+# picture, if it's a kind the login screen can show.
+pictures=/var/lib/lnome-greeter/backgrounds
+case ":$XDG_CURRENT_DESKTOP:" in
+*:lnome:*) ;;
+*:GNOME:*)
+    key=picture-uri
+    case "$(gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null)" in
+    *dark*) key=picture-uri-dark ;;
+    esac
+    uri=$(gsettings get org.gnome.desktop.background $key 2>/dev/null)
+    # 'file:///a%20b.jpg' -> /a b.jpg
+    path=$(printf '%s' "$uri" | sed "s/^'file:\/\///; s/'\$//; s/\\\\/\\\\\\\\/g; s/%\([0-9A-Fa-f][0-9A-Fa-f]\)/\\\\x\1/g")
+    path=$(/usr/bin/printf '%b' "$path")
+    case "$path" in
+    *.[jJ][pP][gG] | *.[jJ][pP][eE][gG] | *.[pP][nN][gG])
+        # (mktemp: the folder is everyone's, so nothing already there is written to.)
+        if [ -d "$pictures" ] && [ -f "$path" ] && new=$(mktemp "$pictures/.new.XXXXXXXX"); then
+            if ! { cp -- "$path" "$new" && chmod 644 "$new" && mv -fT -- "$new" "$pictures/$(id -u).img"; }; then
+                rm -f -- "$new"
+            fi
+        fi
+        ;;
+    esac
+    ;;
+esac
+
+if [ "$1" = x11 ]; then
+    # startx puts X on the terminal greetd gave us; Debian's Xsession does the rest. It calls
+    # this script again, inside X.
+    LNOME_LOGIN_X=$file
+    export LNOME_LOGIN_X
+    exec startx /etc/X11/Xsession "$0"
+fi
+exec systemd-cat -t "${XDG_SESSION_DESKTOP:-desktop}" sh -c "exec $cmd"

@@ -269,10 +269,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.niri.config_error_notification.show_created(path);
     }
 
+    // lnome: the login screen shows this wallpaper: as it is soon after logging in (in case the
+    // power goes), when the screen is locked, and at the end.
+    let login = env::var_os("LNOME_GREETER_BACKGROUNDS").map(PathBuf::from);
+    let login = login.or_else(|| cli.session.then(|| "/var/lib/lnome-greeter/backgrounds".into()));
+    state.niri.login_backgrounds = login.filter(|dir| dir.is_dir());
+    let soon = calloop::timer::Timer::from_duration(std::time::Duration::from_secs(20));
+    let _ = event_loop.handle().insert_source(soon, |_, _, state| {
+        state
+            .backend
+            .with_primary_renderer(|renderer| state.niri.publish_wallpaper(renderer, false));
+        calloop::timer::TimeoutAction::Drop
+    });
+
     // Run the compositor.
     event_loop
         .run(None, &mut state, |state| state.refresh_and_flush_clients())
         .unwrap();
+
+    state
+        .backend
+        .with_primary_renderer(|renderer| state.niri.publish_wallpaper(renderer, true));
 
     Ok(())
 }

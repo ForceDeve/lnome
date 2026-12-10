@@ -467,6 +467,7 @@ impl SessionLockHandler for State {
         if matches!(self.niri.lock_state, LockState::Unlocked) {
             self.backend.with_primary_renderer(|renderer| {
                 self.niri.snapshot_wallpaper(renderer);
+                self.niri.publish_wallpaper(renderer, false);
             });
         }
         self.niri.lock(confirmation);

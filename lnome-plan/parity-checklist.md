@@ -250,7 +250,18 @@ dock side/size, the cost view.
 - [r] Lid close action, low battery warning, **critical battery action** (hibernate/shutdown)
   - *Status 2026-12-10:* the warning is `lnome-dialogs/battery.c`: at the level set in Settings → Power (20 %), then
     critical ones at 10 % and 5 %; gone once plugged in. The last step is UPower's (its UPower.conf: at 2 %).
-- [r] Login manager — keep GDM or swap for a lighter greeter (greetd)?
+- [r] **Login screen** — *2026-12-11:* lnome's own instead of GDM's: `lnome-shell --greet` (`greet.rs`, `greetd.rs`,
+  `sessions.rs`) in a niri of its own without key bindings, run by Debian's **greetd**, which does the logging in.
+  `sudo scripts/install-greeter.sh` installs it (`--undo`: back to GDM, which stays installed). Looks like the lock
+  screen; behind it the chosen person's wallpaper, blurred: niri leaves a quarter-size still in
+  `/var/lib/lnome-greeter/backgrounds/<uid>.rgba` 20 s after the start, at each lock and at the end
+  (`publish_wallpaper`); for GNOME sessions `lnome-login` copies GNOME's picture (PNG/JPEG) to `<uid>.img`. The gear
+  lists every `.desktop` in wayland-sessions and xsessions (same-named ones once; hidden if there's only one desktop)
+  and remembers each person's choice; before that, GDM's. Any PAM question works (codes, messages), power menu,
+  several users (Left/Right/Tab, F10 = gear). If it can't start: text login (agreety); if greetd can't: GDM.
+  Tests: `LNOME_GREET_USERS`, `_DATA`, `_STATE`, `LNOME_GREETER_BACKGROUNDS`, a pretend greetd on `GREETD_SOCK`.
+  Known: GNOME can't lock its screen without GDM running. To do: the screens' layout and scale from the last
+  person's settings, choosing the keyboard layout, accessibility options, switching users without logging out.
 
 ### Dialogs the shell owns
 - [x] **polkit authentication dialog** (sudo-style GUI prompts — without it many apps silently fail) —

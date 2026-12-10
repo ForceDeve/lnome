@@ -296,13 +296,17 @@ fn wallpaper_snapshots(since: SystemTime) -> HashMap<String, Pixmap> {
 
 /// "LNBG", width, height (u32 LE), then premultiplied RGBA rows (niri's `write_lock_background`).
 fn load_snapshot(path: &std::path::Path) -> Option<Pixmap> {
-    let data = fs::read(path).ok()?;
+    parse_snapshot(&fs::read(path).ok()?)
+}
+
+pub(crate) fn parse_snapshot(data: &[u8]) -> Option<Pixmap> {
     if data.len() < 12 || &data[..4] != b"LNBG" {
         return None;
     }
     let w = u32::from_le_bytes(data[4..8].try_into().ok()?);
     let h = u32::from_le_bytes(data[8..12].try_into().ok()?);
-    let px = data.get(12..12 + (w as usize) * (h as usize) * 4)?.to_vec();
+    let len = (w as usize).checked_mul(h as usize)?.checked_mul(4)?.checked_add(12)?;
+    let px = data.get(12..len)?.to_vec();
     Pixmap::from_vec(px, tiny_skia::IntSize::from_wh(w, h)?)
 }
 
@@ -369,28 +373,31 @@ fn avatar_path() -> Option<PathBuf> {
 
 /// PNG or JPEG, by content.
 pub(crate) fn load_image(path: &std::path::Path) -> Option<Pixmap> {
-    let data = fs::read(path).ok()?;
-    let img = if data.starts_with(b"\x89PNG") {
-        Pixmap::decode_png(&data).ok()
-    } else if data.starts_with(&[0xFF, 0xD8]) {
-        use zune_jpeg::zune_core::colorspace::ColorSpace;
-        use zune_jpeg::zune_core::options::DecoderOptions;
-        let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
-        let mut dec = zune_jpeg::JpegDecoder::new_with_options(&data[..], opts);
-        let px = dec.decode().ok()?;
-        let (w, h) = dec.dimensions()?;
-        Pixmap::from_vec(px, IntSize::from_wh(w as u32, h as u32)?)
-    } else {
-        None
-    };
+    let img = decode_image(&fs::read(path).ok()?);
     if img.is_none() {
         warn!("cannot read image {path:?}");
     }
     img
 }
 
+pub(crate) fn decode_image(data: &[u8]) -> Option<Pixmap> {
+    if data.starts_with(b"\x89PNG") {
+        Pixmap::decode_png(data).ok()
+    } else if data.starts_with(&[0xFF, 0xD8]) {
+        use zune_jpeg::zune_core::colorspace::ColorSpace;
+        use zune_jpeg::zune_core::options::DecoderOptions;
+        let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
+        let mut dec = zune_jpeg::JpegDecoder::new_with_options(data, opts);
+        let px = dec.decode().ok()?;
+        let (w, h) = dec.dimensions()?;
+        Pixmap::from_vec(px, IntSize::from_wh(w as u32, h as u32)?)
+    } else {
+        None
+    }
+}
+
 /// Centre square crop.
-fn square(img: Pixmap) -> Pixmap {
+pub(crate) fn square(img: Pixmap) -> Pixmap {
     let (w, h) = (img.width(), img.height());
     let d = w.min(h);
     if w == h {
@@ -402,7 +409,7 @@ fn square(img: Pixmap) -> Pixmap {
 
 /// The wallpaper scaled to fill `w`×`h`, blurred and dimmed (GNOME's lock look). Blurring
 /// happens at 1/8 size, so it's cheap even for 4K.
-fn background(wallpaper: Option<&Pixmap>, w: u32, h: u32) -> Option<Pixmap> {
+pub(crate) fn background(wallpaper: Option<&Pixmap>, w: u32, h: u32) -> Option<Pixmap> {
     let mut out = Pixmap::new(w, h)?;
     let Some(wp) = wallpaper else {
         out.fill(Color::from_rgba8(28, 28, 34, 255));
@@ -725,7 +732,7 @@ impl Locker {
     }
 }
 
-fn blit(pm: &mut Pixmap, src: &Pixmap, x: f32, y: f32, s: f32) {
+pub(crate) fn blit(pm: &mut Pixmap, src: &Pixmap, x: f32, y: f32, s: f32) {
     let (x, y) = ((x * s).round() as i32, (y * s).round() as i32);
     pm.draw_pixmap(x, y, src.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
 }

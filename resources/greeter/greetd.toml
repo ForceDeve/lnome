@@ -1,0 +1,9 @@
+# lnome's login screen (scripts/install-greeter.sh). Debian's own settings are beside this file,
+# as config.toml.
+
+[terminal]
+vt = 7
+
+[default_session]
+command = "/usr/local/lib/lnome-greeter/lnome-greeter"
+user = "_greetd"
