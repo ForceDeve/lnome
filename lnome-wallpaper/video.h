@@ -3,6 +3,7 @@
 #pragma once
 
 #include <gst/gst.h>
+#include <stdint.h>
 
 typedef struct {
 	int w, h;       // display size (pixel aspect applied)
@@ -14,6 +15,9 @@ typedef struct {
 void video_set_hw_decode(gboolean on);
 
 // What the file is (runs a short discovery, up to 5 s).
+// The first frame, scaled to w x h, then the cw x ch part of it at x, y: 0xAARRGGBB pixels
+// (g_free), NULL if it can't be read. Waits for it.
+uint32_t *video_still(const char *uri, int w, int h, int x, int y, int cw, int ch);
 gboolean video_probe(const char *uri, MediaInfo *mi, GError **err);
 
 typedef struct Video Video;

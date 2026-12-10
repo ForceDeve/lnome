@@ -72,8 +72,10 @@ static const struct {
 	{"starfield", {NULL}},
 	{"plasma", {"sunset", "ocean", "neon", "candy"}},
 	{"meadow", {NULL}}, // any colour: meadow_grass
+	{"hands", {NULL}},
 };
 #define MEADOW 6
+#define HANDS 7
 
 static const struct {
 	const char *id;
@@ -83,17 +85,22 @@ static const struct {
 	{"autumn", 0xb8622e}, {"lavender", 0x8f7ad0}, {"pink", 0xd9789a}, {"silver", 0x9fb0a8},
 };
 
-// The grass's colour: one of the above, or "own" with the colour in meadow-own ("#rrggbb", maybe with an alpha).
+// "#rrggbb", maybe with an alpha.
+static uint32_t kf_color(GKeyFile *kf, const char *key, uint32_t def) {
+	g_autofree char *v = kf_str(kf, key, "");
+	g_autofree char *rgb = v[0] == '#' ? g_strndup(v + 1, 6) : g_strdup("");
+	char *end;
+	uint32_t c = (uint32_t)strtoul(rgb, &end, 16);
+	return *rgb && end == rgb + 6 ? c : def;
+}
+
+// The grass's colour: one of the above, or "own" with the colour in meadow-own.
 static uint32_t meadow_grass(GKeyFile *kf) {
 	g_autofree char *id = kf_str(kf, "meadow-grass", "green");
 	for (int i = 0; i < (int)G_N_ELEMENTS(GRASSES); i++)
 		if (!strcmp(id, GRASSES[i].id))
 			return GRASSES[i].color;
-	g_autofree char *own = kf_str(kf, "meadow-own", "#5f9a32");
-	g_autofree char *rgb = own[0] == '#' ? g_strndup(own + 1, 6) : g_strdup("");
-	char *end;
-	uint32_t c = (uint32_t)strtoul(rgb, &end, 16);
-	return end == rgb + 6 ? c : GRASSES[0].color;
+	return kf_color(kf, "meadow-own", GRASSES[0].color);
 }
 
 // Defaults match lnome-settings' table.
@@ -131,6 +138,11 @@ void config_load(Config *c) {
 	c->meadow_wind = kf_int(kf, "meadow-wind", 100, 0, 250);
 	c->meadow_clouds = kf_int(kf, "meadow-clouds", 100, 0, 175);
 	c->meadow_grass = meadow_grass(kf);
+	c->hands_angle = kf_int(kf, "hands-angle", 0, 0, 360);
+	c->hands_random = kf_bool(kf, "hands-random", FALSE);
+	g_autofree char *behind = kf_str(kf, "hands-background", "color");
+	c->hands_picture = !strcmp(behind, "picture");
+	c->hands_color = kf_color(kf, "hands-color", 0xc5c1b7);
 	c->bh_size = kf_int(kf, "bh-size", 100, 30, 300);
 	c->bh_x = kf_int(kf, "bh-x", 50, 0, 100);
 	c->bh_y = kf_int(kf, "bh-y", 50, 0, 100);
@@ -171,7 +183,9 @@ gboolean config_equal(const Config *a, const Config *b) {
 	return !g_strcmp0(a->file, b->file) && !g_strcmp0(a->generated, b->generated) && a->gen_variant == b->gen_variant &&
 	       a->gen_speed == b->gen_speed && a->gen_stars == b->gen_stars && a->gen_scale == b->gen_scale &&
 	       a->gen_drift == b->gen_drift && a->meadow_hour == b->meadow_hour && a->meadow_clock == b->meadow_clock &&
-	       a->meadow_wind == b->meadow_wind && a->meadow_clouds == b->meadow_clouds && a->meadow_grass == b->meadow_grass && a->bh_size == b->bh_size && a->bh_x == b->bh_x && a->bh_y == b->bh_y &&
+	       a->meadow_wind == b->meadow_wind && a->meadow_clouds == b->meadow_clouds && a->meadow_grass == b->meadow_grass &&
+	       a->hands_angle == b->hands_angle && a->hands_random == b->hands_random && a->hands_picture == b->hands_picture &&
+	       a->hands_color == b->hands_color && a->bh_size == b->bh_size && a->bh_x == b->bh_x && a->bh_y == b->bh_y &&
 	       a->bh_tilt == b->bh_tilt && a->fit == b->fit && a->style == b->style && a->resolution == b->resolution &&
 	       a->sharp == b->sharp && a->fps == b->fps && !g_strcmp0(a->palette, b->palette) && !g_strcmp0(a->palette_source, b->palette_source) &&
 	       a->colors == b->colors && !g_strcmp0(a->custom_palette, b->custom_palette) &&
@@ -270,6 +284,8 @@ static struct {
 	int bh_w, bh_h;
 	BhParams bh_params; // what bh_map was traced with
 	guint bh_gen;       // bumped on every reload: a trace that finishes late is dropped
+	char *hands_key, *hands_want; // what the hands' map has behind them: the one in bh_map, the one asked for
+	int hands_pw, hands_ph;       // that picture's size, 0 = none
 	gint64 gen_t0;      // monotonic µs at time 0
 } W;
 
@@ -621,9 +637,9 @@ static gboolean gen_on_gpu(void) {
 	return W.lw && W.lw_version >= 2;
 }
 
-// Ready to draw: the black hole once its map is traced; the others straight away.
+// Ready to draw: the black hole once its map is traced, the hands once they're read; the others straight away.
 static gboolean gen_ready(void) {
-	return W.cfg.gen_program && (W.cfg.gen_program != 1 || W.bh_map);
+	return W.cfg.gen_program && ((W.cfg.gen_program != 1 && W.cfg.gen_program != HANDS) || W.bh_map || (W.cfg.gen_program == HANDS && !gen_on_gpu()));
 }
 
 static void gen_layout(int pw, int ph, int *cols, int *rows, int *ox, int *oy) {
@@ -649,7 +665,8 @@ static gboolean draw_generated_gpu(Output *o, int pw, int ph) {
 	gboolean dither = W.cfg.style == STYLE_DITHER && W.pal;
 	const uint32_t *pal = NULL;
 	int npal = (dither || (ascii && !g_strcmp0(W.cfg.ascii_color, "palette"))) && W.pal ? palette_colors(W.pal, &pal) : 0;
-	int map_w = W.cfg.gen_program == 1 ? W.bh_w : 0, map_h = W.cfg.gen_program == 1 ? W.bh_h : 0;
+	gboolean map = W.bh_map && (W.cfg.gen_program == 1 || W.cfg.gen_program == HANDS);
+	int map_w = map ? W.bh_w : 0, map_h = map ? W.bh_h : 0;
 	int cw = ascii ? ascii_cell_w(W.ascii) : 0, ch = ascii ? ascii_cell_h(W.ascii) : 0;
 	int nglyph = ascii ? ascii_glyph_count(W.ascii) : 0;
 	int w = MAX(MAX(map_w, GEN_PALETTE_AT + npal), MAX(nglyph * cw, GEN_HEADER));
@@ -699,6 +716,14 @@ static gboolean draw_generated_gpu(Output *o, int pw, int ph) {
 			vals[7] = (uint32_t)W.cfg.gen_speed * 1000;
 			vals[8] = (uint32_t)W.cfg.meadow_clouds * 10;
 			vals[10] = W.cfg.meadow_grass;
+		}
+		if (W.cfg.gen_program == HANDS) {
+			vals[5] = (uint32_t)W.cfg.hands_angle * 1000;
+			vals[6] = W.cfg.hands_random ? 1000 : 0;
+			vals[7] = (uint32_t)W.cfg.gen_speed * 1000;
+			vals[9] = (uint32_t)W.hands_ph * 1000;
+			vals[11] = (uint32_t)W.hands_pw * 1000;
+			vals[10] = W.cfg.hands_color;
 		}
 		for (int i = 0; i < GEN_HEADER; i++)
 			hdr[i] = vals[i] | 0xff000000;
@@ -1479,6 +1504,22 @@ static Palette *meadow_palette(void) {
 	return palette_new(c, G_N_ELEMENTS(c));
 }
 
+// Skin, and what's behind it.
+static Palette *hands_palette(void) {
+	if (W.cfg.hands_picture)
+		return palette_preset("rgb64");
+	uint32_t c[] = {0x2a1512, 0x4a2720, 0x6d3d30, 0x8f543f, 0xb26d52, 0xd08a69, 0xe6a884, 0xf2c5a2, 0xfbe2c8, 0xffffff,
+		W.cfg.hands_color};
+	return palette_new(c, G_N_ELEMENTS(c));
+}
+
+static void hands_forget(void) {
+	if (W.hands_key)
+		g_clear_pointer(&W.bh_map, g_free);
+	g_clear_pointer(&W.hands_key, g_free);
+	g_clear_pointer(&W.hands_want, g_free);
+}
+
 // Built from the picture, for generated wallpapers: a palette chosen for each.
 static Palette *gen_auto_palette(void) {
 	static const uint32_t bh[] = {0x000000, 0x0b0604, 0x1d0d06, 0x34160a, 0x52200c, 0x75300f, 0x9a4312, 0xbd5a18,
@@ -1495,6 +1536,7 @@ static Palette *gen_auto_palette(void) {
 	case 3: return palette_new(nebula, G_N_ELEMENTS(nebula));
 	case 4: return palette_new(stars, G_N_ELEMENTS(stars));
 	case MEADOW: return meadow_palette();
+	case HANDS: return hands_palette();
 	default: return palette_preset("pico8");
 	}
 }
@@ -1516,14 +1558,122 @@ static void gen_setup_style(int pw) {
 		W.pal = gen_auto_palette();
 }
 
+// The hands (resources/hands.png), and maybe the picture behind them above: read in a thread,
+// into one map of w x h premultiplied pixels.
+#define HANDS_W 1370
+#define HANDS_H 1034
+
+typedef struct {
+	char *key, *uri; // the picture, NULL = none
+	int pw, ph;      // its size here: the screen's
+	int w, h;
+	uint32_t *px;
+} HandsMap;
+
+static gboolean hands_read(gpointer data) {
+	HandsMap *t = data;
+	if (t->px && !g_strcmp0(t->key, W.hands_want) && W.cfg.gen_program == HANDS) {
+		g_free(W.bh_map);
+		W.bh_map = g_steal_pointer(&t->px), W.bh_w = t->w, W.bh_h = t->h;
+		W.hands_pw = t->uri ? t->pw : 0, W.hands_ph = t->uri ? t->ph : 0;
+		g_free(W.hands_key);
+		W.hands_key = g_strdup(t->key);
+		W.bh_gen++; // sent again, with it
+		gen_go();
+	}
+	g_free(t->px);
+	g_free(t->key);
+	g_free(t->uri);
+	g_free(t);
+	return G_SOURCE_REMOVE;
+}
+
+static char *hands_file(void) {
+	g_autofree char *exe = g_file_read_link("/proc/self/exe", NULL);
+	g_autofree char *bin = g_path_get_dirname(exe ? exe : "/usr/bin/x");
+	g_autofree char *prefix = g_path_get_dirname(bin);
+	char *f = g_build_filename(prefix, "share/lnome/hands.png", NULL);
+	if (g_file_test(f, G_FILE_TEST_EXISTS))
+		return f;
+	g_free(f);
+	return g_strdup(LNOME_RESOURCES "/hands.png"); // run from where it was built
+}
+
+static gpointer hands_thread(gpointer data) {
+	HandsMap *t = data;
+	uint32_t *behind = NULL;
+	if (t->uri) {
+		GError *err = NULL;
+		MediaInfo mi;
+		if (video_probe(t->uri, &mi, &err)) {
+			double s = MAX((double)t->pw / mi.w, (double)t->ph / mi.h);
+			int sw = MAX((int)lround(mi.w * s), t->pw), sh = MAX((int)lround(mi.h * s), t->ph);
+			behind = video_still(t->uri, sw, sh, (sw - t->pw) / 2, (sh - t->ph) / 2, t->pw, t->ph);
+		}
+		if (!behind) {
+			g_warning("%s: %s", t->uri, err ? err->message : "can't read it");
+			g_clear_pointer(&t->uri, g_free); // the colour, then
+		}
+		g_clear_error(&err);
+	}
+	g_autofree char *file = hands_file();
+	g_autofree char *uri = g_filename_to_uri(file, NULL, NULL);
+	uint32_t *hands = uri ? video_still(uri, HANDS_W, HANDS_H, 0, 0, HANDS_W, HANDS_H) : NULL;
+	if (hands) {
+		int top = behind ? t->ph : 0;
+		t->w = MAX(HANDS_W, behind ? t->pw : 0), t->h = top + HANDS_H;
+		t->px = g_new0(uint32_t, (gsize)t->w * t->h);
+		for (int y = 0; y < top; y++)
+			for (int x = 0; x < t->pw; x++)
+				t->px[(gsize)y * t->w + x] = behind[(gsize)y * t->pw + x] | 0xff000000;
+		for (int y = 0; y < HANDS_H; y++)
+			for (int x = 0; x < HANDS_W; x++) {
+				uint32_t c = hands[(gsize)y * HANDS_W + x], a = c >> 24;
+				uint32_t r = (c >> 16 & 255) * a / 255, g = (c >> 8 & 255) * a / 255, b = (c & 255) * a / 255;
+				t->px[(gsize)(top + y) * t->w + x] = a << 24 | r << 16 | g << 8 | b;
+			}
+	} else {
+		g_warning("%s: can't read it", file);
+	}
+	g_free(hands);
+	g_free(behind);
+	g_idle_add(hands_read, t);
+	return NULL;
+}
+
+static void hands_start(int w, int h) {
+	g_autofree char *uri = NULL;
+	if (W.cfg.hands_picture)
+		uri = W.cfg.file && g_file_test(W.cfg.file, G_FILE_TEST_IS_REGULAR) ? g_filename_to_uri(W.cfg.file, NULL, NULL) : gnome_uri();
+	g_autofree char *key = uri ? g_strdup_printf("%dx%d %s", w, h, uri) : g_strdup("plain");
+	if (W.bh_map && !g_strcmp0(key, W.hands_key))
+		return;
+	hands_forget();
+	g_clear_pointer(&W.bh_map, g_free);
+	W.hands_want = g_strdup(key);
+	HandsMap *t = g_new0(HandsMap, 1);
+	t->key = g_steal_pointer(&key), t->uri = g_steal_pointer(&uri), t->pw = w, t->ph = h;
+	g_thread_unref(g_thread_new("lnome-hands", hands_thread, t));
+	draw_dirty(); // black meanwhile
+}
+
 static void start_generated(Output *p) {
 	int pw, ph;
 	phys_size(p, &pw, &ph);
 	W.gen_t0 = g_get_monotonic_time();
 	W.bh_gen++;
 	gen_setup_style(pw);
+	gboolean hands = W.cfg.gen_program == HANDS && gen_on_gpu();
+	if (!hands)
+		hands_forget();
 	if (W.cfg.gen_program != 1) {
-		g_clear_pointer(&W.bh_map, g_free);
+		if (hands) {
+			hands_start(pw, ph);
+			if (!W.bh_map)
+				return; // hands_read goes on
+		} else {
+			g_clear_pointer(&W.bh_map, g_free);
+		}
 		gen_go();
 		return;
 	}
@@ -1552,6 +1702,7 @@ static gboolean reload(gpointer _) {
 		start_generated(p);
 		return G_SOURCE_REMOVE;
 	}
+	hands_forget();
 	g_clear_pointer(&W.bh_map, g_free);
 	W.bh_gen++;
 	video_set_hw_decode(W.cfg.hw_decode);

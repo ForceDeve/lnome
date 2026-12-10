@@ -897,9 +897,14 @@ static void update_file_label(void) {
 }
 
 static void set_wallpaper_file(const char *path) {
-	g_key_file_set_string(app.kf, "wallpaper", "generated", "none");
-	if (generated_dd)
-		gtk_drop_down_set_selected(GTK_DROP_DOWN(generated_dd), 0);
+	g_autofree char *gen = settings_get_string(app.kf, "wallpaper", "generated");
+	g_autofree char *behind = settings_get_string(app.kf, "wallpaper", "hands-background");
+	// Behind the hands, it doesn't replace them.
+	if (g_strcmp0(gen, "hands") || g_strcmp0(behind, "picture")) {
+		g_key_file_set_string(app.kf, "wallpaper", "generated", "none");
+		if (generated_dd)
+			gtk_drop_down_set_selected(GTK_DROP_DOWN(generated_dd), 0);
+	}
 	update_dependents();
 	if (path)
 		g_key_file_set_string(app.kf, "wallpaper", "file", path);

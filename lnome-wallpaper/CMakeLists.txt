@@ -33,6 +33,8 @@ endforeach()
 
 add_executable(lnome-wallpaper main.c video.c effects.c blackhole.c ${PROTO_SRCS})
 target_include_directories(lnome-wallpaper PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+target_compile_definitions(lnome-wallpaper PRIVATE LNOME_RESOURCES="${CMAKE_CURRENT_SOURCE_DIR}/../resources")
 target_compile_options(lnome-wallpaper PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_link_libraries(lnome-wallpaper PRIVATE PkgConfig::DEPS m)
 install(TARGETS lnome-wallpaper RUNTIME DESTINATION bin)
+install(FILES ../resources/hands.png DESTINATION share/lnome)

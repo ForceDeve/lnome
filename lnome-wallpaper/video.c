@@ -52,12 +52,48 @@ gboolean video_probe(const char *uri, MediaInfo *mi, GError **err) {
 			w = (int)((gint64)w * pn / pd);
 		mi->w = MAX(w, 1), mi->h = MAX(h, 1);
 		mi->image = gst_discoverer_video_info_is_image(vi);
-	} else {
+	} else if (!err || !*err) {
 		g_set_error(err, GST_STREAM_ERROR, GST_STREAM_ERROR_WRONG_TYPE, "no picture in this file");
 	}
 	gst_discoverer_stream_info_list_free(streams);
 	gst_discoverer_info_unref(info);
 	return ok;
+}
+
+uint32_t *video_still(const char *uri, int w, int h, int x, int y, int cw, int ch) {
+	GstElement *pipe = gst_parse_launch("uridecodebin name=in ! videoconvert ! videoscale method=lanczos add-borders=false ! "
+					    "capsfilter name=size ! appsink name=sink sync=false max-buffers=1", NULL);
+	if (!pipe)
+		return NULL;
+	g_autoptr(GstElement) in = gst_bin_get_by_name(GST_BIN(pipe), "in"), size = gst_bin_get_by_name(GST_BIN(pipe), "size"),
+			      sink = gst_bin_get_by_name(GST_BIN(pipe), "sink");
+	GstCaps *caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "BGRA", "width", G_TYPE_INT, w, "height",
+		G_TYPE_INT, h, "pixel-aspect-ratio", GST_TYPE_FRACTION, 1, 1, NULL);
+	g_object_set(in, "uri", uri, NULL);
+	g_object_set(size, "caps", caps, NULL);
+	gst_caps_unref(caps);
+	gst_element_set_state(pipe, GST_STATE_PAUSED);
+	GstSample *s = gst_app_sink_try_pull_preroll(GST_APP_SINK(sink), 10 * GST_SECOND);
+	uint32_t *out = NULL;
+	GstVideoInfo vi;
+	GstMapInfo map;
+	if (s && gst_video_info_from_caps(&vi, gst_sample_get_caps(s)) && gst_buffer_map(gst_sample_get_buffer(s), &map, GST_MAP_READ)) {
+		gsize stride = (gsize)GST_VIDEO_INFO_PLANE_STRIDE(&vi, 0);
+		if (x >= 0 && y >= 0 && x + cw <= w && y + ch <= h && map.size >= stride * (gsize)h) {
+			out = g_new(uint32_t, (gsize)cw * ch);
+			for (int j = 0; j < ch; j++) {
+				const uint32_t *row = (const uint32_t *)(map.data + (gsize)(y + j) * stride) + x;
+				for (int i = 0; i < cw; i++)
+					out[(gsize)j * cw + i] = row[i];
+			}
+		}
+		gst_buffer_unmap(gst_sample_get_buffer(s), &map);
+	}
+	if (s)
+		gst_sample_unref(s);
+	gst_element_set_state(pipe, GST_STATE_NULL);
+	gst_object_unref(pipe);
+	return out;
 }
 
 static GstFlowReturn on_new_sample(GstAppSink *sink, gpointer data) {

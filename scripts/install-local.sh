@@ -93,6 +93,7 @@ echo "==> lnome-wallpaper (C): pictures, animations and videos; normal, dithered
 cmake -S "$REPO/lnome-wallpaper" -B "$TARGET/lnome-wallpaper" -G Ninja >/dev/null
 ninja -C "$TARGET/lnome-wallpaper"
 install -m755 "$TARGET/lnome-wallpaper/lnome-wallpaper" "$BIN/.lnome-wallpaper.new" && mv -f "$BIN/.lnome-wallpaper.new" "$BIN/lnome-wallpaper"
+mkdir -p "$(dirname "$BIN")/share/lnome" && install -m644 "$REPO/resources/hands.png" "$(dirname "$BIN")/share/lnome/"
 
 echo "==> systemd user units in $UNITS"
 install -m644 "$REPO/resources/lnome.service" "$REPO/resources/lnome-shutdown.target" \

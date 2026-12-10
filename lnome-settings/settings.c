@@ -113,7 +113,15 @@ static const Option OPTIONS[] = {
 	 "Instead of the picture above. Drawn by the graphics card: almost no CPU, and always moving (kind to "
 	 "OLED screens). Works with the styles below", NULL, "Generated", NULL,
 	 "none=Off (show the picture above)|blackhole=Black hole|aurora=Aurora|nebula=Nebula|starfield=Starfield|"
-	 "plasma=Plasma|meadow=Grassy field"},
+	 "plasma=Plasma|meadow=Grassy field|hands=Creation of Adam"},
+	{"wallpaper", "hands-random", OPT_BOOL, "false", 0, 0, 0, "Random angle",
+	 "The hands come from somewhere else each time", NULL, "Generated", "wallpaper.generated=hands"},
+	{"wallpaper", "hands-angle", OPT_INT, "0", 0, 360, 5, "Angle", "0 = from left and right, 90 = from below and above",
+	 "°", "Generated", "wallpaper.generated=hands&wallpaper.hands-random=false", NULL},
+	{"wallpaper", "hands-background", OPT_CHOICE, "color", 0, 0, 0, "Background", NULL, NULL, "Generated",
+	 "wallpaper.generated=hands", "color=A colour|picture=The picture chosen above"},
+	{"wallpaper", "hands-color", OPT_COLOR, "#c5c1b7", 0, 0, 0, "Background colour", NULL, NULL, "Generated",
+	 "wallpaper.generated=hands&wallpaper.hands-background=color", NULL},
 	{"wallpaper", "meadow-clock", OPT_BOOL, "false", 0, 0, 0, "Time of day follows the clock",
 	 "The sun rises at 6 and sets at 18", NULL, "Generated", "wallpaper.generated=meadow"},
 	{"wallpaper", "meadow-hour", OPT_DOUBLE, "10", 0, 24, 0.5, "Time of day",
