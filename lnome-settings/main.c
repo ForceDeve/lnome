@@ -1044,8 +1044,8 @@ static void on_wallpaper_chosen(GtkNativeDialog *d, int response, gpointer _) {
 	g_object_unref(d);
 }
 
-static void on_choose_wallpaper(GtkButton *b, gpointer _) {
-	(void)b;
+// GTK's own dialog, when the portal can't.
+static void choose_wallpaper_gtk(void) {
 	GtkFileChooserNative *d = gtk_file_chooser_native_new("Choose a Picture or Video", app.window,
 		GTK_FILE_CHOOSER_ACTION_OPEN, "_Choose", "_Cancel");
 	GtkFileFilter *f = gtk_file_filter_new();
@@ -1056,6 +1056,66 @@ static void on_choose_wallpaper(GtkButton *b, gpointer _) {
 	g_object_unref(f);
 	g_signal_connect(d, "response", G_CALLBACK(on_wallpaper_chosen), NULL);
 	gtk_native_dialog_show(GTK_NATIVE_DIALOG(d));
+}
+
+// The desktop portal asks for the file, with lnome's file manager (lnome-portal/chooser.c). GTK
+// only goes there by itself inside a sandbox.
+static guint choosing; // the subscription to the portal's answer, 0 = not asking
+
+static void choosing_done(GDBusConnection *bus) {
+	g_dbus_connection_signal_unsubscribe(bus, choosing);
+	choosing = 0;
+}
+
+static void on_portal_file(GDBusConnection *bus, const char *sender, const char *path, const char *iface,
+	const char *signal, GVariant *params, gpointer _) {
+	guint32 response;
+	g_autoptr(GVariant) results = NULL;
+	g_variant_get(params, "(u@a{sv})", &response, &results);
+	choosing_done(bus);
+	g_autofree const char **uris = NULL;
+	if (response == 0 && g_variant_lookup(results, "uris", "^a&s", &uris) && uris[0]) {
+		g_autoptr(GFile) f = g_file_new_for_uri(uris[0]);
+		add_wallpaper(f);
+	} else if (response > 1) { // not cancelled: it couldn't
+		choose_wallpaper_gtk();
+	}
+}
+
+static void on_portal_called(GObject *bus, GAsyncResult *res, gpointer _) {
+	g_autoptr(GError) err = NULL;
+	g_autoptr(GVariant) v = g_dbus_connection_call_finish(G_DBUS_CONNECTION(bus), res, &err);
+	if (v || !choosing)
+		return; // the answer comes as a signal
+	g_warning("file chooser portal: %s", err->message);
+	choosing_done(G_DBUS_CONNECTION(bus));
+	choose_wallpaper_gtk();
+}
+
+static void on_choose_wallpaper(GtkButton *b, gpointer _) {
+	if (choosing)
+		return;
+	GDBusConnection *bus = g_application_get_dbus_connection(g_application_get_default());
+	if (!bus) {
+		choose_wallpaper_gtk();
+		return;
+	}
+	// The request's object path is known beforehand, so the answer can't be missed.
+	static guint n;
+	g_autofree char *token = g_strdup_printf("lnome%u", ++n);
+	g_autofree char *me = g_strdup(g_dbus_connection_get_unique_name(bus) + 1);
+	g_strdelimit(me, ".", '_');
+	g_autofree char *path = g_strdup_printf("/org/freedesktop/portal/desktop/request/%s/%s", me, token);
+	choosing = g_dbus_connection_signal_subscribe(bus, "org.freedesktop.portal.Desktop", "org.freedesktop.portal.Request",
+		"Response", path, NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_portal_file, NULL, NULL);
+	GVariantBuilder o;
+	g_variant_builder_init(&o, G_VARIANT_TYPE_VARDICT);
+	g_variant_builder_add(&o, "{sv}", "handle_token", g_variant_new_string(token));
+	g_variant_builder_add(&o, "{sv}", "filters",
+		g_variant_new_parsed("[('Pictures and videos', [(uint32 1, 'image/*'), (1, 'video/*')]), ('All files', [(0, '*')])]"));
+	g_dbus_connection_call(bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+		"org.freedesktop.portal.FileChooser", "OpenFile", g_variant_new("(ssa{sv})", "", "Choose a Picture or Video", &o),
+		G_VARIANT_TYPE("(o)"), G_DBUS_CALL_FLAGS_NONE, -1, NULL, on_portal_called, NULL);
 }
 
 // A process of ours by name (for niri: the session one).
