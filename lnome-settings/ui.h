@@ -14,8 +14,15 @@ GtkWidget *add_heading(GtkWidget *page, const char *text);
 // A scrollable page; *column is where its headings and lists go.
 GtkWidget *new_page(GtkWidget **column);
 
+// The rows of a group of the options table, under their headings; and one of them, once added.
+void options_into(GtkWidget *column, const char *group);
+GtkWidget *option_row_of(const char *group, const char *key);
+
 // displays.c
 GtkWidget *displays_page(void);
+
+// power.c
+GtkWidget *power_page(void);
 
 // sidebar.c: the list of pages, grouped, with a search box over it.
 typedef struct {
@@ -28,3 +35,5 @@ typedef struct {
 GtkWidget *sidebar_new(GtkWindow *window, GtkStack *stack, const SidebarPage *pages, size_t n);
 // make_row tells the search about each row.
 void sidebar_index_row(GtkWidget *row, const char *title, const char *subtitle);
+// For a row that doesn't live as long as the app: the search leaves it out.
+void sidebar_forget_row(GtkWidget *row);

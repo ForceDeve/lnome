@@ -8,7 +8,9 @@
 //   - niri, through ~/.config/lnome/settings.kdl, generated from it (config.kdl includes that
 //     file at its end, so these values win; niri live-reloads it);
 //   - lnome-shell (dock, top bar), which watches the .ini;
-//   - swayidle, started as `lnome-settings --run-idle`, which turns [idle] into its arguments.
+//   - swayidle, started as `lnome-settings --run-idle`, which turns [idle] and [power]
+//     into its arguments (idle.c);
+//   - lnome-dialogs: [power] low-battery, auto-saver.
 #pragma once
 
 #include <glib.h>
@@ -75,5 +77,10 @@ char *settings_generate_kdl(GKeyFile *kf);
 
 char *settings_dir(void);
 
-// [idle] → swayidle's argv (NULL-terminated, g_strfreev it).
-char **settings_idle_argv(GKeyFile *kf);
+// ---- idle.c ----
+// [idle] and [power] → swayidle's argv (NULL-terminated, g_strfreev it).
+char **idle_argv(GKeyFile *kf);
+int idle_run(void); // becomes swayidle (in place of the session's running one); returns on failure
+void idle_dim(void);
+void idle_undim(void);
+void idle_suspend(void);

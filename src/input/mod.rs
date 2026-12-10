@@ -4458,6 +4458,9 @@ fn find_bind<'a>(
 ) -> Option<Bind> {
     use keysyms::*;
 
+    let configured = raw
+        .and_then(|raw| find_configured_bind(bindings, mod_key, Trigger::Keysym(raw), mods));
+
     // Handle hardcoded binds.
     #[allow(non_upper_case_globals)] // wat
     let hardcoded_action = match modified.raw() {
@@ -4465,7 +4468,10 @@ fn find_bind<'a>(
             let vt = (modified - KEY_XF86Switch_VT_1 + 1) as i32;
             Some(Action::ChangeVt(vt))
         }
-        KEY_XF86PowerOff if !disable_power_key_handling => Some(Action::Suspend),
+        // lnome: a bind for the power key replaces the default (lnome Settings → Power).
+        KEY_XF86PowerOff if !disable_power_key_handling && configured.is_none() => {
+            Some(Action::Suspend)
+        }
         _ => None,
     };
 
@@ -4490,8 +4496,7 @@ fn find_bind<'a>(
         });
     }
 
-    let trigger = Trigger::Keysym(raw?);
-    find_configured_bind(bindings, mod_key, trigger, mods)
+    configured
 }
 
 fn find_configured_bind<'a>(
@@ -5313,6 +5318,30 @@ mod tests {
         let filter = close_key_event(&mut suppressed_keys, mods, false);
         assert!(matches!(filter, FilterResult::Intercept(None)));
         assert!(suppressed_keys.is_empty());
+    }
+
+    #[test]
+    fn power_key_bind_replaces_suspend() {
+        let power = Keysym::XF86_PowerOff;
+        let bind = Bind {
+            key: Key {
+                trigger: Trigger::Keysym(power),
+                modifiers: Modifiers::empty(),
+            },
+            action: Action::CloseWindow,
+            repeat: false,
+            cooldown: None,
+            allow_when_locked: false,
+            allow_inhibiting: false,
+            hotkey_overlay_title: None,
+        };
+        let find = |binds: &[Bind], disabled| {
+            let mods = ModifiersState::default();
+            find_bind(binds, ModKey::Super, power, Some(power), mods, disabled).map(|b| b.action)
+        };
+        assert_eq!(find(&[], false), Some(Action::Suspend));
+        assert_eq!(find(&[], true), None);
+        assert_eq!(find(&[bind], false), Some(Action::CloseWindow));
     }
 
     #[test]

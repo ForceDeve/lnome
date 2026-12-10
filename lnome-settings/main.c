@@ -2,10 +2,11 @@
 //
 //   lnome-settings              the window
 //   lnome-settings --apply      write settings.ini (defaults filled in) and settings.kdl, then exit
-//   lnome-settings --run-idle   exec swayidle with the [idle] settings (spawned at login)
+//   lnome-settings --page power  the window, at that page
+//   lnome-settings --run-idle   exec swayidle with the [idle] settings (spawned at login; idle.c)
 //
 // Pages built from the options table (settings.c) plus Appearance (themes, dark style, text size),
-// Wallpaper (the pictures folder, options, palette editor, cost), Displays (displays.c) and More
+// Wallpaper (the pictures folder, options, palette editor, cost), Displays (displays.c), Power (power.c) and More
 // Settings (what still opens in GNOME Settings, until lnome has its own page for it). sidebar.c
 // lists and searches them. Every change is saved and applied immediately (Displays: on Apply).
 #define _GNU_SOURCE // memmem
@@ -33,6 +34,8 @@ typedef struct {
 	GtkWidget *banner_label;
 	GtkWidget *banner_button;
 	GtkWindow *window;
+	GtkStack *stack;
+	GHashTable *rows; // "group.key" -> its row
 } App;
 
 typedef struct {
@@ -137,11 +140,8 @@ void spawn_detached(const char *const *argv) {
 	g_object_unref(l);
 }
 
-/// swayidle reads its timeouts only at start: replace the running one.
+/// swayidle reads its timeouts only at start: replace the running one (--run-idle does).
 static void restart_idle(void) {
-	const char *pk[] = {"pkill", "-x", "swayidle", NULL};
-	g_spawn_sync(NULL, (char **)pk, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
-		NULL, NULL, NULL, NULL, NULL, NULL);
 	const char *argv[] = {"setsid", "-f", "lnome-settings", "--run-idle", NULL};
 	spawn_detached(argv);
 }
@@ -163,7 +163,7 @@ static gboolean do_save(gpointer _) {
 }
 
 static void changed(const Option *o) {
-	if (!strcmp(o->group, "idle"))
+	if (!strcmp(o->group, "idle") || !strcmp(o->group, "power"))
 		app.idle_dirty = TRUE;
 	if (app.save_id)
 		g_source_remove(app.save_id);
@@ -458,7 +458,12 @@ GtkWidget *new_page(GtkWidget **column) {
 	return scroll;
 }
 
-static void options_into(GtkWidget *column, const char *group) {
+GtkWidget *option_row_of(const char *group, const char *key) {
+	g_autofree char *id = g_strdup_printf("%s.%s", group, key);
+	return app.rows ? g_hash_table_lookup(app.rows, id) : NULL;
+}
+
+void options_into(GtkWidget *column, const char *group) {
 	const char *section = NULL;
 	GtkWidget *list = NULL;
 	for (size_t i = 0; i < N_OPTIONS; i++) {
@@ -472,7 +477,11 @@ static void options_into(GtkWidget *column, const char *group) {
 			gtk_box_append(GTK_BOX(column), list);
 			track_section(list, h);
 		}
-		gtk_list_box_append(GTK_LIST_BOX(list), option_row(o));
+		GtkWidget *row = option_row(o);
+		gtk_list_box_append(GTK_LIST_BOX(list), row);
+		if (!app.rows)
+			app.rows = g_hash_table_new(g_str_hash, g_str_equal);
+		g_hash_table_insert(app.rows, g_strdup_printf("%s.%s", o->group, o->key), row); // as long as the app
 	}
 }
 
@@ -1495,7 +1504,6 @@ static GtkWidget *more_page(void) {
 		{"Connections", "network", "Network and VPN"},
 		{"Connections", "bluetooth", "Bluetooth"},
 		{"Devices", "sound", "Sound"},
-		{"Devices", "power", "Power"},
 		{"Devices", "keyboard", "Keyboard and shortcuts"},
 		{"Devices", "mouse", "Mouse and touchpad"},
 		{"Devices", "printers", "Printers"},
@@ -1548,6 +1556,7 @@ static const char CSS[] =
 	".lnome-list > row:last-child { border-bottom: none; }"
 	".lnome-list > row:first-child { border-top-left-radius: 12px; border-top-right-radius: 12px; }"
 	".lnome-list > row:last-child { border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
+	".lnome-big { font-size: 1.5em; font-weight: bold; }"
 	".subtitle { font-size: smaller; opacity: 0.65; }"
 	".lnome-banner { padding: 8px 16px; background-color: alpha(#e5a50a, 0.25); }"
 	".lnome-sidebar > entry { margin: 12px 12px 6px 12px; }"
@@ -1569,7 +1578,8 @@ static const SidebarPage SIDEBAR[] = {
 	{"Desktop", "dock", "view-app-grid-symbolic", "launcher"},
 	{"Desktop", "topbar", "preferences-system-time-symbolic", "panel clock status notifications"},
 	{"System", "displays", "video-display-symbolic", "monitor screen resolution refresh rate scale orientation brightness"},
-	{"System", "idle", "system-lock-screen-symbolic", "screen off suspend sleep power"},
+	{"System", "idle", "system-lock-screen-symbolic", "screen off idle"},
+	{"System", "power", "battery-symbolic", "battery charging saver performance suspend sleep dim power button low"},
 	{"System", "recording", "media-record-symbolic", "video capture"},
 	{"System", "more", "preferences-system-symbolic", "wifi bluetooth sound users printers"},
 };
@@ -1618,6 +1628,7 @@ static void build_window(GtkApplication *gapp) {
 	gtk_window_set_icon_name(GTK_WINDOW(win), "preferences-system");
 
 	GtkWidget *stack = gtk_stack_new();
+	app.stack = GTK_STACK(stack);
 	gtk_stack_set_transition_type(GTK_STACK(stack), GTK_STACK_TRANSITION_TYPE_CROSSFADE);
 	gtk_stack_set_transition_duration(GTK_STACK(stack), 120);
 	gtk_widget_set_hexpand(stack, TRUE);
@@ -1627,6 +1638,7 @@ static void build_window(GtkApplication *gapp) {
 	for (size_t i = 0; i < N_PAGES; i++)
 		add_page(GTK_STACK(stack), options_page(PAGES[i].group), PAGES[i].group, PAGES[i].title);
 	add_page(GTK_STACK(stack), displays_page(), "displays", "Displays");
+	add_page(GTK_STACK(stack), power_page(), "power", "Power");
 	add_page(GTK_STACK(stack), more_page(), "more", "More Settings");
 	update_dependents();
 
@@ -1677,8 +1689,18 @@ static void activate(GtkApplication *gapp, gpointer _) {
 	gtk_window_present(app.window);
 }
 
+static void on_page(GSimpleAction *a, GVariant *page, gpointer gapp) {
+	if (!app.window)
+		build_window(gapp);
+	if (gtk_stack_get_child_by_name(app.stack, g_variant_get_string(page, NULL)))
+		gtk_stack_set_visible_child_name(app.stack, g_variant_get_string(page, NULL));
+	gtk_window_present(app.window);
+}
+
 static void startup(GtkApplication *gapp, gpointer _) {
 	trace("startup");
+	static const GActionEntry actions[] = {{.name = "page", .activate = on_page, .parameter_type = "s"}};
+	g_action_map_add_action_entries(G_ACTION_MAP(gapp), actions, G_N_ELEMENTS(actions), gapp);
 	if (service_mode) {
 		g_application_hold(G_APPLICATION(gapp));
 		build_window(gapp);
@@ -1702,11 +1724,26 @@ int main(int argc, char **argv) {
 		return 0;
 	}
 	if (argc > 1 && !strcmp(argv[1], "--run-idle")) {
+		return idle_run();
+	}
+	if (argc > 1 && !strcmp(argv[1], "--print-idle")) {
 		g_autoptr(GKeyFile) kf = settings_load();
-		char **args = settings_idle_argv(kf);
-		execvp(args[0], args);
-		g_printerr("lnome-settings: cannot run swayidle: %s\n", g_strerror(errno));
-		return 1;
+		g_auto(GStrv) args = idle_argv(kf);
+		for (char **a = args; *a; a++)
+			puts(*a);
+		return 0;
+	}
+	if (argc > 1 && !strcmp(argv[1], "--dim")) {
+		idle_dim();
+		return 0;
+	}
+	if (argc > 1 && !strcmp(argv[1], "--undim")) {
+		idle_undim();
+		return 0;
+	}
+	if (argc > 1 && !strcmp(argv[1], "--idle-suspend")) {
+		idle_suspend();
+		return 0;
 	}
 
 	t0 = g_get_monotonic_time();
@@ -1729,6 +1766,20 @@ int main(int argc, char **argv) {
 	GtkApplication *gapp = gtk_application_new(id ? id : APP_ID, flags);
 	g_signal_connect(gapp, "startup", G_CALLBACK(startup), NULL);
 	g_signal_connect(gapp, "activate", G_CALLBACK(activate), NULL);
+	if (argc > 2 && !strcmp(argv[1], "--page")) {
+		GError *err = NULL;
+		if (!g_application_register(G_APPLICATION(gapp), NULL, &err)) {
+			g_printerr("lnome-settings: %s\n", err->message);
+			return 1;
+		}
+		// In the running one if there's one (this process then has nothing more to do).
+		g_action_group_activate_action(G_ACTION_GROUP(gapp), "page", g_variant_new_string(argv[2]));
+		if (g_application_get_is_remote(G_APPLICATION(gapp))) {
+			g_dbus_connection_flush_sync(g_application_get_dbus_connection(G_APPLICATION(gapp)), NULL, NULL);
+			return 0;
+		}
+		argc = 1;
+	}
 	int status = g_application_run(G_APPLICATION(gapp), argc, argv);
 	if (app.save_id) { // flush a pending change
 		g_source_remove(app.save_id);

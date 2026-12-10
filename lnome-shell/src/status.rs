@@ -415,7 +415,7 @@ impl Status {
                 Net::Wired => "gnome-control-center network",
                 _ => "gnome-control-center wifi",
             }),
-            (Seg::Battery, _) => spawn("gnome-control-center power"),
+            (Seg::Battery, _) => spawn("lnome-settings --page power"),
             (Seg::Cpu | Seg::Ram | Seg::Disk, _) => spawn("gnome-system-monitor"),
             (Seg::Clock | Seg::Notify, _) => {} // the notification list (main.rs)
             (Seg::Record, _) => spawn("lnome-recorder --stop"),

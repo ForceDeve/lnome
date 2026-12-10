@@ -2,7 +2,7 @@
 // a second invocation forwards its command line to the running one:
 //   lnome-dialogs --end-session log-out|restart|power-off   (quick settings → Power)
 //   lnome-dialogs --demo polkit|log-out|restart|power-off   (looks only; never acts)
-// LNOME_DIALOGS_NO_SERVICES=1 skips the polkit agent and org.gnome.SessionManager (tests).
+// LNOME_DIALOGS_NO_SERVICES=1 skips the polkit agent, org.gnome.SessionManager and the battery warning (tests).
 // LNOME_DIALOGS_APP_ID overrides the app id (tests next to a running service).
 #include "dialogs.h"
 
@@ -59,6 +59,7 @@ static void on_startup(GApplication *app, gpointer _) {
 	if (!g_getenv("LNOME_DIALOGS_NO_SERVICES")) {
 		polkit_agent_start();
 		session_manager_start();
+		battery_start();
 	}
 }
 

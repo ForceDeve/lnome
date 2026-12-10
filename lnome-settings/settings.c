@@ -90,6 +90,21 @@ const Option OPTIONS[] = {
 	{"idle", "lock-before-suspend", OPT_BOOL, "true", 0, 0, 0, "Lock before suspending",
 	 "So the computer wakes up locked", NULL, "When idle", NULL},
 
+	// low-battery and auto-saver: read by lnome-dialogs (battery.c); the rest by idle.c and the KDL.
+	{"power", "low-battery", OPT_INT, "20", 0, 50, 5, "Warn when the battery is low",
+	 "And always at 10 % and 5 %", "%", "Low battery", NULL},
+	{"power", "auto-saver", OPT_BOOL, "false", 0, 0, 0, "Power saver when low",
+	 "From the first warning until it's plugged in", NULL, "Low battery", NULL},
+	{"power", "dim", OPT_BOOL, "true", 0, 0, 0, "Dim the screen",
+	 "The laptop's screen, shortly before it locks or turns off (those times are in Lock & Idle)", NULL,
+	 "When idle", NULL},
+	{"power", "suspend-battery", OPT_INT, "0", 0, 240, 5, "Suspend on battery after",
+	 "Minutes without input; 0 = never", "min", "When idle", NULL},
+	{"power", "suspend-plugged", OPT_INT, "0", 0, 240, 5, "Suspend when plugged in after",
+	 "Minutes without input; 0 = never", "min", "When idle", NULL},
+	{"power", "button", OPT_CHOICE, "ask", 0, 0, 0, "Power button", "What pressing it does", NULL, "Power button", NULL,
+	 "ask=Asks to power off|suspend=Suspends|nothing=Nothing"},
+
 	// [wallpaper]: read by lnome-wallpaper (it watches this file). "file" is set by the chooser
 	// on the Wallpaper page; no file = GNOME's wallpaper.
 	// Generated wallpapers: drawn by niri's GPU from a few numbers (lnome-wallpaper sends only
@@ -425,6 +440,12 @@ char *settings_generate_kdl(GKeyFile *kf) {
 	if (settings_get_bool(kf, "windows", "focus-follows-mouse"))
 		g_string_append(s, "\ninput {\n    focus-follows-mouse max-scroll-amount=\"0%\"\n}\n");
 
+	// With no bind, niri suspends.
+	g_autofree char *button = settings_get_string(kf, "power", "button");
+	if (strcmp(button, "suspend"))
+		g_string_append_printf(s, "\nbinds {\n    XF86PowerOff repeat=false allow-inhibiting=false hotkey-overlay-title=null { spawn %s; }\n}\n",
+			strcmp(button, "nothing") ? "\"lnome-dialogs\" \"--end-session\" \"power-off\"" : "\"true\"");
+
 	// Only when on: niri builds from before 2026-12-10 don't know these (the config would fail to load).
 	gboolean glow = settings_get_bool(kf, "cursor", "glow"), shadow = settings_get_bool(kf, "cursor", "shadow");
 	if (glow || shadow) {
@@ -463,36 +484,6 @@ gboolean settings_write_kdl(GKeyFile *kf, GError **err) {
 	if (g_file_get_contents(path, &old, NULL, NULL) && !strcmp(old, kdl))
 		return TRUE;
 	return write_atomically(path, kdl, err);
-}
-
-char **settings_idle_argv(GKeyFile *kf) {
-	GPtrArray *a = g_ptr_array_new();
-	g_ptr_array_add(a, g_strdup("swayidle"));
-	g_ptr_array_add(a, g_strdup("-w"));
-	int lock = settings_get_int(kf, "idle", "lock-after");
-	int off = settings_get_int(kf, "idle", "screen-off-after");
-	// Caffeine (lnome-shell's quick settings): a flag file that ends with the session; while it's
-	// there, no idle lock and no screens off. lnome-shell restarts swayidle when it changes.
-	g_autofree char *caffeine = g_build_filename(g_get_user_runtime_dir(), "lnome", "caffeine", NULL);
-	if (g_file_test(caffeine, G_FILE_TEST_EXISTS))
-		lock = off = 0;
-	if (lock > 0) {
-		g_ptr_array_add(a, g_strdup("timeout"));
-		g_ptr_array_add(a, g_strdup_printf("%d", lock * 60));
-		g_ptr_array_add(a, g_strdup("lnome-lock"));
-	}
-	if (off > 0) {
-		g_ptr_array_add(a, g_strdup("timeout"));
-		g_ptr_array_add(a, g_strdup_printf("%d", off * 60));
-		g_ptr_array_add(a, g_strdup("niri msg action power-off-monitors"));
-		// Screens come back on by themselves at the next input.
-	}
-	if (settings_get_bool(kf, "idle", "lock-before-suspend")) {
-		g_ptr_array_add(a, g_strdup("before-sleep"));
-		g_ptr_array_add(a, g_strdup("lnome-lock"));
-	}
-	g_ptr_array_add(a, NULL);
-	return (char **)g_ptr_array_free(a, FALSE);
 }
 
 // FHI keeps the theme it uses inside its settings.ini: the [fhi] group holds the theme's keys next to

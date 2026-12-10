@@ -805,7 +805,7 @@ impl Quick {
                     Sub::Output => "gnome-control-center sound",
                     Sub::Wifi => "gnome-control-center wifi",
                     Sub::Bluetooth => "gnome-control-center bluetooth",
-                    Sub::Profile => "gnome-control-center power",
+                    Sub::Profile => "lnome-settings --page power",
                     Sub::Power => "gnome-control-center",
                 }
                 .into(),

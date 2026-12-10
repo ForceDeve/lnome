@@ -38,6 +38,19 @@ static const char *page_title(GtkWidget *child) {
 	return gtk_stack_page_get_title(gtk_stack_get_page(sb.stack, child));
 }
 
+void sidebar_forget_row(GtkWidget *row) {
+	for (guint i = 0; entries && i < entries->len; i++) {
+		Entry *e = g_ptr_array_index(entries, i);
+		if (e->row != row)
+			continue;
+		g_free(e->title);
+		g_free(e->subtitle);
+		g_free(e);
+		g_ptr_array_remove_index(entries, i);
+		return;
+	}
+}
+
 // The page a row is on; NULL if the row (or something it's in) isn't shown at the moment.
 static GtkWidget *page_of(GtkWidget *row) {
 	for (GtkWidget *w = row; w; w = gtk_widget_get_parent(w)) {

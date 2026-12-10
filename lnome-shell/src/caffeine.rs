@@ -32,8 +32,8 @@ pub fn set(on: bool) {
         tracing::warn!("caffeine: {}: {e}", path.display());
         return;
     }
-    // swayidle reads its timeouts only when it starts (as lnome Settings does on a change).
+    // swayidle reads its timeouts only when it starts; this replaces the running one.
     ipc::action(Action::SpawnSh {
-        command: "pkill -x swayidle; setsid -f lnome-settings --run-idle".into(),
+        command: "setsid -f lnome-settings --run-idle".into(),
     });
 }

@@ -54,7 +54,12 @@ dock side/size, the cost view.
     monitors' brightness (DDC).
 - [r] **Night Light** — on/off, sunset-sunrise or manual schedule, temperature
 - [x] **Sound** — output/input device, volume, balance, input level meter, alert sound + volume, **per-app volume**, test speakers, over-amplification
-- [x] **Power** — power profile (power-profiles-daemon), dim screen, blank screen delay, auto suspend (AC/battery), power button action, show battery %, (newer GNOME: battery charge limit)
+- [r] **Power** — power profile (power-profiles-daemon), dim screen, blank screen delay, auto suspend (AC/battery), power button action, show battery %, (newer GNOME: battery charge limit)
+  - *Status 2026-12-10:* **lnome Settings → Power** (`lnome-settings/power.c`): battery (level, time left, watts, health),
+    charge limit (Lenovo conservation mode, through pkexec), other devices' batteries, power mode, low battery level,
+    power saver when low, dimming, suspend after (battery / plugged in), power button. The bar's battery and quick
+    settings' Power Mode open it (`lnome-settings --page power`). Idle parts: `lnome-settings/idle.c` (swayidle).
+    Suspend greys out where systemd refuses it. Still missing: charge limit on other laptops, lid action.
 - [r] **Mouse & Touchpad** — speed, acceleration profile, natural scroll, primary button, tap-to-click, two-finger / edge scroll, disable while typing, test area
 - [x] **Keyboard** — input sources (add/remove/order), per-window vs global layout, switch shortcut, compose key, alternate characters key, **all keyboard shortcuts + custom shortcuts**, repeat rate/delay
 - [x] **Printers** — add (CUPS, IPP everywhere), queue, default printer, options
@@ -228,6 +233,8 @@ dock side/size, the cost view.
     session); `lnome-settings --run-idle` leaves swayidle's timeouts out while it exists ("lock before suspend"
     stays) and the shell restarts swayidle on each change.
 - [r] Lid close action, low battery warning, **critical battery action** (hibernate/shutdown)
+  - *Status 2026-12-10:* the warning is `lnome-dialogs/battery.c`: at the level set in Settings → Power (20 %), then
+    critical ones at 10 % and 5 %; gone once plugged in. The last step is UPower's (its UPower.conf: at 2 %).
 - [r] Login manager — keep GDM or swap for a lighter greeter (greetd)?
 
 ### Dialogs the shell owns

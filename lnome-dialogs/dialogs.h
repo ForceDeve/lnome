@@ -2,6 +2,7 @@
 //   polkit.c  — the polkit authentication agent ("Authentication Required" for admin actions)
 //   session.c — org.gnome.SessionManager (apps' logout inhibitors) and the Log Out / Restart /
 //               Power Off dialog with its 60 s countdown
+//   battery.c — the low battery warning
 //   ui.c      — the shared dialog card (lnome-common/dialog-style.h)
 #pragma once
 #include <gtk/gtk.h>
@@ -25,6 +26,9 @@ char *user_real_name(const char *user);
 // ---- polkit.c ----
 void polkit_agent_start(void);
 void polkit_demo(void);
+
+// ---- battery.c ----
+void battery_start(void);
 
 // ---- session.c ----
 typedef enum { END_LOGOUT, END_RESTART, END_POWEROFF } EndKind;
