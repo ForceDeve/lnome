@@ -1,6 +1,5 @@
-// The FileChooser portal: FHI (`FHI --pick`, 0.1.8 or later), lnome's file manager. Dialogs with extra
-// options from the app, and anything without FHI: GTK's file chooser in lnome's theme. Opens where the
-// app says, else in the folder last used from that app (~/.local/state/lnome/portal-folders.ini), else
+// The FileChooser portal: FHI (`FHI --pick`, 0.1.8 or later), lnome's file manager. Without it: GTK's
+// file chooser in lnome's theme. Opens where the app says, else in the folder last used from that app (~/.local/state/lnome/portal-folders.ini), else
 // in Downloads or home.
 #include "portal.h"
 
@@ -204,6 +203,21 @@ static gboolean good_path(Chooser *c, const char *path) {
 	return g_file_test(path, c->folder ? G_FILE_TEST_IS_DIR : G_FILE_TEST_EXISTS);
 }
 
+// FHI can't show the app's extra options (an encoding, "open read-only"): they stay as the app has them.
+static GVariant *default_choices(GVariant *choices) {
+	GVariantBuilder b;
+	g_variant_builder_init(&b, G_VARIANT_TYPE("a(ss)"));
+	for (gsize i = 0; choices && i < g_variant_n_children(choices); i++) {
+		const char *id, *value;
+		g_autoptr(GVariant) options = NULL;
+		g_variant_get_child(choices, i, "(&s&s@a(ss)&s)", &id, NULL, &options, &value);
+		if (!*value && g_variant_n_children(options))
+			g_variant_get_child(options, 0, "(&s&s)", &value, NULL);
+		g_variant_builder_add(&b, "(ss)", id, *value ? value : "false");
+	}
+	return g_variant_builder_end(&b);
+}
+
 // All it said: the files' paths, each with a NUL after it. (It may stay around a little, finishing a copy.)
 static void on_fhi_said(GObject *out, GAsyncResult *res, gpointer data) {
 	Request *r = data;
@@ -239,6 +253,7 @@ static void on_fhi_said(GObject *out, GAsyncResult *res, gpointer data) {
 	GVariantBuilder results;
 	g_variant_builder_init(&results, G_VARIANT_TYPE_VARDICT);
 	g_variant_builder_add(&results, "{sv}", "uris", g_variant_builder_end(&uris));
+	g_variant_builder_add(&results, "{sv}", "choices", default_choices(c->choices));
 	if (c->open)
 		g_variant_builder_add(&results, "{sv}", "writable", g_variant_new_boolean(TRUE));
 	request_finish(r, RESPONSE_OK, g_variant_builder_end(&results));
@@ -377,9 +392,7 @@ void chooser_call(const char *method, GVariant *params, GDBusMethodInvocation *i
 	}
 	c->choices = g_variant_lookup_value(opts, "choices", G_VARIANT_TYPE("a(ssa(ss)s)"));
 
-	// FHI can't show an app's extra options.
-	gboolean plain = !c->choices || !g_variant_n_children(c->choices);
-	if (!plain || !fhi_chooser(r, title, opts))
+	if (!fhi_chooser(r, title, opts))
 		gtk_chooser(r);
 }
 

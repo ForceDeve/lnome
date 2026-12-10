@@ -21,7 +21,11 @@ bus name: keep starting `FHI --service` at login if both are installed. Ship `gv
 ## File picking (2026-12-10)
 
 An app asking for a file, a folder or a place to save gets `FHI --pick` (`lnome-portal/chooser.c`; needs FHI
-0.1.8: `--save`, `--directory`, `--filter`, `--title`, `--print0`). GTK's dialog stays for requests with the
-app's own extra options (a check box or drop-down in the dialog), and when FHI is missing, too old or crashes.
+0.1.8: `--save`, `--directory`, `--filter`, `--title`, `--print0`). GTK's dialog stays when FHI is missing, too
+old or crashes. Apps ask the portal because config.kdl's `environment` tells their toolkits to (GTK_USE_PORTAL,
+GDK_DEBUG=portals, QT_QPA_PLATFORMTHEME); Chromium, Electron and Flatpaks do by themselves. Not reachable: programs
+that build GtkFileChooserDialog themselves (file-roller, gnome-disks, LibreOffice's GTK plugin, Audacity/wx) or draw
+their own (Java): they keep the dialog inside their toolkit, which needs no file manager installed.
+An app's own extra options in the dialog (Text Editor's encoding) keep the app's default: FHI can't show them.
 Small things FHI doesn't tell: which of the file types was chosen last (an app saving in several formats can't
 know it; the name's extension says it usually).

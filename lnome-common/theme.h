@@ -15,6 +15,13 @@
 
 #define LNOME_THEME_DEFAULT "gnomelike"
 
+// config.kdl's environment sends apps' file dialogs to the desktop portal. lnome's own programs don't
+// ask it anything through GTK: one that did would wait for the portal at login, or be what it waits for.
+__attribute__((constructor)) static void lnome_no_gtk_portal(void) {
+	g_unsetenv("GTK_USE_PORTAL");
+	g_unsetenv("GDK_DEBUG");
+}
+
 typedef struct {
 	char *id;      // file name without ".ini"
 	char *name;    // what the file calls itself, or the id
