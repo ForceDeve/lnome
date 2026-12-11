@@ -156,9 +156,14 @@ new_without_default = "allow"
 collapsible_match = "allow"
 
 [profile.release]
+# lnome: as fast as it goes. Whole-program LTO in one codegen unit (slow to build, fastest to run);
+# no overflow checks. Line tables stay: they cost nothing at run time and keep crash backtraces readable.
+# Panics still unwind: one in a helper thread mustn't take the whole session down.
+opt-level = 3
 debug = "line-tables-only"
-overflow-checks = true
-lto = "thin"
+overflow-checks = false
+lto = "fat"
+codegen-units = 1
 
 [profile.release.package.niri-config]
 # knuffel with chomsky generates a metric ton of debuginfo.

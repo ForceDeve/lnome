@@ -9,7 +9,13 @@ project(lnome-packages VERSION 0.1.0 LANGUAGES C)
 set(CMAKE_C_STANDARD 23)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 if(NOT CMAKE_BUILD_TYPE)
-	set(CMAKE_BUILD_TYPE RelWithDebInfo)
+	set(CMAKE_BUILD_TYPE Release) # lnome: -O3
+endif()
+# lnome: whole-program optimisation (LTO) too, where the compiler can.
+include(CheckIPOSupported)
+check_ipo_supported(RESULT lnome_ipo)
+if(lnome_ipo)
+	set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
 endif()
 set(CMAKE_INSTALL_PREFIX /usr CACHE PATH "" FORCE)
 

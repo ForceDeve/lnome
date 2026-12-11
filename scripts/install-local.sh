@@ -17,13 +17,15 @@ TARGET="${CARGO_TARGET_DIR:-$REPO/target}"
 export PATH="$HOME/.cargo/bin:$PATH"
 
 echo "==> building (dev profile, optimized; see Cargo.toml)"
-cargo build --manifest-path "$REPO/Cargo.toml" -p niri -p lnome-shell
+# Built for this computer's processor (this script installs for this machine only; packages for the
+# distro leave that out, so they run anywhere). Release: Cargo.toml's fastest profile.
+RUSTFLAGS="${RUSTFLAGS:--C target-cpu=native}" cargo build --release --manifest-path "$REPO/Cargo.toml" -p niri -p lnome-shell
 
 echo "==> installing to $BIN"
 mkdir -p "$BIN" "$UNITS"
 # Install via a temporary name + rename, so a running session's binaries aren't overwritten in place.
 for f in niri lnome-shell; do
-    install -m755 "$TARGET/debug/$f" "$BIN/.$f.new" && mv -f "$BIN/.$f.new" "$BIN/$f"
+    install -m755 "$TARGET/release/$f" "$BIN/.$f.new" && mv -f "$BIN/.$f.new" "$BIN/$f"
 done
 for f in lnome-session lnome-lock lnome-shell-run; do
     install -m755 "$REPO/resources/$f" "$BIN/$f"
@@ -35,7 +37,7 @@ mkdir -p "$THEMES"
 install -m644 "$REPO"/resources/themes/*.ini "$THEMES/"
 
 echo "==> lnome Settings (C/GTK4)"
-cmake -S "$REPO/lnome-settings" -B "$TARGET/lnome-settings" -G Ninja >/dev/null
+cmake -S "$REPO/lnome-settings" -B "$TARGET/lnome-settings" -G Ninja -DCMAKE_C_FLAGS="-march=native" >/dev/null
 ninja -C "$TARGET/lnome-settings"
 install -m755 "$TARGET/lnome-settings/lnome-settings" "$BIN/.lnome-settings.new" && mv -f "$BIN/.lnome-settings.new" "$BIN/lnome-settings"
 APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
@@ -45,24 +47,24 @@ install -m644 "$REPO/resources/lnome-settings.desktop" "$APPS/"
 "$BIN/lnome-settings" --apply
 
 # Optional parts, as Debian packages: left for the user to install (sudo apt install <file>).
-cmake -S "$REPO/lnome-packages" -B "$TARGET/lnome-packages" -G Ninja >/dev/null
+cmake -S "$REPO/lnome-packages" -B "$TARGET/lnome-packages" -G Ninja -DCMAKE_C_FLAGS="-march=native" >/dev/null
 ninja -C "$TARGET/lnome-packages"
 mkdir -p "$(dirname "$BIN")/packages"
 cpack --config "$TARGET/lnome-packages/CPackConfig.cmake" -B "$(dirname "$BIN")/packages" >/dev/null
 rm -rf "$(dirname "$BIN")/packages/_CPack_Packages"
 
 echo "==> lnome-askpass (C/GTK4): password prompt for ssh / git (SSH_ASKPASS in config.kdl)"
-cmake -S "$REPO/lnome-askpass" -B "$TARGET/lnome-askpass" -G Ninja >/dev/null
+cmake -S "$REPO/lnome-askpass" -B "$TARGET/lnome-askpass" -G Ninja -DCMAKE_C_FLAGS="-march=native" >/dev/null
 ninja -C "$TARGET/lnome-askpass"
 install -m755 "$TARGET/lnome-askpass/lnome-askpass" "$BIN/.lnome-askpass.new" && mv -f "$BIN/.lnome-askpass.new" "$BIN/lnome-askpass"
 
 echo "==> lnome-dialogs (C/GTK4): polkit agent, logout inhibitors, Log Out / Power Off dialog"
-cmake -S "$REPO/lnome-dialogs" -B "$TARGET/lnome-dialogs" -G Ninja >/dev/null
+cmake -S "$REPO/lnome-dialogs" -B "$TARGET/lnome-dialogs" -G Ninja -DCMAKE_C_FLAGS="-march=native" >/dev/null
 ninja -C "$TARGET/lnome-dialogs"
 install -m755 "$TARGET/lnome-dialogs/lnome-dialogs" "$BIN/.lnome-dialogs.new" && mv -f "$BIN/.lnome-dialogs.new" "$BIN/lnome-dialogs"
 
 echo "==> lnome-portal (C/GTK4): file chooser, screenshots, permissions and settings for sandboxed apps"
-cmake -S "$REPO/lnome-portal" -B "$TARGET/lnome-portal" -G Ninja >/dev/null
+cmake -S "$REPO/lnome-portal" -B "$TARGET/lnome-portal" -G Ninja -DCMAKE_C_FLAGS="-march=native" >/dev/null
 ninja -C "$TARGET/lnome-portal"
 install -m755 "$TARGET/lnome-portal/lnome-portal" "$BIN/.lnome-portal.new" && mv -f "$BIN/.lnome-portal.new" "$BIN/lnome-portal"
 # Who does which portal in lnome; lnome-session points XDG_DESKTOP_PORTAL_DIR here.
@@ -80,22 +82,22 @@ if [ ! -e "$MIME" ]; then
 fi
 
 echo "==> lnome-notifyd (C): notification server; lnome-shell shows the pop-ups and the list"
-cmake -S "$REPO/lnome-notifyd" -B "$TARGET/lnome-notifyd" -G Ninja >/dev/null
+cmake -S "$REPO/lnome-notifyd" -B "$TARGET/lnome-notifyd" -G Ninja -DCMAKE_C_FLAGS="-march=native" >/dev/null
 ninja -C "$TARGET/lnome-notifyd"
 install -m755 "$TARGET/lnome-notifyd/lnome-notifyd" "$BIN/.lnome-notifyd.new" && mv -f "$BIN/.lnome-notifyd.new" "$BIN/lnome-notifyd"
 
 echo "==> lnome-nightlight (C): Night Light"
-cmake -S "$REPO/lnome-nightlight" -B "$TARGET/lnome-nightlight" -G Ninja >/dev/null
+cmake -S "$REPO/lnome-nightlight" -B "$TARGET/lnome-nightlight" -G Ninja -DCMAKE_C_FLAGS="-march=native" >/dev/null
 ninja -C "$TARGET/lnome-nightlight"
 install -m755 "$TARGET/lnome-nightlight/lnome-nightlight" "$BIN/.lnome-nightlight.new" && mv -f "$BIN/.lnome-nightlight.new" "$BIN/lnome-nightlight"
 
 echo "==> lnome-recorder (C): screen recording (Print, then Record); WebM, MP4, MKV or MOV"
-cmake -S "$REPO/lnome-recorder" -B "$TARGET/lnome-recorder" -G Ninja >/dev/null
+cmake -S "$REPO/lnome-recorder" -B "$TARGET/lnome-recorder" -G Ninja -DCMAKE_C_FLAGS="-march=native" >/dev/null
 ninja -C "$TARGET/lnome-recorder"
 install -m755 "$TARGET/lnome-recorder/lnome-recorder" "$BIN/.lnome-recorder.new" && mv -f "$BIN/.lnome-recorder.new" "$BIN/lnome-recorder"
 
 echo "==> lnome-wallpaper (C): pictures, animations and videos; normal, dithered or ASCII"
-cmake -S "$REPO/lnome-wallpaper" -B "$TARGET/lnome-wallpaper" -G Ninja >/dev/null
+cmake -S "$REPO/lnome-wallpaper" -B "$TARGET/lnome-wallpaper" -G Ninja -DCMAKE_C_FLAGS="-march=native" >/dev/null
 ninja -C "$TARGET/lnome-wallpaper"
 install -m755 "$TARGET/lnome-wallpaper/lnome-wallpaper" "$BIN/.lnome-wallpaper.new" && mv -f "$BIN/.lnome-wallpaper.new" "$BIN/lnome-wallpaper"
 mkdir -p "$(dirname "$BIN")/share/lnome" && install -m644 "$REPO/resources/hands.png" "$(dirname "$BIN")/share/lnome/"
