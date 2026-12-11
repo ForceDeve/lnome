@@ -70,7 +70,7 @@ const HOVER_SECS: f32 = 0.09;
 
 // ---- the daemon's state -------------------------------------------------------------------------
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Item {
     pub id: u32,
     pub rev: u64,
@@ -82,6 +82,10 @@ pub struct Item {
     pub urgency: u8,
     pub time: i64,
     pub unread: bool,
+    /// Its app may not pop up: it only goes into the list.
+    pub quiet: bool,
+    /// It may show on the lock screen.
+    pub lock: bool,
     pub actions: Vec<(String, String)>,
 }
 
@@ -188,6 +192,8 @@ fn parse(line: &str, thumbs: &mut HashMap<String, Option<Arc<Pixmap>>>) -> Optio
             urgency: i["urgency"].as_u64().unwrap_or(1).min(2) as u8,
             time: i["time"].as_i64().unwrap_or(0),
             unread: i["unread"].as_bool().unwrap_or(false),
+            quiet: i["quiet"].as_bool().unwrap_or(false),
+            lock: i["lock"].as_bool().unwrap_or(true),
             actions: i["actions"]
                 .as_array()
                 .map(|a| {
@@ -1630,7 +1636,7 @@ mod tests {
     #[test]
     fn new_ones_only_after_the_first_state() {
         let mut n = Notes::new(Link::default());
-        let item = |id, rev| Item {
+        let item = |id, rev| Item { quiet: false, lock: true,
             id,
             rev,
             app: String::new(),

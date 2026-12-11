@@ -20,9 +20,10 @@ package is one `lnome_package()` line in `lnome-packages/CMakeLists.txt` plus it
 
 ## Built in
 
-Wi-Fi, Bluetooth, sound, displays, power, mouse, touchpad, keyboard, appearance, wallpaper (all there);
-notifications, default apps, users, region and language, date and time, accessibility, privacy, removable media,
-app permissions, wired network and proxy, About (to do).
+All there: Wi-Fi, Bluetooth, sound, displays (with Night Light), power, mouse, touchpad, keyboard, shortcuts, appearance,
+wallpaper, multitasking, notifications, apps and their permissions, default apps, removable media (in Pop-ups), startup
+apps, users, region and language, date and time, accessibility, privacy, wired network and proxy, About with storage.
+What could be better: `settings-review.md`.
 
 ## Packages
 

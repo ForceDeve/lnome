@@ -103,6 +103,8 @@ pub enum Action {
     Quit(#[knuffel(property(name = "skip-confirmation"), default)] bool),
     #[knuffel(skip)]
     ChangeVt(i32),
+    /// lnome: removes the key's bind from an earlier file (the key reaches apps again).
+    Unbind,
     Suspend,
     PowerOffMonitors,
     PowerOnMonitors,

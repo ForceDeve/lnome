@@ -17,7 +17,8 @@ GtkWidget *new_page(GtkWidget **column);
 // The rows of a group of the options table, under their headings; and one of them, once added.
 void options_into(GtkWidget *column, const char *group);
 GtkWidget *option_row_of(const char *group, const char *key);
-// A setting that isn't in the options table (g_free it; NULL: not set). Setting it saves and applies.
+// A setting that isn't in the options table (g_free it; NULL: not set). Setting it saves and applies;
+// NULL removes it.
 char *ui_get(const char *group, const char *key);
 void ui_set(const char *group, const char *key, const char *value);
 
@@ -56,6 +57,41 @@ GtkWidget *dialog_button(Dialog *d, const char *label, const char *css_class, GC
 
 // power.c
 GtkWidget *power_page(void);
+
+// helpers.c
+// A call on the system bus; it may ask for the password (polkit). `cb` (may be NULL) gets the answer,
+// or NULL and what went wrong. Without a cb, problems are shown.
+typedef void (*Reply)(GVariant *answer, const char *error, gpointer data);
+void bus_call(const char *name, const char *path, const char *iface, const char *method, GVariant *args, Reply cb, gpointer data);
+void bus_properties(const char *name, const char *path, const char *iface, Reply cb, gpointer data); // answer: a{sv}
+void tell(const char *title, const char *text); // a problem, in a small window
+// Asks first; `yes` runs if the button named `button` is pressed. data is g_free'd afterwards.
+void confirm(const char *title, const char *text, const char *button, GCallback yes, gpointer data);
+void clear_list(GtkWidget *list);
+GtkWidget *add_note(GtkWidget *column, const char *text);
+GtkWidget *link_button(const char *label, const char *page); // goes to another page
+// A switch for a bool in GSettings; NULL if this computer doesn't know the key.
+GtkWidget *gsettings_row(const char *schema, const char *key, const char *title, const char *subtitle);
+gboolean gsettings_has(const char *schema, const char *key);
+// A command's output, waiting for it (NULL: it failed).
+char *command_output(const char *const *argv);
+void show_page(const char *page); // main.c
+
+// The pages in files of their own.
+GtkWidget *apps_page(void);
+GtkWidget *default_apps_page(void);
+GtkWidget *startup_page(void);
+GtkWidget *notifications_page(void);
+GtkWidget *shortcuts_page(void);
+GtkWidget *network_page(void);
+GtkWidget *about_page(void);
+GtkWidget *datetime_page(void);
+GtkWidget *region_page(void);
+GtkWidget *users_page(void);
+GtkWidget *privacy_page(void);
+GtkWidget *access_page(void);
+void access_start(void); // at login
+void mouse_extras(GtkWidget *column);
 
 // pages.c: packages' pages (page.h), for as long as they're installed. `changed`: they just did.
 void pages_into(GtkStack *stack, void (*changed)(void));

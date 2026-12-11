@@ -1086,7 +1086,8 @@ impl Shell {
         for id in new {
             let critical = self.notes.item(id).is_some_and(|i| i.urgency == 2);
             // With the list open they're right there; with Do Not Disturb only critical ones pop up.
-            if (!dnd || critical) && !self.center.is_shown() {
+            let quiet = self.notes.item(id).is_some_and(|i| i.quiet);
+            if (!dnd || critical) && !quiet && !self.center.is_shown() {
                 self.toasts.push(id, self.settings.notify_secs, critical);
             }
         }

@@ -226,8 +226,8 @@ where
                     let binds = &mut config.binds.0;
                     // Remove existing binds matching any new bind.
                     binds.retain(|bind| !part.0.iter().any(|new| new.key == bind.key));
-                    // Add all new binds.
-                    binds.extend(part.0);
+                    // Add all new binds (lnome: `Key { unbind; }` only removes).
+                    binds.extend(part.0.into_iter().filter(|b| b.action != Action::Unbind));
                 }
                 "environment" => {
                     let part = Environment::decode_node(node, ctx)?;
@@ -640,6 +640,22 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    #[test]
+    fn lnome_unbind() {
+        let dir = std::env::temp_dir().join(format!("lnome-unbind-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("settings.kdl"), "binds { Mod+Q { unbind; }; Alt+X { close-window; }; }").unwrap();
+        std::fs::write(
+            dir.join("config.kdl"),
+            "binds { Mod+Q { close-window; }; Mod+M { quit; }; }\ninclude \"settings.kdl\"",
+        )
+        .unwrap();
+        let config = Config::load(&dir.join("config.kdl")).config.unwrap();
+        let actions: Vec<_> = config.binds.0.iter().map(|b| b.action.clone()).collect();
+        assert_eq!(actions, [Action::Quit(false), Action::CloseWindow]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn can_create_default_config() {

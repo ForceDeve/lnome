@@ -22,6 +22,7 @@ typedef enum {
 	OPT_COLOR,  // "#rrggbb" or "#rrggbbaa"
 	OPT_CHOICE, // one of `choices`
 	OPT_SCALE,  // a whole number on a slider: from slow to fast, or with a `unit`
+	OPT_TIME,   // "HH:MM"
 } OptType;
 
 typedef struct {
@@ -83,6 +84,9 @@ gboolean settings_sync_fhi(const char *id, const char *theme_path, GError **err)
 char *settings_generate_kdl(GKeyFile *kf);
 
 char *settings_dir(void);
+
+// ---- shortcuts.c ----
+void shortcuts_kdl(GKeyFile *kf, GString *out); // lines for niri's binds section
 
 // ---- pages.c ----
 void pages_load(void); // finds the packages' pages; before settings_load

@@ -7,7 +7,7 @@
 //
 //   {"t":"state","dnd":false,"rev":7,"items":[{"id":3,"rev":7,"app":"…","icon":"…","image":"…",
 //     "summary":"…","body":"…","urgency":1,"time":1765300000,"unread":true,
-//     "actions":[["default","Open"]]}, …]}          (newest first)
+//     "actions":[["default","Open"]],"quiet":false,"lock":true}, …]}     (newest first)
 //
 // and sends commands, one per line: "dismiss ID", "clear", "action ID KEY", "dnd 0|1", "read"
 // (everything seen: the dot goes away).
@@ -34,6 +34,8 @@ typedef struct {
 	gint64 time;      // Unix seconds
 	gboolean unread;
 	gboolean resident;
+	gboolean quiet;   // into the list only, no pop-up
+	gboolean hide;    // not on the lock screen
 	char *image_file; // a PNG we wrote (deleted with the notification)
 } Note;
 
@@ -172,7 +174,7 @@ static char *state_json(void) {
 			json_str(s, n->actions[i + 1]);
 			g_string_append_c(s, ']');
 		}
-		g_string_append(s, "]}");
+		g_string_append_printf(s, "],\"quiet\":%s,\"lock\":%s}", n->quiet ? "true" : "false", n->hide ? "false" : "true");
 	}
 	g_string_append(s, "]}\n");
 	return g_string_free(s, FALSE);
@@ -346,6 +348,60 @@ static GVariant *hint(GVariant *hints, const char *a, const char *b) {
 	return v ? v : (b ? g_variant_lookup_value(hints, b, NULL) : NULL);
 }
 
+// ---- what each app may do (lnome Settings → Notifications) -----------------------------------
+
+static GKeyFile *settings(void) {
+	g_autofree char *path = g_build_filename(g_get_user_config_dir(), "lnome", "settings.ini", NULL);
+	GKeyFile *kf = g_key_file_new();
+	g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, NULL);
+	return kf;
+}
+
+// As a group name: no brackets or control characters.
+static char *app_key(const char *app) {
+	char *s = g_utf8_make_valid(app && *app ? app : "Other", -1);
+	for (char *c = s; *c; c++)
+		if (*c == '[' || *c == ']' || (guchar)*c < 0x20)
+			*c = '_';
+	return g_strstrip(s);
+}
+
+static gboolean allows(GKeyFile *kf, const char *app, const char *what) {
+	g_autofree char *group = g_strdup_printf("notify %s", app);
+	return !g_key_file_has_key(kf, group, what, NULL) || g_key_file_get_boolean(kf, group, what, NULL);
+}
+
+// So Settings can list it: ~/.local/state/lnome/notification-apps.
+static void remember_app(const char *app, const char *icon) {
+	static GHashTable *seen;
+	if (!seen)
+		seen = g_hash_table_new(g_str_hash, g_str_equal);
+	if (g_hash_table_contains(seen, app))
+		return;
+	g_hash_table_add(seen, g_strdup(app));
+	g_autofree char *dir = g_build_filename(g_get_user_state_dir(), "lnome", NULL), *path = g_build_filename(dir, "notification-apps", NULL);
+	g_mkdir_with_parents(dir, 0700);
+	g_autoptr(GKeyFile) kf = g_key_file_new();
+	g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, NULL);
+	g_key_file_set_string(kf, app, "icon", icon ? icon : "");
+	g_key_file_save_to_file(kf, path, NULL);
+}
+
+static void play(GKeyFile *kf) {
+	static gint64 last;
+	gint64 now = g_get_monotonic_time();
+	if (now - last < G_USEC_PER_SEC) // a burst is one sound
+		return;
+	last = now;
+	int volume = g_key_file_get_integer(kf, "notifications", "sound-volume", NULL);
+	g_autofree char *v = g_strdup_printf("%.2f", CLAMP(volume ? volume : 60, 1, 100) / 100.0);
+	for (char *c = v; *c; c++)
+		if (*c == ',')
+			*c = '.';
+	const char *argv[] = {"pw-play", "--media-role=Notification", "--volume", v, "/usr/share/sounds/freedesktop/stereo/message.oga", NULL};
+	g_spawn_async(NULL, (char **)argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL, NULL);
+}
+
 static guint32 notify(GVariant *params) {
 	const char *app, *icon, *summary, *body;
 	guint32 replaces;
@@ -353,6 +409,13 @@ static guint32 notify(GVariant *params) {
 	g_autoptr(GVariant) hints = NULL;
 	gint32 expire;
 	g_variant_get(params, "(&su&s&s&s^a&s@a{sv}i)", &app, &replaces, &icon, &summary, &body, &actions, &hints, &expire);
+
+	g_autoptr(GKeyFile) kf = settings();
+	g_autofree char *key = app_key(app);
+	g_autoptr(GVariant) entry = g_variant_lookup_value(hints, "desktop-entry", G_VARIANT_TYPE_STRING);
+	remember_app(key, icon && *icon && *icon != '/' && !strstr(icon, "://") ? icon : entry ? g_variant_get_string(entry, NULL) : NULL);
+	if (!allows(kf, key, "enabled"))
+		return ++S.next_id ? S.next_id : ++S.next_id;
 
 	g_autoptr(GVariant) tagv = hint(hints, "x-canonical-private-synchronous", "x-dunst-stack-tag");
 	const char *tag = tagv && g_variant_is_of_type(tagv, G_VARIANT_TYPE_STRING) ? g_variant_get_string(tagv, NULL) : NULL;
@@ -426,6 +489,12 @@ static guint32 notify(GVariant *params) {
 		if (de)
 			n->icon = g_strdup(g_variant_get_string(de, NULL));
 	}
+
+	n->quiet = !allows(kf, key, "popups");
+	n->hide = !allows(kf, key, "lock");
+	if (g_key_file_get_boolean(kf, "notifications", "sound", NULL) && (!S.dnd || n->urgency == 2) && allows(kf, key, "sound") && !n->quiet &&
+		!g_variant_lookup(hints, "suppress-sound", "b", NULL))
+		play(kf);
 
 	g_queue_push_head(&S.notes, n);
 	while (S.notes.length > MAX_KEPT) {

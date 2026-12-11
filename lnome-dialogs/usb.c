@@ -127,8 +127,7 @@ static void on_mounted(GObject *src, GAsyncResult *res, gpointer p) {
 	if (device_of(m->volume)) { // still plugged in
 		if (m->open)
 			open_mount(m->volume);
-		else
-			announce(m->volume);
+		announce(m->volume); // again, when it was opened from there: with Eject
 	}
 	g_object_set_data(G_OBJECT(op), "mounting", NULL);
 	g_signal_handlers_disconnect_by_data(op, m);
@@ -255,7 +254,7 @@ static void on_added(GVolumeMonitor *mon, GVolume *v, gpointer _) {
 
 	g_autoptr(GMount) m = g_volume_get_mount(v);
 	if (!m && g_volume_can_mount(v) && g_volume_should_automount(v) && popup_setting_bool("usb-mount", TRUE) && !screen_locked())
-		mount(v, FALSE); // announced once that's done
+		mount(v, popup_setting_bool("usb-open", FALSE)); // announced (or opened) once that's done
 	else
 		announce(v);
 }

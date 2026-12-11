@@ -248,12 +248,6 @@ void sound_set_loud(gboolean loud) {
 
 // ---- output and input devices ---------------------------------------------------------------
 
-static void clear_list(GtkWidget *list) {
-	GtkWidget *c;
-	while ((c = gtk_widget_get_first_child(list)))
-		gtk_list_box_remove(GTK_LIST_BOX(list), c);
-}
-
 // Picked by its row: what to tell pactl hangs on the check button.
 static void on_device(GtkCheckButton *c, gpointer kind) {
 	if (s.filling || !gtk_check_button_get_active(c))

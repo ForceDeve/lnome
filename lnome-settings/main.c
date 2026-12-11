@@ -47,6 +47,11 @@ typedef struct {
 
 static App app;
 
+void show_page(const char *page) {
+	if (gtk_stack_get_child_by_name(app.stack, page))
+		gtk_stack_set_visible_child_name(app.stack, page);
+}
+
 GtkWindow *ui_window(void) {
 	return app.window;
 }
@@ -164,12 +169,21 @@ static gboolean do_save(gpointer _) {
 }
 
 static void save_soon(void);
+static gboolean is_key(const Option *o, const char *group, const char *key);
 
 static void changed(const Option *o) {
 	if (!strcmp(o->group, "idle") || !strcmp(o->group, "power"))
 		app.idle_dirty = TRUE;
 	if (!strcmp(o->group, "sound"))
 		sound_set_loud(settings_get_bool(app.kf, "sound", "loud"));
+	if (is_key(o, "nightlight", "enabled")) { // does nothing if it's running
+		const char *argv[] = {"lnome-nightlight", NULL};
+		spawn_detached(argv);
+	}
+	if (is_key(o, "cursor", "size")) { // for apps
+		g_autoptr(GSettings) iface = g_settings_new("org.gnome.desktop.interface");
+		g_settings_set_int(iface, "cursor-size", settings_get_int(app.kf, "cursor", "size"));
+	}
 	save_soon();
 }
 
@@ -184,7 +198,10 @@ char *ui_get(const char *group, const char *key) {
 }
 
 void ui_set(const char *group, const char *key, const char *value) {
-	g_key_file_set_string(app.kf, group, key, value);
+	if (value)
+		g_key_file_set_string(app.kf, group, key, value);
+	else
+		g_key_file_remove_key(app.kf, group, key, NULL);
 	save_soon();
 }
 
@@ -388,6 +405,22 @@ static char *scale_text(GtkScale *scale, double value, gpointer o) {
 	return g_strdup_printf("%d %s", (int)value, ((const Option *)o)->unit);
 }
 
+static gboolean on_two_digits(GtkSpinButton *spin, gpointer _) {
+	char text[8];
+	g_snprintf(text, sizeof text, "%02d", gtk_spin_button_get_value_as_int(spin));
+	gtk_editable_set_text(GTK_EDITABLE(spin), text);
+	return TRUE;
+}
+
+static void on_time(GtkSpinButton *spin, gpointer data) {
+	const Option *o = data;
+	char text[16];
+	g_snprintf(text, sizeof text, "%02d:%02d", gtk_spin_button_get_value_as_int(g_object_get_data(G_OBJECT(spin), "hours")),
+		gtk_spin_button_get_value_as_int(g_object_get_data(G_OBJECT(spin), "minutes")));
+	g_key_file_set_string(app.kf, o->group, o->key, text);
+	changed(o);
+}
+
 static GtkWidget *option_row(const Option *o) {
 	GtkWidget *control = NULL;
 	switch (o->type) {
@@ -409,6 +442,27 @@ static GtkWidget *option_row(const Option *o) {
 			GtkWidget *u = gtk_label_new(o->unit);
 			gtk_widget_add_css_class(u, "dim-label");
 			gtk_box_append(GTK_BOX(control), u);
+		}
+		break;
+	}
+	case OPT_TIME: {
+		g_autofree char *now = settings_get_string(app.kf, o->group, o->key);
+		control = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+		GtkWidget *part[2];
+		for (int i = 0; i < 2; i++) {
+			part[i] = gtk_spin_button_new_with_range(0, i ? 59 : 23, i ? 5 : 1);
+			gtk_spin_button_set_wrap(GTK_SPIN_BUTTON(part[i]), TRUE);
+			gtk_spin_button_set_value(GTK_SPIN_BUTTON(part[i]), atoi(now + (i ? 3 : 0)));
+			gtk_orientable_set_orientation(GTK_ORIENTABLE(part[i]), GTK_ORIENTATION_HORIZONTAL);
+			g_signal_connect(part[i], "output", G_CALLBACK(on_two_digits), NULL);
+			if (i)
+				gtk_box_append(GTK_BOX(control), gtk_label_new(":"));
+			gtk_box_append(GTK_BOX(control), part[i]);
+		}
+		for (int i = 0; i < 2; i++) {
+			g_object_set_data(G_OBJECT(part[i]), "hours", part[0]);
+			g_object_set_data(G_OBJECT(part[i]), "minutes", part[1]);
+			g_signal_connect(part[i], "value-changed", G_CALLBACK(on_time), (gpointer)o);
 		}
 		break;
 	}
@@ -543,6 +597,8 @@ static GtkWidget *options_page(const char *group) {
 	GtkWidget *column;
 	GtkWidget *scroll = new_page(&column);
 	options_into(column, group);
+	if (!strcmp(group, "mouse"))
+		mouse_extras(column);
 	return scroll;
 }
 
@@ -1559,20 +1615,11 @@ static void on_open_panel(GtkButton *b, gpointer panel) {
 
 static GtkWidget *more_page(void) {
 	static const char *const panels[][3] = {
-		{"Connections", "network", "Network and VPN"},
+		{"Connections", "network", "VPN"},
 		{"Devices", "printers", "Printers"},
-		{"Devices", "removable-media", "Removable media"},
 		{"Devices", "color", "Colour profiles"},
-		{"System", "user-accounts", "Users"},
-		{"System", "region", "Region and language"},
-		{"System", "datetime", "Date and time"},
-		{"System", "universal-access", "Accessibility"},
-		{"System", "default-apps", "Default apps"},
-		{"System", "applications", "Apps and permissions"},
-		{"System", "privacy", "Privacy"},
 		{"System", "sharing", "Sharing"},
 		{"System", "online-accounts", "Online accounts"},
-		{"System", "info-overview", "About this computer"},
 	};
 	GtkWidget *column;
 	GtkWidget *scroll = new_page(&column);
@@ -1632,21 +1679,34 @@ static const SidebarPage SIDEBAR[] = {
 	{"Aesthetics", "cursor", "input-mouse-symbolic", "pointer mouse"},
 	{"Aesthetics", "animations", "media-playback-start-symbolic", "motion speed"},
 	{"Desktop", "windows", "focus-windows-symbolic", "focus ring border gaps"},
+	{"Desktop", "multitasking", "view-grid-symbolic", "workspaces hot corner alt tab overview tiling"},
 	{"Desktop", "dock", "view-app-grid-symbolic", "launcher"},
 	{"Desktop", "topbar", "preferences-system-time-symbolic", "panel clock status notifications"},
 	{"Desktop", "popups", "preferences-system-notifications-symbolic",
 		"osd volume brightness caps lock usb eject not responding keyring notification overlay"},
+	{"Desktop", "notifications", "preferences-system-notifications-symbolic", "do not disturb alerts sound lock screen"},
+	{"Apps", "apps", "application-x-executable-symbolic", "permissions flatpak storage installed"},
+	{"Apps", "default-apps", "starred-symbolic", "browser mail music video photos open with"},
+	{"Apps", "startup", "system-run-symbolic", "autostart login"},
 	{"Connections", "wifi", "network-wireless-symbolic", "wireless internet network password hidden hotspot ssid"},
+	{"Connections", "network", "network-wired-symbolic", "ethernet cable proxy ip dns airplane"},
 	{"Connections", "bluetooth", "bluetooth-active-symbolic", "pair headphones mouse keyboard phone device"},
 	{"Devices", "sound", "audio-speakers-symbolic", "volume speakers headphones microphone input output audio balance mute"},
 	{"Devices", "mouse", "input-mouse-symbolic", "pointer speed acceleration scroll wheel buttons"},
 	{"Devices", "touchpad", "input-touchpad-symbolic", "trackpad tap click scroll gestures"},
 	{"Devices", "keyboard", "input-keyboard-symbolic", "layout language input source typing shortcuts repeat caps compose"},
-	{"System", "displays", "video-display-symbolic", "monitor screen resolution refresh rate scale orientation brightness"},
+	{"Devices", "shortcuts", "preferences-desktop-keyboard-shortcuts-symbolic", "keys hotkeys binds custom command"},
+	{"System", "displays", "video-display-symbolic", "monitor screen resolution refresh rate scale orientation brightness night light warm blue"},
 	{"System", "idle", "system-lock-screen-symbolic", "screen off idle"},
+	{"System", "privacy", "security-high-symbolic", "camera microphone permissions screenshots background"},
 	{"System", "power", "battery-symbolic", "battery charging saver performance suspend sleep dim power button low"},
 	{"System", "recording", "media-record-symbolic", "video capture"},
-	{"System", "more", "preferences-system-symbolic", "vpn network users printers"},
+	{"System", "accessibility", "preferences-desktop-accessibility-symbolic", "large text contrast screen reader orca cursor"},
+	{"System", "users", "system-users-symbolic", "account password picture administrator"},
+	{"System", "region", "preferences-desktop-locale-symbolic", "language locale formats currency"},
+	{"System", "datetime", "x-office-calendar-symbolic", "clock time zone automatic"},
+	{"System", "about", "help-about-symbolic", "hostname computer name version hardware memory processor disk storage space"},
+	{"System", "more", "preferences-system-symbolic", "vpn printers colour sharing"},
 };
 
 static void add_page(GtkStack *stack, GtkWidget *page, const char *name, const char *title) {
@@ -1714,6 +1774,18 @@ static void build_window(GtkApplication *gapp) {
 	add_page(GTK_STACK(stack), keyboard_page(), "keyboard", "Keyboard");
 	add_page(GTK_STACK(stack), displays_page(), "displays", "Displays");
 	add_page(GTK_STACK(stack), power_page(), "power", "Power");
+	add_page(GTK_STACK(stack), apps_page(), "apps", "Apps");
+	add_page(GTK_STACK(stack), default_apps_page(), "default-apps", "Default Apps");
+	add_page(GTK_STACK(stack), startup_page(), "startup", "Startup Apps");
+	add_page(GTK_STACK(stack), notifications_page(), "notifications", "Notifications");
+	add_page(GTK_STACK(stack), shortcuts_page(), "shortcuts", "Keyboard Shortcuts");
+	add_page(GTK_STACK(stack), network_page(), "network", "Network");
+	add_page(GTK_STACK(stack), privacy_page(), "privacy", "Privacy");
+	add_page(GTK_STACK(stack), access_page(), "accessibility", "Accessibility");
+	add_page(GTK_STACK(stack), users_page(), "users", "Users");
+	add_page(GTK_STACK(stack), region_page(), "region", "Region & Language");
+	add_page(GTK_STACK(stack), datetime_page(), "datetime", "Date & Time");
+	add_page(GTK_STACK(stack), about_page(), "about", "About");
 	add_page(GTK_STACK(stack), more_page(), "more", "More Settings");
 	update_dependents();
 
@@ -1780,6 +1852,7 @@ static void startup(GtkApplication *gapp, gpointer _) {
 	if (service_mode) {
 		g_application_hold(G_APPLICATION(gapp));
 		build_window(gapp);
+		access_start();
 	}
 }
 

@@ -39,6 +39,7 @@ dock side/size, the cost view.
     PEAP/TTLS/PWD, saved networks, forget, connect by itself, limited data, show password, details).
     To do: hotspot, QR share, MAC randomisation, enterprise with a client certificate (TLS).*
 - [x] **Network** — wired, VPN (WireGuard/OpenVPN import), proxy (manual/auto/PAC)
+  - *Status 2026-12-11: Network page (wired, proxy). VPN is a package.*
 - [x] **Airplane mode** (rfkill: wifi + bluetooth + WWAN together)
 - [x] **Bluetooth** — on/off, pair, PIN dialog, forget, device battery levels, file send
   - *Status: Bluetooth page in lnome Settings (on/off, pair, code and PIN dialogs, connect, forget, battery).
@@ -60,6 +61,7 @@ dock side/size, the cost view.
     a layout only when the set of connected monitors changes. Still missing: mirroring, night light, external
     monitors' brightness (DDC).
 - [r] **Night Light** — on/off, sunset-sunrise or manual schedule, temperature
+  - *Status 2026-12-11: Displays page, `lnome-nightlight/` (gamma control; the sun from the time zone's city).*
 - [x] **Sound** — output/input device, volume, balance, input level meter, alert sound + volume, **per-app volume**, test speakers, over-amplification
   - *Status: Sound page in lnome Settings (devices, volume, balance, test, microphone level, volume and device per
     app, sound cards' profiles, louder than 100 %). To do: alert sounds (lnome plays none yet).*
@@ -104,15 +106,20 @@ dock side/size, the cost view.
   plus crossfaded Kepler shear, so it never winds up). Dithered and ASCII styles work on them, done in the same
   shader. Elsewhere: black hole as a still picture, others plain black.
 - [r] **Multitasking** — hot corner, active screen edges (tiling), fixed vs dynamic workspaces + count, workspaces on primary only vs all displays, Alt+Tab current workspace only
+  - *Status 2026-12-11: Multitasking page (hot corner, Alt+Tab, tiling). To do: fixed workspaces, primary display only.*
 - [r] **Notifications** — Do Not Disturb, lock-screen notifications, per-app on/off/banners/lock-screen
+  - *Status 2026-12-11: Notifications page, per app too; `notifications.lock-screen` on the lock screen.*
 - [ ] **Search** — providers on/off and order, search locations
 - [r/x] **Applications** — per-app permissions (Flatpak: background, notifications, camera, files…), default handlers for links/file types, storage/cache clearing, "autostart" visibility
+  - *Status 2026-12-11: Apps page (Flatpak permissions, data size). To do: uninstall, clear data.*
 - [r/x] **Default Apps** — web, mail, calendar, music, video, photos (**files → FHI**, **terminal → FHI**)
+  - *Status 2026-12-11: Default Apps page; saved in lnome-mimeapps.list, so for lnome only.*
 
 ### Privacy & security
 - [r] **Screen lock** — auto lock, lock delay, blank screen delay, show notifications on lock screen
 - [ ] **Location services** — on/off + per-app
 - [r] **Camera / Microphone** — on/off + per-app
+  - *Status 2026-12-11: Privacy page; sandboxed apps only.*
 - [d] **File history & trash** — remember recent files + duration, auto-empty trash/temp after N days
 - [d] **Diagnostics** — problem reporting
 - [x] **Firmware / device security** — HSI report (fwupd), Secure Boot status
@@ -120,15 +127,21 @@ dock side/size, the cost view.
 
 ### Accounts & sharing
 - [x] **Users** — add/remove, admin toggle, password, avatar, autologin, fingerprint enrol, parental controls
+  - *Status 2026-12-11: Users page (AccountsService). To do: autologin, parental controls; fingerprint is a package.*
 - [d] **Online Accounts** — Google/Nextcloud/Microsoft (feeds GNOME Calendar/Files) — maybe drop
 - [ ] **Sharing** — device name, file sharing, media sharing, remote desktop (RDP), remote login (SSH)
 
 ### System
 - [x] **Region & Language** — UI language, formats (date/number/currency), install languages
+  - *Status 2026-12-11: Region & Language page (localed; adds languages with locale-gen).*
 - [x] **Date & Time** — auto time (NTP), auto timezone, timezone picker, 24h/AM-PM, clock shows weekday/seconds/date
+  - *Status 2026-12-11: Date & Time page. To do: time zone by itself.*
 - [x] **Accessibility** — high contrast, large text, cursor size, reduce animations, screen reader (Orca), visual alerts, on-screen keyboard, repeat keys, cursor blink, sticky/slow/bounce keys, mouse keys, locate pointer (Ctrl), click assist, double-click delay, **zoom/magnifier**
+  - *Status 2026-12-11: Accessibility page. To do: sticky / slow / bounce keys, zoom, on-screen keyboard.*
 - [x] **About** — device name, hardware (CPU/GPU/RAM/disk), OS version, windowing system, system details copy
+  - *Status 2026-12-11: About page.*
 - [x] **Usage** — disk usage / storage
+  - *Status 2026-12-11: on the About page.*
 - [ ] **Software updates** — link to distro updater (GNOME Software is dropped)
 
 ### lnome-only extras (the "MORE controls")
@@ -186,6 +199,7 @@ dock side/size, the cost view.
 - [r] Workspaces: count, wrap-around, switch animation
 - [r] Screen recorder defaults (see section C)
 - [r] Startup apps (GNOME hides this in Tweaks)
+  - *Status 2026-12-11: Startup Apps page (lnome only).*
 - [ ] Window buttons (min/max/close) layout, focus mode (click/hover) (title bar double-click works)
 
 ---

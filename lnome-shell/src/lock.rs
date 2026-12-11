@@ -58,6 +58,7 @@ const FIELD_W: f32 = 320.;
 const FIELD_H: f32 = 44.;
 const DOT_R: f32 = 4.5;
 const DOT_GAP: f32 = 15.;
+const NOTE_H: f32 = 32.;
 const MAX_PASSWORD: usize = 1024;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -108,6 +109,10 @@ struct Locker {
     texts: HashMap<String, Option<Line>>,
     /// Write end of the `--daemonize` pipe: one byte once locked.
     notify: Option<fs::File>,
+    /// Notifications since it was locked (`notifications.lock-screen`).
+    notes: Vec<(String, String)>,
+    note_mode: String,
+    locked_at: i64,
     /// Tests: pretend this many characters were typed (display only).
     demo_len: Option<usize>,
     pictures_ready: bool,
@@ -180,6 +185,10 @@ pub fn run(daemonize: bool) -> anyhow::Result<()> {
         name: pam::full_name().or_else(pam::user_name).unwrap_or_default(),
         texts: HashMap::new(),
         notify,
+        notes: Vec::new(),
+        note_mode: crate::settings::Settings::load().lock_notes,
+        // (Tests: earlier ones too.)
+        locked_at: if std::env::var_os("LNOME_LOCK_DEMO").is_some() { 0 } else { unix_now() },
         demo_len: std::env::var("LNOME_LOCK_DEMO").ok().and_then(|v| v.parse().ok()),
         pictures_ready: false,
         snapshot: std::env::var_os("LNOME_LOCK_SNAPSHOT").map(PathBuf::from),
@@ -214,6 +223,19 @@ pub fn run(daemonize: bool) -> anyhow::Result<()> {
             l.redraw_all();
         })
         .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+    // Notifications that come while it's locked.
+    if l.note_mode != "off" {
+        let (tx, rx) = channel::channel::<Option<crate::notify::Snapshot>>();
+        let _link = crate::notify::spawn_client(tx);
+        handle
+            .insert_source(rx, |event, _, l: &mut Locker| {
+                if let channel::Event::Msg(Some(snap)) = event {
+                    l.set_notes(&snap);
+                }
+            })
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+    }
 
     // Redraw when the minute changes.
     handle
@@ -476,7 +498,42 @@ fn box_blur(pm: &mut Pixmap, r: usize) {
 
 // ---- state ------------------------------------------------------------------------------
 
+fn unix_now() -> i64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// The lock screen's list: what came since `since`, newest first, as (app, text).
+fn note_lines(items: &[crate::notify::Item], since: i64, full: bool) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for i in items.iter().filter(|i| i.lock && i.time >= since) {
+        let app = if i.app.is_empty() { "Notification" } else { &i.app };
+        let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(70).collect::<String>();
+        if full {
+            out.push((app.to_owned(), one_line(&i.summary)));
+        } else if let Some((_, n)) = out.iter_mut().find(|(a, _)| a == app) {
+            *n = (n.parse::<u32>().unwrap_or(1) + 1).to_string();
+        } else {
+            out.push((app.to_owned(), "1".to_owned()));
+        }
+    }
+    for (app, text) in &mut out {
+        *app = app.chars().take(30).collect();
+        if !full && text == "1" {
+            text.clear();
+        }
+    }
+    out
+}
+
 impl Locker {
+    fn set_notes(&mut self, snap: &crate::notify::Snapshot) {
+        let notes = note_lines(&snap.items, self.locked_at, self.note_mode == "full");
+        if notes != self.notes {
+            self.notes = notes;
+            self.redraw_all();
+        }
+    }
+
     fn add_surface(&mut self, output: wl_output::WlOutput) {
         let Some(lock) = &self.lock else { return };
         if self.surfaces.iter().any(|s| s.output == output) {
@@ -709,6 +766,38 @@ impl Locker {
             }
         }
 
+        // Notifications, in pills under that.
+        y += 44.;
+        let room = (((hf - 32. - y) / (NOTE_H + 8.)).floor().max(0.) as usize).min(5);
+        let notes = self.notes.clone();
+        let fits = if notes.len() > room { room.saturating_sub(1) } else { notes.len() };
+        let mut lines: Vec<(String, String)> = notes[..fits].to_vec();
+        if fits < notes.len() && room > 0 {
+            lines.push((format!("{} more", notes.len() - fits), String::new()));
+        }
+        for (app, what) in lines {
+            let a = self.text(&app, 14., [255, 255, 255, 255], true, s);
+            let w = if what.is_empty() { None } else { self.text(&what, 14., [225, 225, 232, 255], false, s) };
+            let aw = a.as_ref().map_or(0., |l| l.width);
+            let total = aw + w.as_ref().map_or(0., |l| l.width + 10.);
+            let x = cx - total / 2.;
+            if let Some(r) = Rect::from_xywh(x - 16., y, total + 32., NOTE_H) {
+                pm.fill_path(
+                    &rounded_rect(r, NOTE_H / 2.),
+                    &paint(Color::from_rgba8(0, 0, 0, 90)),
+                    FillRule::Winding,
+                    t,
+                    None,
+                );
+            }
+            for (l, lx) in [(a, x), (w, x + aw + 10.)] {
+                if let Some(l) = l {
+                    blit(&mut pm, &l.pixmap, lx, y + (NOTE_H - l.height) / 2., sf);
+                }
+            }
+            y += NOTE_H + 8.;
+        }
+
         if let Some(path) = self.snapshot.take() {
             let _ = pm.save_png(&path);
         }
@@ -916,6 +1005,21 @@ mod tests {
         );
         assert_eq!(file_uri_to_path("file:///x%2"), Some(PathBuf::from("/x%2")));
         assert_eq!(file_uri_to_path("https://x"), None);
+    }
+
+    #[test]
+    fn notes_on_the_lock_screen() {
+        let item = |app: &str, time, lock| crate::notify::Item {
+            app: app.into(),
+            summary: "Hello\nthere".into(),
+            time,
+            lock,
+            ..Default::default()
+        };
+        let items = [item("Chat", 12, true), item("Mail", 11, true), item("Chat", 10, true), item("Bank", 12, false), item("Old", 9, true)];
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(note_lines(&items, 10, false), [pair("Chat", "2"), pair("Mail", "")]);
+        assert_eq!(note_lines(&items[..2], 10, true), [pair("Chat", "Hello there"), pair("Mail", "Hello there")]);
     }
 
     #[test]

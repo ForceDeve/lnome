@@ -37,6 +37,8 @@ pub struct Settings {
     pub notify_secs: u64,
     /// `[popups]`: the small pop-ups.
     pub popups: crate::osd::Config,
+    /// `notifications.lock-screen`: off, apps or full.
+    pub lock_notes: String,
     /// `appearance.theme`: a theme file's id (see `theme.rs`).
     pub theme: String,
     /// `[style]`: the pills' and the dock's shape and material.
@@ -125,6 +127,7 @@ impl Settings {
                     kv.get("style.tint-color").map_or("", |v| v.as_str()),
                 ),
             },
+            lock_notes: kv.get("notifications.lock-screen").cloned().unwrap_or_else(|| "apps".to_owned()),
             popups: crate::osd::Config::parse(&kv),
             theme: kv.get("appearance.theme").cloned().unwrap_or_else(|| crate::theme::DEFAULT_ID.to_owned()),
         }

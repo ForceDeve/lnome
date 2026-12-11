@@ -1043,6 +1043,8 @@ GtkWidget *displays_page(void) {
 	gtk_box_append(GTK_BOX(h), d.apply);
 	gtk_revealer_set_child(GTK_REVEALER(d.bar), h);
 
+	options_into(column, "nightlight");
+
 	GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	gtk_box_append(GTK_BOX(page), scroll);
 	gtk_box_append(GTK_BOX(page), d.bar);

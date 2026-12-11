@@ -83,6 +83,37 @@ static const Option OPTIONS[] = {
 	 "How long a new notification shows before it goes into the list. Critical ones stay until closed; "
 	 "the pointer on one keeps it", "s", "Notifications", NULL},
 
+	{"multitasking", "hot-corner", OPT_CHOICE, "top-left", 0, 0, 0, "Hot corner",
+	 "Push the pointer into it to see all windows and workspaces", NULL, "Overview", NULL,
+	 "off=Off|top-left=Top left|top-right=Top right|bottom-left=Bottom left|bottom-right=Bottom right"},
+	{"multitasking", "alt-tab", OPT_BOOL, "true", 0, 0, 0, "Alt+Tab switches windows", "Super+Tab too", NULL, "Switching", NULL},
+	{"multitasking", "alt-tab-scope", OPT_CHOICE, "all", 0, 0, 0, "It shows", NULL, NULL, "Switching", "multitasking.alt-tab",
+	 "all=All windows|output=This monitor's|workspace=This workspace's"},
+	{"multitasking", "back-and-forth", OPT_BOOL, "false", 0, 0, 0, "Back to the last workspace",
+	 "Going to the workspace you're already on takes you to the one before", NULL, "Switching", NULL},
+	{"multitasking", "warp", OPT_BOOL, "false", 0, 0, 0, "The pointer follows",
+	 "It jumps to the window you switch to with the keyboard", NULL, "Switching", NULL},
+	{"multitasking", "width", OPT_CHOICE, "default", 0, 0, 0, "New windows' width", NULL, NULL, "Tiled windows", NULL,
+	 "default=Half|third=A third|two-thirds=Two thirds|full=The whole screen|own=As the app likes"},
+	{"multitasking", "center", OPT_CHOICE, "never", 0, 0, 0, "Move the focused one to the middle", NULL, NULL, "Tiled windows", NULL,
+	 "never=No|on-overflow=When it doesn't fit next to the last one|always=Always"},
+	{"multitasking", "center-single", OPT_BOOL, "false", 0, 0, 0, "Alone, in the middle",
+	 "A window that's the only one goes to the middle of the screen", NULL, "Tiled windows", NULL},
+
+	{"nightlight", "enabled", OPT_BOOL, "false", 0, 0, 0, "Night Light", "Warmer colours in the evening, easier on the eyes", NULL,
+	 "Night Light", NULL},
+	{"nightlight", "schedule", OPT_CHOICE, "sun", 0, 0, 0, "When", NULL, NULL, "Night Light", "nightlight.enabled",
+	 "sun=Sunset to sunrise|times=At set times|always=Always"},
+	{"nightlight", "from", OPT_TIME, "20:00", 0, 0, 0, "From", NULL, NULL, "Night Light", "nightlight.schedule=times&nightlight.enabled=true"},
+	{"nightlight", "to", OPT_TIME, "06:00", 0, 0, 0, "To", NULL, NULL, "Night Light", "nightlight.schedule=times&nightlight.enabled=true"},
+	{"nightlight", "temperature", OPT_SCALE, "3700", 1700, 6000, 100, "Colour", "Lower is warmer. Moving it shows it for a moment", "K",
+	 "Night Light", "nightlight.enabled"},
+
+	{"notifications", "lock-screen", OPT_CHOICE, "apps", 0, 0, 0, "On the lock screen", NULL, NULL, "Notifications", NULL,
+	 "off=Nothing|apps=Which apps|full=What they say"},
+	{"notifications", "sound", OPT_BOOL, "false", 0, 0, 0, "Sound", "Not in Do Not Disturb", NULL, "Notifications", NULL},
+	{"notifications", "sound-volume", OPT_SCALE, "60", 5, 100, 5, "How loud", NULL, "%", "Notifications", "notifications.sound"},
+
 	{"idle", "lock-after", OPT_INT, "5", 0, 240, 1, "Lock the screen after",
 	 "Minutes without input; 0 = never", "min", "When idle", NULL},
 	{"idle", "screen-off-after", OPT_INT, "10", 0, 240, 1, "Turn the screens off after",
@@ -263,6 +294,7 @@ static const Option OPTIONS[] = {
 	{"style", "tint-color", OPT_COLOR, "#3584e4", 0, 0, 0, "Colour", NULL, NULL, "Tint", "style.tint-with=custom"},
 
 	// Drawn by niri under the pointer (settings.kdl: cursor { glow / shadow }).
+	{"cursor", "size", OPT_SCALE, "24", 16, 96, 4, "Size", "Apps already open may keep the old one", "px", "Pointer", NULL},
 	{"cursor", "glow", OPT_BOOL, "false", 0, 0, 0, "Glow", "A soft light around the pointer", NULL, "Glow", NULL},
 	{"cursor", "glow-size", OPT_INT, "48", 12, 200, 4, "Size", NULL, "px", "Glow", "cursor.glow"},
 	{"cursor", "glow-strength", OPT_INT, "30", 5, 100, 5, "Brightness", NULL, "%", "Glow", "cursor.glow"},
@@ -373,6 +405,9 @@ static const Option OPTIONS[] = {
 	 "full=Notification with Open and Eject|small=Small pop-up|off=Nothing"},
 	{"popups", "usb-mount", OPT_BOOL, "true", 0, 0, 0, "Make it ready to use", "Not while the screen is locked", NULL, "USB sticks", NULL},
 
+	{"popups", "usb-open", OPT_BOOL, "false", 0, 0, 0, "Open it by itself", "Nothing on it is ever started", NULL, "USB sticks",
+	 "popups.usb-mount"},
+
 	{"popups", "not-responding", OPT_BOOL, "true", 0, 0, 0, "An app isn't responding", "Offers to force it to quit", NULL,
 	 "Windows that ask", NULL},
 	{"popups", "not-responding-seconds", OPT_INT, "10", 5, 120, 5, "After", "How long it may take to answer first", "s",
@@ -405,6 +440,7 @@ const Page PAGES[] = {
 	{"windows", "Windows", "preferences-desktop-appearance-symbolic"},
 	{"animations", "Animations", "preferences-desktop-screensaver-symbolic"},
 	{"dock", "Dock", "view-app-grid-symbolic"},
+	{"multitasking", "Multitasking", "view-grid-symbolic"},
 	{"topbar", "Top Bar", "preferences-system-time-symbolic"},
 	{"popups", "Pop-ups", "preferences-system-notifications-symbolic"},
 	{"idle", "Lock & Idle", "system-lock-screen-symbolic"},
@@ -482,6 +518,8 @@ void settings_fill(GKeyFile *kf) {
 			if (d < o->min || d > o->max)
 				g_key_file_set_value(kf, o->group, o->key, o->def);
 		}
+		if (o->type == OPT_TIME && !g_regex_match_simple("^([01][0-9]|2[0-3]):[0-5][0-9]$", v, 0, 0))
+			g_key_file_set_value(kf, o->group, o->key, o->def);
 		if (o->type == OPT_CHOICE) {
 			char **ids, **labels;
 			settings_choices(o, &ids, &labels);
@@ -656,6 +694,38 @@ static void gen_keyboard(GString *s, GKeyFile *kf) {
 	g_string_append(s, "    }\n");
 }
 
+// Only what isn't niri's default, so config.kdl can set these too.
+static void gen_tiling(GString *s, GKeyFile *kf) { // inside layout
+	g_autofree char *width = settings_get_string(kf, "multitasking", "width");
+	g_autofree char *center = settings_get_string(kf, "multitasking", "center");
+	if (!strcmp(width, "own"))
+		g_string_append(s, "    default-column-width {}\n");
+	else if (strcmp(width, "default"))
+		g_string_append_printf(s, "    default-column-width { proportion %s; }\n",
+			!strcmp(width, "third") ? "0.33333" : !strcmp(width, "full") ? "1.0" : "0.66667");
+	if (strcmp(center, "never"))
+		g_string_append_printf(s, "    center-focused-column \"%s\"\n", center);
+	if (settings_get_bool(kf, "multitasking", "center-single"))
+		g_string_append(s, "    always-center-single-column\n");
+}
+
+static void gen_multitasking(GString *s, GKeyFile *kf) {
+	g_autofree char *corner = settings_get_string(kf, "multitasking", "hot-corner");
+	if (strcmp(corner, "top-left"))
+		g_string_append_printf(s, "\ngestures {\n    hot-corners {\n        %s\n    }\n}\n", corner);
+
+	g_autofree char *scope = settings_get_string(kf, "multitasking", "alt-tab-scope");
+	if (!settings_get_bool(kf, "multitasking", "alt-tab")) {
+		g_string_append(s, "\nrecent-windows {\n    off\n}\n");
+	} else if (strcmp(scope, "all")) {
+		g_string_append(s, "\nrecent-windows {\n    binds {\n");
+		for (int i = 0; i < 8; i++)
+			g_string_append_printf(s, "        %s+%s%s { %s-window scope=\"%s\"%s; }\n", i & 4 ? "Mod" : "Alt", i & 1 ? "Shift+" : "",
+				i & 2 ? "grave" : "Tab", i & 1 ? "previous" : "next", scope, i & 2 ? " filter=\"app-id\"" : "");
+		g_string_append(s, "    }\n}\n");
+	}
+}
+
 static void package_include(const char *name, const char *kdl, gpointer s) {
 	g_string_append_printf(s, "include optional=true \"settings-%s.kdl\"\n", name);
 }
@@ -696,14 +766,15 @@ char *settings_generate_kdl(GKeyFile *kf) {
 		"    }\n"
 		"    shadow {\n"
 		"        %s\n"
-		"    }\n"
-		"}\n\n",
+		"    }\n",
 		settings_get_int(kf, "windows", "gaps"),
 		settings_get_bool(kf, "windows", "focus-ring") ? "on" : "off",
 		settings_get_int(kf, "windows", "focus-ring-width"), ring, ring_in,
 		settings_get_bool(kf, "windows", "border") ? "on" : "off",
 		settings_get_int(kf, "windows", "border-width"), bord, bord_in,
 		settings_get_bool(kf, "windows", "shadows") ? "on" : "off");
+	gen_tiling(s, kf);
+	g_string_append(s, "}\n\n");
 
 	int radius = settings_get_int(kf, "windows", "corner-radius");
 	gboolean behind = settings_get_bool(kf, "windows", "ring-behind-transparent");
@@ -728,18 +799,31 @@ char *settings_generate_kdl(GKeyFile *kf) {
 	// (A file may only have one input section.)
 	if (settings_get_bool(kf, "windows", "focus-follows-mouse"))
 		g_string_append(s, "    focus-follows-mouse max-scroll-amount=\"0%\"\n");
+	if (settings_get_bool(kf, "multitasking", "warp"))
+		g_string_append(s, "    warp-mouse-to-focus\n");
+	if (settings_get_bool(kf, "multitasking", "back-and-forth"))
+		g_string_append(s, "    workspace-auto-back-and-forth\n");
 	g_string_append(s, "}\n");
 
 	// With no bind, niri suspends.
 	g_autofree char *button = settings_get_string(kf, "power", "button");
+	g_autoptr(GString) binds = g_string_new(NULL);
 	if (strcmp(button, "suspend"))
-		g_string_append_printf(s, "\nbinds {\n    XF86PowerOff repeat=false allow-inhibiting=false hotkey-overlay-title=null { spawn %s; }\n}\n",
+		g_string_append_printf(binds, "    XF86PowerOff repeat=false allow-inhibiting=false hotkey-overlay-title=null { spawn %s; }\n",
 			strcmp(button, "nothing") ? "\"lnome-dialogs\" \"--end-session\" \"power-off\"" : "\"true\"");
+	shortcuts_kdl(kf, binds);
+	if (binds->len)
+		g_string_append_printf(s, "\nbinds {\n%s}\n", binds->str);
+
+	gen_multitasking(s, kf);
 
 	// Only when on: niri builds from before 2026-12-10 don't know these (the config would fail to load).
 	gboolean glow = settings_get_bool(kf, "cursor", "glow"), shadow = settings_get_bool(kf, "cursor", "shadow");
-	if (glow || shadow) {
+	int size = settings_get_int(kf, "cursor", "size");
+	if (glow || shadow || size != 24) {
 		g_string_append(s, "\ncursor {\n");
+		if (size != 24)
+			g_string_append_printf(s, "    xcursor-size %d\n", size);
 		if (glow) {
 			g_autofree char *col = color(kf, "cursor", "glow-color");
 			if (settings_get_bool(kf, "cursor", "glow-theme")) {
