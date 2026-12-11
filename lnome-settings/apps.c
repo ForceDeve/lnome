@@ -218,7 +218,6 @@ GtkWidget *default_apps_page(void) {
 		gtk_widget_set_valign(holders[i], GTK_ALIGN_CENTER);
 		gtk_list_box_append(GTK_LIST_BOX(list), make_row(APP_KINDS[i].title, APP_KINDS[i].subtitle, holders[i]));
 	}
-	add_note(column, "Only in lnome: other desktops keep their own.");
 	term_apps_section(column);
 	add_heading(column, "USB sticks and memory cards");
 	list = new_list();
@@ -473,7 +472,6 @@ GtkWidget *startup_page(void) {
 	gtk_widget_set_margin_top(add, 12);
 	g_signal_connect(add, "clicked", G_CALLBACK(on_startup_add), NULL);
 	gtk_box_append(GTK_BOX(column), add);
-	add_note(column, "Only in lnome: other desktops keep their own.");
 	g_signal_connect(scroll, "map", G_CALLBACK(on_startup_map), NULL);
 	return scroll;
 }

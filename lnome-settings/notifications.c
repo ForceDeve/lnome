@@ -157,11 +157,6 @@ GtkWidget *notifications_page(void) {
 	g_signal_connect(n.dnd, "notify::active", G_CALLBACK(on_dnd), NULL);
 	gtk_list_box_append(GTK_LIST_BOX(list), make_row("Do Not Disturb", "Nothing pops up but what's urgent", n.dnd));
 	options_into(column, "notifications");
-	list = new_list();
-	gtk_box_append(GTK_BOX(column), list);
-	gtk_widget_set_margin_top(list, 12);
-	gtk_list_box_append(GTK_LIST_BOX(list), make_row("Where and how long", "The dot or pill in the top bar, and how long one pops up",
-		link_button("Top Bar", "topbar")));
 	add_heading(column, "Apps");
 	n.none = add_note(column, "Apps show up here once they've sent a notification.");
 	n.list = new_list();

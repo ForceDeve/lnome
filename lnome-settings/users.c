@@ -60,6 +60,7 @@ static int admins(void) {
 
 typedef struct {
 	GtkWidget *window, *first, *second, *note, *ok, *login, *name, *admin; // the last three: a new user
+	GtkWidget *old; // one's own, when there are saved passwords
 	char *path;
 } Pass;
 
@@ -106,6 +107,47 @@ static void on_created(GVariant *v, const char *error, gpointer hash) {
 	explicit_bzero(h, strlen(h));
 }
 
+// The saved passwords (the keyring) open with the login password, so they have to get the new one too.
+static char *keyring_file(void) {
+	return g_build_filename(g_get_user_data_dir(), "keyrings", "login.keyring", NULL);
+}
+
+static GVariant *secret(const char *session, const char *s) {
+	return g_variant_new("(o@ay@ays)", session, g_variant_new_fixed_array(G_VARIANT_TYPE_BYTE, NULL, 0, 1),
+		g_variant_new_fixed_array(G_VARIANT_TYPE_BYTE, s, strlen(s), 1), "text/plain");
+}
+
+static gboolean keyring_password(const char *old, const char *new) {
+	static const char name[] = "org.freedesktop.secrets", path[] = "/org/freedesktop/secrets";
+	g_autoptr(GDBusConnection) bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+	g_autoptr(GVariant) s = !bus ? NULL : g_dbus_connection_call_sync(bus, name, path, "org.freedesktop.Secret.Service", "OpenSession",
+		g_variant_new("(sv)", "plain", g_variant_new_string("")), G_VARIANT_TYPE("(vo)"), G_DBUS_CALL_FLAGS_NONE, 5000, NULL, NULL);
+	if (!s)
+		return FALSE;
+	const char *session;
+	g_variant_get(s, "(v&o)", NULL, &session);
+	g_autoptr(GVariant) done = g_dbus_connection_call_sync(bus, name, path, "org.gnome.keyring.InternalUnsupportedGuiltRiddenInterface",
+		"ChangeWithMasterPassword", g_variant_new("(o@(oayays)@(oayays))", "/org/freedesktop/secrets/collection/login",
+			secret(session, old), secret(session, new)), NULL, G_DBUS_CALL_FLAGS_NONE, 5000, NULL, NULL);
+	return done != NULL;
+}
+
+typedef struct {
+	char *old, *new;
+} Change;
+
+static void on_own_changed(GVariant *v, const char *error, gpointer data) {
+	Change *c = data;
+	on_done(v, error, NULL);
+	if (v && *c->old && !keyring_password(c->old, c->new))
+		tell("Your password is changed, but not for saved passwords",
+			"They still open with the one they had: the current password you typed isn't it. lnome asks for it when they're needed.");
+	explicit_bzero(c->old, strlen(c->old));
+	explicit_bzero(c->new, strlen(c->new));
+	g_free(c->old), g_free(c->new);
+	g_free(c);
+}
+
 static void on_pass_ok(GtkButton *b, gpointer data) {
 	Pass *p = data;
 	g_autofree char *hash = hashed(text(p->first));
@@ -116,7 +158,11 @@ static void on_pass_ok(GtkButton *b, gpointer data) {
 	if (p->login)
 		bus_call(AS, AS_PATH, AS, "CreateUser", g_variant_new("(ssi)", text(p->login), *text(p->name) ? text(p->name) : text(p->login),
 			(int)gtk_switch_get_active(GTK_SWITCH(p->admin))), on_created, g_steal_pointer(&hash));
-	else
+	else if (p->old) {
+		Change *c = g_new0(Change, 1);
+		*c = (Change){g_strdup(text(p->old)), g_strdup(text(p->first))};
+		bus_call(AS, p->path, USER_IFACE, "SetPassword", g_variant_new("(ss)", hash, ""), on_own_changed, c);
+	} else
 		user_call(p->path, "SetPassword", g_variant_new("(ss)", hash, ""));
 	gtk_window_close(GTK_WINDOW(p->window));
 }
@@ -127,7 +173,7 @@ static void pass_free(gpointer data) {
 	g_free(p);
 }
 
-static void ask_password(const char *title, const char *note, const char *path) {
+static void ask_password(const char *title, const char *note, const char *path, gboolean ask_old) {
 	Dialog d = dialog_new(title, note);
 	Pass *p = g_new0(Pass, 1);
 	p->window = d.window;
@@ -141,6 +187,8 @@ static void ask_password(const char *title, const char *note, const char *path) 
 		dialog_field(&d, "Administrator", p->admin);
 		g_signal_connect(p->login, "changed", G_CALLBACK(pass_check), p);
 	}
+	if (ask_old)
+		dialog_field(&d, "Current password", p->old = gtk_password_entry_new());
 	p->first = gtk_password_entry_new();
 	gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(p->first), TRUE);
 	dialog_field(&d, "New password", p->first);
@@ -157,7 +205,7 @@ static void ask_password(const char *title, const char *note, const char *path) 
 }
 
 static void on_add(GtkButton *b, gpointer _) {
-	ask_password("Add someone", NULL, NULL);
+	ask_password("Add someone", NULL, NULL, FALSE);
 }
 
 // ---- one person ------------------------------------------------------------------------------
@@ -179,8 +227,12 @@ static void on_admin(GObject *sw, GParamSpec *ps, gpointer _) {
 
 static void on_password(GtkButton *b, gpointer path) {
 	const User *x = user_at(path);
-	if (x)
-		ask_password("New password", x->uid == getuid() ? "Saved passwords (the keyring) keep asking for the old one." : NULL, path);
+	if (!x)
+		return;
+	g_autofree char *keyring = keyring_file();
+	gboolean own = x->uid == getuid() && g_file_test(keyring, G_FILE_TEST_EXISTS);
+	ask_password("New password", own ? "The current one is for your saved passwords, so they open with the new one too. "
+		"Left empty, they keep the one they have." : NULL, path, own);
 }
 
 static void on_remove_yes(GtkButton *b, gpointer path) {

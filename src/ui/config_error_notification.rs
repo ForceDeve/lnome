@@ -254,5 +254,5 @@ pub fn error_text(markup: bool) -> String {
         "niri validate"
     };
 
-    format!("Failed to parse the config file. Please run {command} to see the errors.")
+    format!("There's a mistake in lnome's config file, so it keeps using the last one that worked. {command} says where.")
 }

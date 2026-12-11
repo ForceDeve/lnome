@@ -64,6 +64,7 @@ pub struct QState {
     pub bt_adapter: Option<String>,
     pub bt_devices: Vec<BtDev>,
     pub dark: bool,
+    pub nightlight: bool,
     /// lnome tiling mode (windows tile instead of floating).
     pub tiling: bool,
     /// Caffeine: no idle lock or screens off, or no sleep at all (caffeine.rs).
@@ -217,9 +218,10 @@ enum Tile {
     Dnd,
     Tiling,
     Caffeine,
+    NightLight,
 }
 
-const TILES: [Tile; 8] = [
+const TILES: [Tile; 9] = [
     Tile::Wifi,
     Tile::Bluetooth,
     Tile::Airplane,
@@ -228,8 +230,9 @@ const TILES: [Tile; 8] = [
     Tile::Dnd,
     Tile::Tiling,
     Tile::Caffeine,
+    Tile::NightLight,
 ];
-/// Tile rows (two tiles per row).
+/// Tile rows (two tiles per row; one alone in the last is as wide as two).
 const ROWS: usize = TILES.len().div_ceil(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -464,6 +467,11 @@ impl Quick {
         std::mem::replace(&mut self.state.dnd, dnd) != dnd
     }
 
+    /// Night Light, as it is in lnome Settings.
+    pub fn set_nightlight(&mut self, on: bool) {
+        self.state.nightlight = on;
+    }
+
     /// `lnome-shell --toggle-tiling` (keyboard shortcut).
     pub fn toggle_tiling(&mut self) {
         self.state.tiling = !saved_tiling();
@@ -478,6 +486,8 @@ impl Quick {
                 }
                 // Do Not Disturb comes from lnome-notifyd (set_dnd), not from this read.
                 state.dnd = self.state.dnd;
+                // Nor Night Light: lnome Settings writes it a moment after the click.
+                state.nightlight = self.state.nightlight;
                 if self.holding() {
                     state.brightness = self.state.brightness.or(state.brightness);
                 }
@@ -949,6 +959,11 @@ impl Quick {
                 self.state.caffeine = if self.state.caffeine == Level::Off { Level::Caffeine } else { Level::Off };
                 return Act::Caffeine(self.state.caffeine);
             }
+            Tile::NightLight => {
+                self.state.nightlight = !self.state.nightlight;
+                let v = format!("nightlight.enabled={}", self.state.nightlight);
+                self.run("nightlight", &["lnome-settings", "--set", &v], false);
+            }
             Tile::Profile => {}
         }
         Act::Redraw
@@ -990,6 +1005,14 @@ impl Quick {
                 (on, st.wifi.is_some() || st.bluetooth.is_some(), "Airplane Mode", if on { "On" } else { "Off" }.into(), "airplane-mode-symbolic".into())
             }
             Tile::Dark => (st.dark, true, "Dark Style", if st.dark { "On" } else { "Off" }.into(), "weather-clear-night-symbolic".into()),
+            Tile::NightLight => {
+                let sub = match (st.nightlight, crate::settings::night_now()) {
+                    (false, _) => "Off",
+                    (true, true) => "On",
+                    (true, false) => "On when it's night",
+                };
+                (st.nightlight, true, "Night Light", sub.into(), "night-light-symbolic".into())
+            }
             Tile::Profile => {
                 let p = st.profile.as_deref();
                 (
@@ -1243,7 +1266,8 @@ impl Quick {
                 let Some(&tile) = TILES.get(row * 2 + col) else {
                     continue;
                 };
-                let r = rect(PAD + col as f32 * (tw + GAP), y, tw, TILE_H);
+                let alone = col == 0 && row * 2 + 1 == TILES.len();
+                let r = rect(PAD + col as f32 * (tw + GAP), y, if alone { pw - 2. * PAD } else { tw }, TILE_H);
                 self.draw_tile(pm, s, r, tile);
             }
             y += TILE_H;

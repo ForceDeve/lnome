@@ -257,6 +257,11 @@ static void on_shortcuts(GtkButton *b, gpointer _) {
 	spawn_detached(argv);
 }
 
+void keyboard_show(void) {
+	if (k.list)
+		fill();
+}
+
 GtkWidget *keyboard_page(void) {
 	GtkWidget *column;
 	GtkWidget *scroll = new_page(&column);

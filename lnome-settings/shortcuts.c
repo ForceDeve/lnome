@@ -585,6 +585,15 @@ static void custom_fill(void) {
 	gtk_widget_set_visible(k.custom, gtk_widget_get_first_child(k.custom) != NULL);
 }
 
+void shortcuts_show(void) {
+	if (!k.custom)
+		return;
+	for (guint i = 0; i < k.binds->len; i++)
+		if (((Bind *)k.binds->pdata[i])->text)
+			bind_show(k.binds->pdata[i]);
+	custom_fill();
+}
+
 GtkWidget *shortcuts_page(void) {
 	GtkWidget *column, *scroll = new_page(&column);
 	k.binds = binds_read();

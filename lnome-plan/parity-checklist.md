@@ -30,8 +30,7 @@ The text never compares itself with GNOME.
 ring, border, colours, **fill behind transparent windows — off by default, fixes FHI transparency**, corner radius,
 shadows, gaps, focus-follows-mouse), Animations (on/off, speed), Dock, Top Bar, Lock & Idle (swayidle is started as
 `lnome-settings --run-idle` with these times), and links to GNOME Settings panels. lnome-shell reads the dock/top-bar
-keys and reloads on change (`lnome-shell/src/settings.rs`). Runs resident (`--service`, started at login, window hidden on close; cairo renderer — GL on NVIDIA stalls hidden windows) so it opens in ~0.1 s. Still to do: per-app rules, keyboard shortcuts page,
-dock side/size, the cost view.
+keys and reloads on change (`lnome-shell/src/settings.rs`). Runs resident (`--service`, started at login, window hidden on close; cairo renderer — GL on NVIDIA stalls hidden windows) so it opens in ~0.1 s. Still to do: per-app rules, the cost view.
 
 ### Connectivity
 - [x] **Wi-Fi** — scan/connect, hidden networks, saved networks (forget), hotspot, QR share, per-network details (IP, DNS, MAC randomisation, metered)
@@ -145,7 +144,7 @@ dock side/size, the cost view.
 - [ ] **Software updates** — link to distro updater (GNOME Software is dropped)
 
 ### lnome-only extras (the "MORE controls")
-- [r] Dock: side, size, auto-hide delay/reveal distance, pinned apps, show running indicators
+- [r] Dock: side (left, bottom, right; 2026-12-11), icon size (2026-12-11), auto-hide delay/reveal distance, pinned apps, show running indicators
   - *Status 2026-12-08:* v1 in `lnome-shell/` — left side, auto-hide (2 px edge strip, 350 ms hide delay), pinned apps
     in `~/.config/lnome/dock-pinned` (imported from GNOME favourites), running dots, click = launch/focus/cycle,
     middle = new instance, right = menu (windows, New Window, Pin/Unpin, Close), `LNOME_DOCK_AUTOHIDE=0` = always shown.

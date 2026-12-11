@@ -79,7 +79,7 @@ static gboolean config_includes_settings(void) {
 }
 
 static void show_banner(const char *text, gboolean offer_fix) {
-	gtk_label_set_text(GTK_LABEL(app.banner_label), text);
+	gtk_label_set_text(GTK_LABEL(app.banner_label), text ? text : "");
 	gtk_widget_set_visible(app.banner_button, offer_fix);
 	gtk_revealer_set_reveal_child(GTK_REVEALER(app.banner), text != NULL);
 }
@@ -108,32 +108,39 @@ static void on_add_include(GtkButton *b, gpointer _) {
 	show_banner(NULL, FALSE);
 }
 
-static void on_validated(GObject *src, GAsyncResult *res, gpointer _) {
-	GSubprocess *p = G_SUBPROCESS(src);
-	g_autofree char *out = NULL;
-	if (!g_subprocess_communicate_utf8_finish(p, res, &out, NULL, NULL))
-		return;
-	if (g_subprocess_get_if_exited(p) && g_subprocess_get_exit_status(p) != 0) {
-		g_autofree char *msg = g_strdup_printf("niri rejected the generated settings (it keeps the old ones):\n%s",
-			out ? g_strstrip(out) : "");
-		show_banner(msg, FALSE);
-	} else if (config_includes_settings()) {
-		show_banner(NULL, FALSE);
-	}
+// Runs `niri validate` on a file in the background. FALSE: it can't be run.
+static gboolean validate(const char *path, GAsyncReadyCallback done) {
+	g_autofree char *niri = niri_binary();
+	g_autoptr(GSubprocess) p = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_MERGE, NULL,
+		niri, "validate", "-c", path, NULL);
+	if (p)
+		g_subprocess_communicate_utf8_async(p, NULL, NULL, done, NULL);
+	return p != NULL;
 }
 
-/// Runs `niri validate` on the config (which includes settings.kdl) in the background.
-static void validate(void) {
-	g_autofree char *niri = niri_binary();
+// Did it like the file? What it said otherwise goes to the log.
+static gboolean validated(GObject *src, GAsyncResult *res) {
+	GSubprocess *p = G_SUBPROCESS(src);
+	g_autofree char *out = NULL;
+	if (!g_subprocess_communicate_utf8_finish(p, res, &out, NULL, NULL) || !g_subprocess_get_if_exited(p) ||
+		g_subprocess_get_exit_status(p) == 0)
+		return TRUE;
+	g_warning("niri validate: %s", out ? out : "");
+	return FALSE;
+}
+
+static void on_config_validated(GObject *src, GAsyncResult *res, gpointer _) {
+	if (!validated(src, res))
+		show_banner("There's a mistake in config.kdl, so changes to windows and shortcuts wait until it's fixed. "
+			"To see where, run: niri validate", FALSE);
+	else if (config_includes_settings())
+		show_banner(NULL, FALSE);
+}
+
+static void validate_config(void) {
 	g_autofree char *cfg = config_path();
-	if (!g_file_test(cfg, G_FILE_TEST_EXISTS))
-		return;
-	GSubprocess *p = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_MERGE, NULL,
-		niri, "validate", "-c", cfg, NULL);
-	if (p) {
-		g_subprocess_communicate_utf8_async(p, NULL, NULL, on_validated, NULL);
-		g_object_unref(p);
-	}
+	if (g_file_test(cfg, G_FILE_TEST_EXISTS))
+		validate(cfg, on_config_validated);
 }
 
 void spawn_detached(const char *const *argv) {
@@ -154,15 +161,91 @@ static void restart_idle(void) {
 	spawn_detached(argv);
 }
 
+static void save_soon(void);
+static void show_settings(void);
+
+// What niri reads is tried out before it gets it, so a mistake never reaches it: then the settings go
+// back to how they were the last time they worked.
+static struct {
+	gboolean running, again; // trying one out; something changed meanwhile
+	char *good, *now;        // settings.ini: as it last worked; as it is tried out
+} tried;
+
+static void try_kdl(void);
+
+static void try_worked(void) {
+	g_free(tried.good);
+	tried.good = g_steal_pointer(&tried.now);
+}
+
+static void on_tried(GObject *src, GAsyncResult *res, gpointer _) {
+	g_autofree char *dir = settings_dir(), *path = g_build_filename(dir, "settings-try.kdl", NULL);
+	gboolean ok = validated(src, res);
+	g_unlink(path);
+	tried.running = FALSE;
+	if (ok && tried.again) {
+		try_worked();
+		try_kdl();
+		return;
+	}
+	g_autoptr(GError) err = NULL;
+	if (ok) {
+		try_worked();
+		if (app.save_id) // changed since; that comes by here too
+			return;
+		if (settings_write_kdl(app.kf, &err))
+			validate_config();
+		else
+			show_banner(err->message, FALSE);
+		return;
+	}
+	tried.again = FALSE;
+	if (app.save_id)
+		g_source_remove(app.save_id);
+	app.save_id = 0;
+	if (!tried.good || !g_key_file_load_from_data(app.kf, tried.good, -1, G_KEY_FILE_KEEP_COMMENTS, NULL)) {
+		show_banner("Something in your settings doesn't work, so windows and shortcuts keep the ones they had.", FALSE);
+		return;
+	}
+	settings_fill(app.kf);
+	settings_save_ini(app.kf, NULL);
+	show_settings();
+	if (app.save_id) // nothing to save: it's what the files have
+		g_source_remove(app.save_id);
+	app.save_id = 0;
+	show_banner("That didn't work, so lnome put your settings back to how they were.", FALSE);
+}
+
+static void try_kdl(void) {
+	tried.again = tried.running;
+	if (tried.running)
+		return;
+	g_free(tried.now);
+	tried.now = settings_data(app.kf);
+	g_autoptr(GError) err = NULL;
+	g_autofree char *path = settings_try_kdl(app.kf, &err);
+	if (err) {
+		show_banner(err->message, FALSE);
+	} else if (!path) { // nothing new for niri
+		try_worked();
+		validate_config();
+	} else if (validate(path, on_tried)) {
+		tried.running = TRUE;
+	} else { // no niri to ask
+		g_unlink(path);
+		settings_write_kdl(app.kf, NULL);
+	}
+}
+
 static gboolean do_save(gpointer _) {
 	app.save_id = 0;
 	GError *err = NULL;
-	if (!settings_save(app.kf, &err)) {
+	if (!settings_save_ini(app.kf, &err)) {
 		show_banner(err->message, FALSE);
 		g_error_free(err);
 		return G_SOURCE_REMOVE;
 	}
-	validate();
+	try_kdl();
 	if (app.idle_dirty) {
 		app.idle_dirty = FALSE;
 		restart_idle();
@@ -170,7 +253,6 @@ static gboolean do_save(gpointer _) {
 	return G_SOURCE_REMOVE;
 }
 
-static void save_soon(void);
 static gboolean is_key(const Option *o, const char *group, const char *key);
 static void look_follow(void);
 
@@ -615,12 +697,17 @@ GtkWidget *option_row_of(const char *group, const char *key) {
 	return app.rows ? g_hash_table_lookup(app.rows, id) : NULL;
 }
 
+// The group whose page it's on: the top bar's options for notifications are with the rest of those.
+static const char *option_page(const Option *o) {
+	return !strcmp(o->group, "topbar") && !strcmp(o->section, "Notifications") ? "notifications" : o->group;
+}
+
 void options_into(GtkWidget *column, const char *group) {
 	const char *section = NULL;
 	GtkWidget *list = NULL;
 	for (size_t i = 0; i < settings_count(); i++) {
 		const Option *o = settings_option(i);
-		if (strcmp(o->group, group))
+		if (strcmp(option_page(o), group))
 			continue;
 		if (!section || strcmp(section, o->section)) {
 			section = o->section;
@@ -1531,14 +1618,11 @@ static gboolean theme_is_dark(void) {
 	return dark;
 }
 
-static void look_go(const char *to) {
-	gboolean dark = theme_is_dark();
-	if (!settings_look_set(app.kf, to))
-		return;
+// The window shows what the settings say now.
+static void show_settings(void) {
 	app.syncing = TRUE;
 	for (size_t i = 0; i < settings_count(); i++)
-		if (!strcmp(settings_option(i)->group, "wallpaper"))
-			option_sync(settings_option(i));
+		option_sync(settings_option(i));
 	if (pe.flow) {
 		g_autofree char *palette = g_key_file_get_string(app.kf, "wallpaper", "custom-palette", NULL);
 		palette_fill(palette);
@@ -1550,10 +1634,19 @@ static void look_go(const char *to) {
 	theme_to_widgets();
 	update_dependents();
 	look_buttons();
+	shortcuts_show();
+	keyboard_show();
+	theme_applied();
+}
+
+static void look_go(const char *to) {
+	gboolean dark = theme_is_dark();
+	if (!settings_look_set(app.kf, to))
+		return;
+	show_settings();
 	if (theme_is_dark() != dark)
 		match_gnome_style(!dark);
 	ensure_wallpaper();
-	theme_applied();
 }
 
 static void look_follow(void) {
@@ -2015,9 +2108,35 @@ static void on_page(GSimpleAction *a, GVariant *page, gpointer gapp) {
 	gtk_window_present(app.window);
 }
 
+// "group.key=value" of an option, from another program (quick settings).
+static const Option *set_option(GKeyFile *kf, const char *text) {
+	g_autofree char *key = g_strdup(text);
+	char *dot = strchr(key, '.'), *eq = dot ? strchr(dot, '=') : NULL;
+	if (!eq)
+		return NULL;
+	*dot = *eq = 0;
+	const Option *o = settings_find(key, dot + 1);
+	if (o)
+		g_key_file_set_value(kf, o->group, o->key, eq + 1);
+	settings_fill(kf); // a value it can't have: the default
+	return o;
+}
+
+static void on_set(GSimpleAction *a, GVariant *text, gpointer _) {
+	const Option *o = set_option(app.kf, g_variant_get_string(text, NULL));
+	if (!o)
+		return;
+	app.syncing = TRUE;
+	option_sync(o);
+	app.syncing = FALSE;
+	update_dependents();
+	changed(o);
+}
+
 static void startup(GtkApplication *gapp, gpointer _) {
 	trace("startup");
-	static const GActionEntry actions[] = {{.name = "page", .activate = on_page, .parameter_type = "s"}};
+	static const GActionEntry actions[] = {{.name = "page", .activate = on_page, .parameter_type = "s"},
+		{.name = "set", .activate = on_set, .parameter_type = "s"}};
 	g_action_map_add_action_entries(G_ACTION_MAP(gapp), actions, G_N_ELEMENTS(actions), gapp);
 	if (service_mode) {
 		g_application_hold(G_APPLICATION(gapp));
@@ -2081,12 +2200,22 @@ int main(int argc, char **argv) {
 		flags |= G_APPLICATION_NON_UNIQUE;
 
 	app.kf = settings_load();
+	tried.good = settings_data(app.kf);
 	app.dependents = g_ptr_array_new_with_free_func(g_free);
 	app.sections = g_ptr_array_new();
 	const char *id = g_getenv("LNOME_SETTINGS_APP_ID"); // tests: run beside the real one
 	GtkApplication *gapp = gtk_application_new(id ? id : APP_ID, flags);
 	g_signal_connect(gapp, "startup", G_CALLBACK(startup), NULL);
 	g_signal_connect(gapp, "activate", G_CALLBACK(activate), NULL);
+	if (argc > 2 && !strcmp(argv[1], "--set")) {
+		// The running one keeps the settings: it has to do it.
+		if (g_application_register(G_APPLICATION(gapp), NULL, NULL) && g_application_get_is_remote(G_APPLICATION(gapp))) {
+			g_action_group_activate_action(G_ACTION_GROUP(gapp), "set", g_variant_new_string(argv[2]));
+			g_dbus_connection_flush_sync(g_application_get_dbus_connection(G_APPLICATION(gapp)), NULL, NULL);
+			return 0;
+		}
+		return set_option(app.kf, argv[2]) && settings_save(app.kf, NULL) ? 0 : 1;
+	}
 	if (argc > 2 && !strcmp(argv[1], "--page")) {
 		GError *err = NULL;
 		if (!g_application_register(G_APPLICATION(gapp), NULL, &err)) {
@@ -2104,7 +2233,7 @@ int main(int argc, char **argv) {
 	int status = g_application_run(G_APPLICATION(gapp), argc, argv);
 	if (app.save_id) { // flush a pending change
 		g_source_remove(app.save_id);
-		do_save(NULL);
+		settings_save(app.kf, NULL);
 	}
 	g_object_unref(gapp);
 	return status;

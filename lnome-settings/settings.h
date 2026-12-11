@@ -80,6 +80,13 @@ char *settings_get_string(GKeyFile *kf, const char *group, const char *key);
 const char *settings_look(GKeyFile *kf); // "day" or "night"
 gboolean settings_look_set(GKeyFile *kf, const char *look); // FALSE: it's that one already
 
+// The whole settings.ini, as text.
+char *settings_data(GKeyFile *kf);
+gboolean settings_save_ini(GKeyFile *kf, GError **err);
+// Writes what would be settings.kdl to a file next to it, for trying out: its path. NULL: an error, or
+// settings.kdl is like that already.
+char *settings_try_kdl(GKeyFile *kf, GError **err);
+
 // Writes settings.ini and settings.kdl. Returns FALSE and sets *err on failure.
 gboolean settings_save(GKeyFile *kf, GError **err);
 gboolean settings_write_kdl(GKeyFile *kf, GError **err);

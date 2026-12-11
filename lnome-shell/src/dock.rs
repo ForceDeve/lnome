@@ -1,4 +1,7 @@
-//! The side dock: which apps it shows, what clicks do, and how it is drawn.
+//! The dock: which apps it shows, what clicks do, and how it is drawn.
+//!
+//! It's laid out and drawn as if at the left edge: x is away from the screen's edge, y along it.
+//! `Side` turns points and pixels to where it really is; only the icons mustn't be turned.
 
 use std::collections::HashMap;
 use std::fs;
@@ -18,11 +21,72 @@ use crate::theme;
 // Geometry, in logical pixels.
 pub const EDGE_GAP: u32 = 8; // between the screen edge and the panel
 const PANEL_PAD: u32 = 6; // between the panel border and the cells
-const MAX_CELL: u32 = 64;
 const ICON_RATIO: f32 = 0.75; // icon size relative to its cell
-pub const PANEL_W: u32 = MAX_CELL + 2 * PANEL_PAD;
-pub const SURFACE_W: u32 = EDGE_GAP + PANEL_W;
 pub(crate) const RADIUS: f32 = 18.;
+
+/// The screen edge it's on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+    Bottom,
+}
+
+impl Side {
+    pub fn from_id(id: &str) -> Self {
+        match id {
+            "right" => Self::Right,
+            "bottom" => Self::Bottom,
+            _ => Self::Left,
+        }
+    }
+
+    /// A surface's (thickness, length), from its width and height.
+    fn across_along(self, (w, h): (u32, u32)) -> (u32, u32) {
+        if self == Self::Bottom { (h, w) } else { (w, h) }
+    }
+
+    /// A point of the surface as it would be at the left edge.
+    pub fn to_left(self, (w, h): (u32, u32), x: f64, y: f64) -> (f64, f64) {
+        match self {
+            Self::Left => (x, y),
+            Self::Right => (w as f64 - x, y),
+            Self::Bottom => (h as f64 - y, x),
+        }
+    }
+
+    /// A rectangle at the left edge, where it really is.
+    pub fn place(self, (w, h): (u32, u32), r: Rect) -> Rect {
+        let (w, h) = (w as f32, h as f32);
+        match self {
+            Self::Left => Some(r),
+            Self::Right => Rect::from_xywh(w - r.right(), r.top(), r.width(), r.height()),
+            Self::Bottom => Rect::from_xywh(r.top(), h - r.right(), r.height(), r.width()),
+        }
+        .unwrap_or(r)
+    }
+
+    /// A picture drawn at the left edge, turned to this one.
+    fn turn(self, left: Pixmap) -> Pixmap {
+        if self == Self::Left {
+            return left;
+        }
+        let (tw, th) = (left.width() as usize, left.height() as usize);
+        let (w, h) = if self == Self::Bottom { (th, tw) } else { (tw, th) };
+        let Some(mut out) = Pixmap::new(w as u32, h as u32) else { return left };
+        let (from, to) = (left.pixels(), out.pixels_mut());
+        for y in 0..th {
+            for x in 0..tw {
+                let at = match self {
+                    Self::Bottom => (tw - 1 - x) * w + y,
+                    _ => y * w + (tw - 1 - x),
+                };
+                to[at] = from[y * tw + x];
+            }
+        }
+        out
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum MenuAction {
@@ -54,7 +118,10 @@ pub struct Dock {
     icons: IconCache,
     /// Dots for open windows (lnome Settings → Dock → Running indicators).
     pub show_dots: bool,
-    /// Where the pointer is over the dock (materials that follow it).
+    pub side: Side,
+    /// How big the icons are when there's room for all of them.
+    pub icon_size: u32,
+    /// Where the pointer is over the dock (materials that follow it), as if at the left edge.
     pub pointer: Option<(f32, f32)>,
 }
 
@@ -80,6 +147,8 @@ impl Dock {
             apps,
             icons: IconCache::new(),
             show_dots: true,
+            side: Side::Left,
+            icon_size: 48,
             pointer: None,
         };
         dock.rebuild();
@@ -160,14 +229,24 @@ impl Dock {
         self.items = items;
     }
 
-    pub fn layout(&self, surface_h: u32) -> Layout {
+    fn max_cell(&self) -> u32 {
+        (self.icon_size as f32 / ICON_RATIO).round() as u32
+    }
+
+    /// How far it reaches from the screen's edge.
+    pub fn thickness(&self) -> u32 {
+        EDGE_GAP + self.max_cell() + 2 * PANEL_PAD
+    }
+
+    /// `len`: how long the edge is.
+    pub fn layout(&self, len: u32) -> Layout {
         // +1: the "Show Apps" button below the apps.
         let n = (self.items.len() + 1) as f32;
-        let avail = surface_h as f32 - 2. * EDGE_GAP as f32 - 2. * PANEL_PAD as f32;
-        let cell = (avail / n).min(MAX_CELL as f32).max(16.);
+        let avail = len as f32 - 2. * EDGE_GAP as f32 - 2. * PANEL_PAD as f32;
+        let cell = (avail / n).min(self.max_cell() as f32).max(16.);
         let panel_h = cell * n + 2. * PANEL_PAD as f32;
-        let y = ((surface_h as f32 - panel_h) / 2.).max(0.);
-        let panel = Rect::from_xywh(EDGE_GAP as f32, y, PANEL_W as f32, panel_h).unwrap();
+        let y = ((len as f32 - panel_h) / 2.).max(0.);
+        let panel = Rect::from_xywh(EDGE_GAP as f32, y, cell + 2. * PANEL_PAD as f32, panel_h).unwrap();
         Layout {
             first_cell_y: y + PANEL_PAD as f32,
             cell,
@@ -176,8 +255,9 @@ impl Dock {
     }
 
     /// Index of the item under a point (surface coordinates), if any.
-    pub fn hit(&self, surface_h: u32, x: f64, y: f64) -> Option<usize> {
-        let l = self.layout(surface_h);
+    pub fn hit(&self, size: (u32, u32), x: f64, y: f64) -> Option<usize> {
+        let l = self.layout(self.side.across_along(size).1);
+        let (x, y) = self.side.to_left(size, x, y);
         if x < l.panel.left() as f64 || x > l.panel.right() as f64 {
             return None;
         }
@@ -278,22 +358,38 @@ impl Dock {
     }
 
     /// Where an item's cell is, in surface coordinates (for placing its menu).
-    pub fn cell_rect(&self, surface_h: u32, index: usize) -> Rect {
-        let l = self.layout(surface_h);
+    pub fn cell_rect(&self, size: (u32, u32), index: usize) -> Rect {
+        let l = self.layout(self.side.across_along(size).1);
         let y = l.first_cell_y + index as f32 * l.cell;
-        Rect::from_xywh(l.panel.left(), y, l.panel.width(), l.cell).unwrap()
+        self.side.place(size, Rect::from_xywh(l.panel.left(), y, l.panel.width(), l.cell).unwrap())
     }
 
-    /// Draws the panel into `pm` (physical pixels), shifted left by `offset` logical pixels.
-    pub fn draw(&mut self, pm: &mut Pixmap, scale: u32, surface_h: u32, offset: f32, hover: Option<usize>) {
+    /// Where the pointer counts as on the dock (while it's out), or brings it out: from the very
+    /// edge, so the gap doesn't count as leaving.
+    pub fn input_rect(&self, size: (u32, u32), out: bool, trigger: f32) -> Rect {
+        let (_, len) = self.side.across_along(size);
+        let l = self.layout(len);
+        let r = if out {
+            Rect::from_xywh(0., l.panel.top(), l.panel.right(), l.panel.height())
+        } else {
+            Rect::from_xywh(0., 0., trigger, len as f32)
+        };
+        self.side.place(size, r.unwrap())
+    }
+
+    /// Draws the panel (physical pixels), `offset` logical pixels out of view.
+    pub fn draw(&mut self, scale: u32, size: (u32, u32), offset: f32, hover: Option<usize>) -> Option<Pixmap> {
         let s = scale as f32;
-        let l = self.layout(surface_h);
+        let (thick, len) = self.side.across_along(size);
+        let mut left = Pixmap::new(thick * scale, len * scale)?;
+        let pm = &mut left;
+        let l = self.layout(len);
         let t = Transform::from_scale(s, s).pre_translate(-offset, 0.);
 
         // Panel: shape and material from lnome Settings → Bar Style (style.rs).
         if style::get().shape == style::Shape::Fade {
-            // The whole left edge, fading out by the surface's right side (no hard cut).
-            if let Some(area) = Rect::from_xywh(0., 0., SURFACE_W as f32, surface_h as f32) {
+            // The whole edge, fading out by the surface's other side (no hard cut).
+            if let Some(area) = Rect::from_xywh(0., 0., thick as f32, len as f32) {
                 style::band(pm, t, area, style::Kind::Dock, self.pointer, &[l.panel]);
             }
         } else {
@@ -301,6 +397,7 @@ impl Dock {
         }
 
         let icon_px = ((l.cell * ICON_RATIO) * s).round() as u32;
+        let mut icons = Vec::new(); // drawn last, upright
         for (i, item) in self.items.iter().enumerate() {
             let y = l.first_cell_y + i as f32 * l.cell;
             let cell = Rect::from_xywh(l.panel.left() + PANEL_PAD as f32, y, l.cell, l.cell).unwrap();
@@ -326,14 +423,7 @@ impl Dock {
             let ix = (l.panel.left() + PANEL_PAD as f32 + (l.cell - l.cell * ICON_RATIO) / 2. - offset) * s;
             let iy = (y + (l.cell - l.cell * ICON_RATIO) / 2.) * s;
             match icon {
-                Some(icon) => pm.draw_pixmap(
-                    ix.round() as i32,
-                    iy.round() as i32,
-                    icon.as_ref(),
-                    &PixmapPaint::default(),
-                    Transform::identity(),
-                    None,
-                ),
+                Some(icon) => icons.push((ix.round() as i32, iy.round() as i32, icon)),
                 None => {
                     let r = Rect::from_xywh(ix / s, iy / s, l.cell * ICON_RATIO, l.cell * ICON_RATIO).unwrap();
                     let p = rounded_rect(r, 8.);
@@ -376,6 +466,18 @@ impl Dock {
                 }
             }
         }
+
+        let mut pm = self.side.turn(left);
+        let (w, h) = (pm.width() as i32, pm.height() as i32);
+        for (x, y, icon) in icons {
+            let (x, y) = match self.side {
+                Side::Left => (x, y),
+                Side::Right => (w - x - icon.width() as i32, y),
+                Side::Bottom => (y, h - x - icon.height() as i32),
+            };
+            pm.draw_pixmap(x, y, icon.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        }
+        Some(pm)
     }
 
     pub fn is_apps_button(&self, index: usize) -> bool {
@@ -463,4 +565,35 @@ fn save_pinned(path: &PathBuf, pinned: &[String]) -> std::io::Result<()> {
         text.push('\n');
     }
     fs::write(path, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A rectangle placed at each edge holds exactly the points that turn back into it.
+    #[test]
+    fn sides_turn_back() {
+        for (side, size) in [(Side::Left, (80, 600)), (Side::Right, (80, 600)), (Side::Bottom, (600, 80))] {
+            let r = Rect::from_xywh(8., 100., 60., 40.).unwrap();
+            let p = side.place(size, r);
+            let (x, y) = ((p.left() + p.right()) / 2., (p.top() + p.bottom()) / 2.);
+            let (x, y) = side.to_left(size, x as f64, y as f64);
+            assert_eq!((x, y), (38., 120.), "{side:?}");
+        }
+    }
+
+    /// The picture turns the same way as the points.
+    #[test]
+    fn pictures_turn_too() {
+        for (side, (w, h)) in [(Side::Right, (8u32, 30u32)), (Side::Bottom, (30, 8))] {
+            let mut pm = Pixmap::new(8, 30).unwrap();
+            let one = Rect::from_xywh(2., 10., 1., 1.).unwrap();
+            pm.fill_rect(one, &paint(Color::WHITE), Transform::identity(), None);
+            let out = side.turn(pm);
+            assert_eq!((out.width(), out.height()), (w, h));
+            let p = side.place((w, h), one);
+            assert!(out.pixel(p.left() as u32, p.top() as u32).unwrap().alpha() > 0, "{side:?}");
+        }
+    }
 }

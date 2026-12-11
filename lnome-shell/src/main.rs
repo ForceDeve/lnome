@@ -65,7 +65,7 @@ use tiny_skia::Pixmap;
 use tracing::{debug, info, warn};
 
 use crate::appgrid::{AppGrid, Outcome, Prepared};
-use crate::dock::Dock;
+use crate::dock::{Dock, Side};
 use crate::icons::IconCache;
 use crate::menu::Menu;
 use crate::status::Status;
@@ -307,7 +307,7 @@ fn main() -> anyhow::Result<()> {
                     shell.update_bar();
                 }
                 if shell.dock.on_event(ev) {
-                    shell.hover = shell.pointer_pos.and_then(|(x, y)| shell.dock.hit(shell.height, x, y));
+                    shell.hover = shell.pointer_pos.and_then(|(x, y)| shell.dock.hit((shell.width, shell.height), x, y));
                     shell.input_is_panel = None; // panel height may have changed
                     shell.redraw_if_visible();
                 }
@@ -322,7 +322,13 @@ fn main() -> anyhow::Result<()> {
 
     // On whichever output niri picks for now; moved to the main display once the outputs are
     // known (see `place_on`).
-    let layer = dock_layer(&layer_shell, &compositor, &qh, None);
+    let mut dock = Dock::new();
+    {
+        let s = settings::Settings::load();
+        dock.side = s.dock_side;
+        dock.icon_size = s.dock_icon_size;
+    }
+    let layer = dock_layer(&layer_shell, &compositor, &qh, None, &dock);
     // LNOME_SHELL_SAFE=1 (set by lnome-shell-run after a crash): start with the default settings,
     // in case one of them caused it. The next change in lnome Settings loads settings.ini again.
     let initial = if std::env::var("LNOME_SHELL_SAFE").is_ok_and(|v| v == "1") {
@@ -350,7 +356,7 @@ fn main() -> anyhow::Result<()> {
     let notes = notify::Notes::new(notify::spawn_client(notes_tx));
     let status_layer = status_layer(&layer_shell, &compositor, &qh, None, reserve_top(&initial));
 
-    let pool = SlotPool::new((dock::SURFACE_W * 1080 * 4) as usize, &shm)?;
+    let pool = SlotPool::new((dock.thickness() * 1080 * 4) as usize, &shm)?;
 
     // App grid worker: prepares icons and names off the main thread.
     let (grid_worker, grid_requests) = std::sync::mpsc::channel::<u32>();
@@ -413,10 +419,10 @@ fn main() -> anyhow::Result<()> {
         qh: qh.clone(),
         handle,
         configured: false,
-        width: dock::SURFACE_W,
+        width: dock.thickness(),
         height: 0,
         scale: 1,
-        dock: Dock::new(),
+        dock,
         shown: 0.,
         want_shown: false,
         last_tick: None,
@@ -447,6 +453,7 @@ fn main() -> anyhow::Result<()> {
         })
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     shell.dock.show_dots = initial.dock_running_dots;
+    shell.quick.set_nightlight(initial.nightlight);
     shell.status.cfg = initial;
     if !shell.autohide {
         shell.want_shown = true;
@@ -654,15 +661,26 @@ fn dock_layer(
     compositor: &CompositorState,
     qh: &QueueHandle<Shell>,
     output: Option<&wl_output::WlOutput>,
+    dock: &Dock,
 ) -> LayerSurface {
     let surface = compositor.create_surface(qh);
     let layer = layer_shell.create_layer_surface(qh, surface, Layer::Top, Some("lnome-dock"), output);
-    layer.set_anchor(Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM);
-    layer.set_size(dock::SURFACE_W, 0);
+    dock_edge(&layer, dock);
     layer.set_exclusive_zone(0); // auto-hiding: windows go under it
     layer.set_keyboard_interactivity(KeyboardInteractivity::None);
     layer.commit();
     layer
+}
+
+/// Puts the dock's surface along its edge of the screen.
+fn dock_edge(layer: &LayerSurface, dock: &Dock) {
+    let (anchor, w, h) = match dock.side {
+        Side::Left => (Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM, dock.thickness(), 0),
+        Side::Right => (Anchor::RIGHT | Anchor::TOP | Anchor::BOTTOM, dock.thickness(), 0),
+        Side::Bottom => (Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT, 0, dock.thickness()),
+    };
+    layer.set_anchor(anchor);
+    layer.set_size(w, h);
 }
 
 fn status_layer(
@@ -730,7 +748,7 @@ impl Shell {
         };
         info!("dock and top bar on {}", name.as_deref().unwrap_or("niri's choice"));
         self.menu = None;
-        self.layer = dock_layer(&self.layer_shell, &self.compositor, &self.qh, output.as_ref());
+        self.layer = dock_layer(&self.layer_shell, &self.compositor, &self.qh, output.as_ref(), &self.dock);
         self.status_layer =
             status_layer(&self.layer_shell, &self.compositor, &self.qh, output.as_ref(), reserve_top(&self.settings));
         self.configured = false;
@@ -938,6 +956,17 @@ impl Shell {
         style::set(new.style);
         self.settings = new.clone();
         self.dock.show_dots = new.dock_running_dots;
+        self.quick.set_nightlight(new.nightlight);
+        let moved = (self.dock.side, self.dock.icon_size) != (new.dock_side, new.dock_icon_size);
+        if moved {
+            (self.dock.side, self.dock.icon_size) = (new.dock_side, new.dock_icon_size);
+            self.menu = None;
+            self.hover = None;
+            self.pointer_pos = None;
+            self.dock.pointer = None;
+            dock_edge(&self.layer, &self.dock);
+            self.layer.commit();
+        }
         self.status.cfg = new.clone();
         let autohide = dock_autohide(&new);
         if autohide != self.autohide {
@@ -963,9 +992,19 @@ impl Shell {
         if let Some(msg) = preview {
             self.osd_now(msg);
         }
+        if moved {
+            // A look at it where it is now.
+            self.set_wanted(true);
+            self.draw();
+            self.hide_in(self.settings.dock_hide_delay.max(Duration::from_millis(1500)));
+        }
     }
 
     fn schedule_hide(&mut self) {
+        self.hide_in(self.settings.dock_hide_delay);
+    }
+
+    fn hide_in(&mut self, delay: Duration) {
         if !self.autohide || self.menu.is_some() {
             return;
         }
@@ -974,7 +1013,7 @@ impl Shell {
         }
         let token = self
             .handle
-            .insert_source(Timer::from_duration(self.settings.dock_hide_delay), |_, _, shell: &mut Shell| {
+            .insert_source(Timer::from_duration(delay), |_, _, shell: &mut Shell| {
                 shell.hide_timer = None;
                 shell.set_wanted(false);
                 TimeoutAction::Drop
@@ -995,7 +1034,7 @@ impl Shell {
             return;
         };
         let (rows, w, h) = menu::layout(entries, self.scale);
-        let cell = self.dock.cell_rect(self.height, index);
+        let cell = self.dock.cell_rect((self.width, self.height), index);
         positioner.set_size(w as i32, h as i32);
         positioner.set_anchor_rect(
             cell.left() as i32,
@@ -1003,12 +1042,16 @@ impl Shell {
             cell.width().max(1.) as i32,
             cell.height().max(1.) as i32,
         );
-        positioner.set_anchor(xdg_positioner::Anchor::Right);
-        positioner.set_gravity(xdg_positioner::Gravity::Right);
-        positioner.set_offset(8, 0);
-        positioner.set_constraint_adjustment(
-            xdg_positioner::ConstraintAdjustment::SlideY | xdg_positioner::ConstraintAdjustment::FlipX,
-        );
+        use xdg_positioner::{Anchor as At, ConstraintAdjustment as Fit, Gravity as To};
+        let (at, to, offset, fit) = match self.dock.side {
+            Side::Left => (At::Right, To::Right, (8, 0), Fit::SlideY | Fit::FlipX),
+            Side::Right => (At::Left, To::Left, (-8, 0), Fit::SlideY | Fit::FlipX),
+            Side::Bottom => (At::Top, To::Top, (0, -8), Fit::SlideX | Fit::FlipY),
+        };
+        positioner.set_anchor(at);
+        positioner.set_gravity(to);
+        positioner.set_offset(offset.0, offset.1);
+        positioner.set_constraint_adjustment(fit);
         let surface = self.compositor.create_surface(&self.qh);
         let Ok(popup) = Popup::from_surface(None, &positioner, &self.qh, surface, &self.xdg_shell) else {
             warn!("could not create the menu popup");
@@ -1696,17 +1739,13 @@ impl Shell {
             return;
         }
         let Ok(region) = Region::new(&self.compositor) else { return };
+        let add = |out| {
+            let r = self.dock.input_rect((self.width, self.height), out, TRIGGER_W as f32);
+            region.add(r.left().floor() as i32, r.top().floor() as i32, r.width().ceil() as i32, r.height().ceil() as i32);
+        };
+        add(false); // the whole edge keeps it out, also beyond the icons
         if panel {
-            let l = self.dock.layout(self.height);
-            // From the screen edge (so the gap doesn't count as leaving) to the panel's right side.
-            region.add(
-                0,
-                l.panel.top().floor() as i32,
-                l.panel.right().ceil() as i32,
-                l.panel.height().ceil() as i32,
-            );
-        } else {
-            region.add(0, 0, TRIGGER_W, self.height as i32);
+            add(true);
         }
         self.layer.wl_surface().set_input_region(Some(region.wl_region()));
         self.input_is_panel = Some(panel);
@@ -1737,13 +1776,15 @@ impl Shell {
 
         let s = self.scale;
         let (pw, ph) = (self.width * s, self.height * s);
-        let Some(mut pm) = Pixmap::new(pw, ph) else { return };
-        if self.shown > 0. {
+        let pm = if self.shown > 0. {
             // Ease out cubic.
             let e = 1. - (1. - self.shown).powi(3);
-            let offset = (1. - e) * dock::SURFACE_W as f32;
-            self.dock.draw(&mut pm, s, self.height, offset, self.hover);
-        }
+            let offset = (1. - e) * self.dock.thickness() as f32;
+            self.dock.draw(s, (self.width, self.height), offset, self.hover)
+        } else {
+            Pixmap::new(pw, ph)
+        };
+        let Some(pm) = pm else { return };
 
         let stride = pw as i32 * 4;
         let Ok((buffer, canvas)) =
@@ -1854,8 +1895,9 @@ impl LayerShellHandler for Shell {
             return;
         }
         let (w, h) = cfg.new_size;
-        if w > 0 {
+        if w > 0 && w != self.width {
             self.width = w;
+            self.input_is_panel = None;
         }
         if h > 0 && h != self.height {
             self.height = h;
@@ -2149,7 +2191,7 @@ impl PointerHandler for Shell {
                         let _ = p.set_cursor(conn, CursorIcon::Default);
                     }
                     self.set_wanted(true);
-                    self.hover = self.dock.hit(self.height, x, y);
+                    self.hover = self.dock.hit((self.width, self.height), x, y);
                 }
                 PointerEventKind::Leave { .. } => {
                     debug!("pointer left");
@@ -2160,10 +2202,11 @@ impl PointerHandler for Shell {
                     self.redraw_if_visible();
                 }
                 PointerEventKind::Motion { .. } => {
-                    let hover = self.dock.hit(self.height, x, y);
-                    let moved = self.dock.pointer.is_none_or(|(px, py)| (x as f32 - px).abs() + (y as f32 - py).abs() > 4.);
+                    let hover = self.dock.hit((self.width, self.height), x, y);
+                    let (lx, ly) = self.dock.side.to_left((self.width, self.height), x, y);
+                    let moved = self.dock.pointer.is_none_or(|(px, py)| (lx as f32 - px).abs() + (ly as f32 - py).abs() > 4.);
                     if moved {
-                        self.dock.pointer = Some((x as f32, y as f32));
+                        self.dock.pointer = Some((lx as f32, ly as f32));
                     }
                     if hover != self.hover {
                         self.hover = hover;
@@ -2173,7 +2216,7 @@ impl PointerHandler for Shell {
                     }
                 }
                 PointerEventKind::Press { button, serial, .. } => {
-                    let Some(i) = self.dock.hit(self.height, x, y) else { continue };
+                    let Some(i) = self.dock.hit((self.width, self.height), x, y) else { continue };
                     match button {
                         BTN_LEFT if self.dock.is_apps_button(i) => self.toggle_app_grid(),
                         BTN_LEFT => self.dock.activate(i),

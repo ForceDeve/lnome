@@ -10,6 +10,9 @@ pub struct Settings {
     pub dock_autohide: bool,
     pub dock_hide_delay: Duration,
     pub dock_running_dots: bool,
+    pub dock_side: crate::dock::Side,
+    pub dock_icon_size: u32,
+    pub nightlight: bool,
     pub topbar: bool,
     pub topbar_reserve: bool,
     /// With `topbar_reserve` off: hide like the dock while a window is under the pills.
@@ -67,6 +70,14 @@ pub fn path() -> std::path::PathBuf {
     lnome_monitors::config_home().join("lnome/settings.ini")
 }
 
+/// Whether lnome-nightlight says it's night.
+pub fn night_now() -> bool {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
+    let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".into());
+    let display = display.rsplit('/').next().unwrap_or_default().to_owned();
+    std::fs::read_to_string(std::path::Path::new(&dir).join(format!("lnome-night-{display}"))).is_ok_and(|s| s.starts_with('1'))
+}
+
 impl Settings {
     pub fn load() -> Self {
         Self::parse(&std::fs::read_to_string(path()).unwrap_or_default())
@@ -92,6 +103,9 @@ impl Settings {
             dock_autohide: b("dock.autohide", true),
             dock_hide_delay: Duration::from_millis(n("dock.hide-delay", 350, 3000)),
             dock_running_dots: b("dock.running-dots", true),
+            dock_side: crate::dock::Side::from_id(kv.get("dock.position").map_or("", |v| v.as_str())),
+            dock_icon_size: n("dock.icon-size", 48, 96).max(24) as u32,
+            nightlight: b("nightlight.enabled", false),
             topbar: b("topbar.enabled", true),
             topbar_reserve: b("topbar.reserve-space", true),
             topbar_hide: b("topbar.hide-over-windows", true),

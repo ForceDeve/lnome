@@ -83,6 +83,8 @@ GtkWidget *default_apps_page(void);
 GtkWidget *startup_page(void);
 GtkWidget *notifications_page(void);
 GtkWidget *shortcuts_page(void);
+void shortcuts_show(void); // the settings changed
+void keyboard_show(void);
 GtkWidget *network_page(void);
 GtkWidget *about_page(void);
 GtkWidget *datetime_page(void);
