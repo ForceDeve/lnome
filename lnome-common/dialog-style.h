@@ -40,8 +40,16 @@ static const char LNOME_DIALOG_CSS[] =
 	".lnome-dialog button.destructive-action:hover { background: mix(@lnome_red, white, 0.1); }";
 
 
+// lnome's own windows keep GTK's own theme, whatever GNOME's gtk-theme says: lnome switches that at
+// every theme change, for GTK 3 apps (lnome-settings/apptheme.c), and each switch would restyle every
+// window again. lnome's windows colour themselves (LNOME_CSS_PRIORITY).
+static inline void lnome_theme_pin_gtk(void) {
+	g_object_set(gtk_settings_get_default(), "gtk-theme-name", "Adwaita", NULL);
+}
+
 // The current theme's colours + the dialog CSS, for the whole display; dark or light to match.
 static inline void lnome_dialog_style_apply(void) {
+	lnome_theme_pin_gtk();
 	LnomeTheme t;
 	lnome_theme_load_current(&t);
 	g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", t.dark, NULL);
@@ -50,7 +58,7 @@ static inline void lnome_dialog_style_apply(void) {
 	GtkCssProvider *css = gtk_css_provider_new();
 	gtk_css_provider_load_from_data(css, data, -1);
 	gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css),
-		GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+		LNOME_CSS_PRIORITY);
 	g_object_unref(css);
 	lnome_theme_clear(&t);
 }

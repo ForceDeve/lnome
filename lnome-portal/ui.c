@@ -34,7 +34,8 @@ gboolean ui_ready(void) {
 	if (!css) {
 		css = gtk_css_provider_new();
 		gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css),
-			GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+			LNOME_CSS_PRIORITY);
+		lnome_theme_pin_gtk();
 	}
 	// Read again for every window, so a theme change shows.
 	LnomeTheme t;

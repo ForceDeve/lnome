@@ -247,6 +247,41 @@ static inline char *lnome_theme_defines(const LnomeTheme *t) {
 	                       bg, fg, panel, acc, lnome_theme_luminance(t->accent) > 0.62 ? "#1e1e1e" : "#ffffff", red);
 }
 
+// lnome's own GTK windows style themselves at this priority: above ~/.config/gtk-4.0/gtk.css (GTK's
+// USER priority, 800), where lnome puts the theme for other apps and which GTK reads only at start, so
+// lnome's windows follow theme changes as they happen. (Call lnome_theme_pin_gtk() too.)
+#define LNOME_CSS_PRIORITY 801
+
+// GTK's and libadwaita's named colours for theme `t`, as @define-color lines.
+static inline char *lnome_theme_named_colors(const LnomeTheme *t) {
+	static const guint8 BLACK[3] = {0, 0, 0};
+	char w[8], f[8], p[8], a[8], r[8], b1[8], sel[8];
+	guint8 m[3];
+	lnome_theme_hex(t->bg, w);
+	lnome_theme_hex(t->fg, f);
+	lnome_theme_hex(t->panel, p);
+	lnome_theme_hex(t->accent, a);
+	lnome_theme_hex(t->red, r);
+	lnome_theme_mix(t->bg, t->fg, 0.07, m);
+	lnome_theme_hex(m, b1);
+	lnome_theme_mix(t->accent, BLACK, t->dark ? 0.35 : 0.0, m);
+	lnome_theme_hex(m, sel);
+	const char *af = lnome_theme_luminance(t->accent) > 0.62 ? "#1e1e1e" : "#ffffff";
+	const char *names[][2] = {
+		{"window_bg_color", w}, {"window_fg_color", f}, {"view_bg_color", p}, {"view_fg_color", f},
+		{"headerbar_bg_color", w}, {"headerbar_fg_color", f}, {"headerbar_backdrop_color", w},
+		{"popover_bg_color", w}, {"popover_fg_color", f}, {"dialog_bg_color", w}, {"dialog_fg_color", f},
+		{"card_bg_color", b1}, {"card_fg_color", f}, {"accent_bg_color", a}, {"accent_color", a},
+		{"accent_fg_color", af}, {"destructive_bg_color", r}, {"destructive_color", r}, {"theme_bg_color", w},
+		{"theme_fg_color", f}, {"theme_base_color", b1}, {"theme_text_color", f}, {"theme_selected_bg_color", sel},
+		{"theme_selected_fg_color", af},
+	};
+	GString *s = g_string_new(NULL);
+	for (size_t i = 0; i < G_N_ELEMENTS(names); i++)
+		g_string_append_printf(s, "@define-color %s %s;\n", names[i][0], names[i][1]);
+	return g_string_free(s, FALSE);
+}
+
 // CSS for a whole GTK app: GTK's named colours redefined (themes that use them follow), plus rules
 // with the real colours for themes that bake theirs in (GTK 4.8's Adwaita does). Set
 // gtk-application-prefer-dark-theme to t->dark as well, so anything not covered matches.
@@ -272,16 +307,8 @@ static inline char *lnome_theme_gtk_css(const LnomeTheme *t) {
 	GString *s = g_string_new(NULL);
 	g_autofree char *defs = lnome_theme_defines(t);
 	g_string_append(s, defs);
-	const char *names[][2] = {
-		{"window_bg_color", w}, {"window_fg_color", f}, {"view_bg_color", p}, {"view_fg_color", f},
-		{"headerbar_bg_color", w}, {"headerbar_fg_color", f}, {"popover_bg_color", w}, {"popover_fg_color", f},
-		{"card_bg_color", b1}, {"card_fg_color", f}, {"accent_bg_color", a}, {"accent_color", a},
-		{"accent_fg_color", af}, {"destructive_bg_color", r}, {"theme_bg_color", w}, {"theme_fg_color", f},
-		{"theme_base_color", b1}, {"theme_text_color", f}, {"theme_selected_bg_color", sel},
-		{"theme_selected_fg_color", af},
-	};
-	for (size_t i = 0; i < G_N_ELEMENTS(names); i++)
-		g_string_append_printf(s, "@define-color %s %s;\n", names[i][0], names[i][1]);
+	g_autofree char *named = lnome_theme_named_colors(t);
+	g_string_append(s, named);
 	g_string_append_printf(s,
 		"window, window.background { background-color: %s; color: %s; }\n"
 		"headerbar { background: %s; color: %s; box-shadow: none; border-color: alpha(%s, 0.12); }\n"

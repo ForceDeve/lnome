@@ -52,9 +52,14 @@ change (Night look too), at login and with `lnome-settings --apply`:
   one not in use and GNOME's `gtk-theme` is switched to it: GTK loads a theme again when that setting changes
   (it reads `~/.config/gtk-3.0/gtk.css` only at start), so open apps change at once. Off: `gtk-theme` back to
   Adwaita.
-- **GTK 4 and libadwaita** (GNOME Music): they don't use GTK themes. The colours go in
+- **GTK 4 apps that use GTK themes**: the same theme folders have a `gtk-4.0` part; live too.
+- **libadwaita** (GNOME Music) ignores GTK themes: only the theme's *named colours* (no rules) go in
   `~/.config/gtk-4.0/lnome.css`, imported on the first line of `gtk.css` there (a person's own CSS after it
-  still wins); these apps take it when they start.
+  still wins); these apps take it when they start. Only colours, because every GTK 4 app reads that file
+  above its own CSS.
+- **lnome's own windows** (Settings, dialogs, file chooser, askpass) pin GTK's own theme and style themselves
+  above that file (`LNOME_CSS_PRIORITY`), so they keep following theme changes live and aren't restyled by
+  each `gtk-theme` switch.
 
 Same on this machine and on the distro: it's per person, so it lives in their home either way.
 

@@ -834,9 +834,11 @@ static void apply_theme(void) {
 	g_autofree char *css = lnome_theme_gtk_css(&t);
 	if (!th.css) {
 		th.css = gtk_css_provider_new();
-		// Under the window's own CSS (APPLICATION), above GTK's theme.
+		// Under the window's own CSS, above GTK's theme and ~/.config/gtk-4.0/gtk.css (LNOME_CSS_PRIORITY).
 		gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(th.css),
-			GTK_STYLE_PROVIDER_PRIORITY_APPLICATION - 1);
+			LNOME_CSS_PRIORITY);
+		// GTK's own theme, whatever GNOME's gtk-theme says (see lnome_theme_pin_gtk in dialog-style.h).
+		g_object_set(gtk_settings_get_default(), "gtk-theme-name", "Adwaita", NULL);
 	}
 	gtk_css_provider_load_from_data(th.css, css, -1);
 	lnome_theme_clear(&t);
@@ -2043,7 +2045,7 @@ static void build_window(GtkApplication *gapp) {
 	GtkCssProvider *css = gtk_css_provider_new();
 	gtk_css_provider_load_from_data(css, CSS, -1);
 	gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css),
-		GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+		LNOME_CSS_PRIORITY + 1);
 	g_object_unref(css);
 	apply_theme();
 

@@ -6,9 +6,11 @@
 // the theme again whenever gtk-theme changes: so the theme is kept twice, "lnome" and "lnome-2", and
 // each change is written to the one not in use and switched to. Open apps change with it.
 //
-// GTK 4 and libadwaita (GNOME Music) don't use GTK themes: they get the colours in
+// GTK 4 apps that use GTK themes get the same, in the theme's gtk-4.0 folder, live. libadwaita apps
+// (GNOME Music) don't use GTK themes: they get the theme's named colours in
 // ~/.config/gtk-4.0/lnome.css, imported on the first line of gtk.css there (anything else in gtk.css
-// comes after, so a person's own tweaks still win). Those apps take it when they start.
+// comes after, so a person's own tweaks still win), when they start. lnome's own windows pin GTK's
+// theme and sit above that file (LNOME_CSS_PRIORITY), so they follow changes live.
 #include "settings.h"
 #include "../lnome-common/theme.h"
 #include <gio/gio.h>
@@ -97,6 +99,11 @@ static gboolean gtk3_theme(const LnomeTheme *t, const char *css, gboolean on, GE
 		"   other apps). Your own CSS goes in ~/.config/gtk-3.0/gtk.css. */\n"
 		"@import url(\"resource:///org/gtk/libgtk/theme/Adwaita/gtk-contained%s.css\");\n%s",
 		t->id ? t->id : LNOME_THEME_DEFAULT, t->dark ? "-dark" : "", css);
+	// GTK 4 apps that use GTK themes (not libadwaita, not lnome's own: those pin theirs) too.
+	g_autofree char *body4 = g_strdup_printf(
+		"/* lnome's theme \"%s\" for GTK 4 apps: written by lnome Settings at every change. */\n"
+		"@import url(\"resource:///org/gtk/libgtk/theme/Default/Default-%s.css\");\n%s",
+		t->id ? t->id : LNOME_THEME_DEFAULT, t->dark ? "dark" : "light", css);
 	g_autofree char *themes = g_build_filename(g_get_user_data_dir(), "themes", NULL);
 	if (ours) { // already showing it?
 		g_autofree char *live = g_build_filename(themes, cur, "gtk-3.0", "gtk.css", NULL);
@@ -109,7 +116,8 @@ static gboolean gtk3_theme(const LnomeTheme *t, const char *css, gboolean on, GE
 	static const char *const files[] = {"gtk.css", "gtk-dark.css"};
 	for (size_t i = 0; i < G_N_ELEMENTS(files); i++) {
 		g_autofree char *path = g_build_filename(themes, next, "gtk-3.0", files[i], NULL);
-		if (!write_atomic(path, body, err))
+		g_autofree char *path4 = g_build_filename(themes, next, "gtk-4.0", files[i], NULL);
+		if (!write_atomic(path, body, err) || !write_atomic(path4, body4, err))
 			return FALSE;
 	}
 	g_autofree char *index = g_build_filename(themes, next, "index.theme", NULL);
@@ -121,8 +129,10 @@ static gboolean gtk3_theme(const LnomeTheme *t, const char *css, gboolean on, GE
 	return TRUE;
 }
 
-// GTK 4 / libadwaita: lnome.css, imported by gtk.css.
-static gboolean gtk4_css(const LnomeTheme *t, const char *css, gboolean on, GError **err) {
+// libadwaita: lnome.css, imported by gtk.css. Only the named colours libadwaita draws with: every GTK 4
+// app reads this file (at start, above its own CSS), so rules here would cover apps' own styling.
+static gboolean gtk4_css(const LnomeTheme *t, gboolean on, GError **err) {
+	g_autofree char *css = lnome_theme_named_colors(t);
 	g_autofree char *body = g_strconcat("/* Written by lnome Settings (Appearance → Use in other apps), theme \"",
 		t->id ? t->id : LNOME_THEME_DEFAULT, "\". It's written again at every change: put your own CSS in gtk.css. */\n",
 		on ? css : "", NULL);
@@ -141,7 +151,7 @@ gboolean apps_theme_sync(const char *theme_id, gboolean on, GError **err) {
 	drop_gtk3_import();
 	if (on)
 		set_dark(t.dark);
-	gboolean ok = gtk3_theme(&t, css, on, err) && gtk4_css(&t, css, on, err);
+	gboolean ok = gtk3_theme(&t, css, on, err) && gtk4_css(&t, on, err);
 	lnome_theme_clear(&t);
 	return ok;
 }
