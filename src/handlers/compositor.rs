@@ -534,7 +534,15 @@ impl State {
         }
 
         let hook = add_pre_commit_hook::<Self, _>(surface, move |state, _dh, surface| {
+            let mut acquire = None;
             let maybe_dmabuf = with_states(surface, |surface_data| {
+                acquire.clone_from(
+                    &surface_data
+                        .cached_state
+                        .get::<smithay::wayland::drm_syncobj::DrmSyncobjCachedState>()
+                        .pending()
+                        .acquire_point,
+                );
                 surface_data
                     .cached_state
                     .get::<SurfaceAttributes>()
@@ -546,25 +554,33 @@ impl State {
                         _ => None,
                     })
             });
-            if let Some(dmabuf) = maybe_dmabuf {
-                if let Ok((blocker, source)) = dmabuf.generate_blocker(Interest::READ) {
-                    if let Some(client) = surface.client() {
-                        let res =
-                            state
-                                .niri
-                                .event_loop
-                                .insert_source(source, move |_, _, state| {
-                                    let display_handle = state.niri.display_handle.clone();
-                                    state
-                                        .client_compositor_state(&client)
-                                        .blocker_cleared(state, &display_handle);
-                                    Ok(())
-                                });
-                        if res.is_ok() {
-                            add_blocker(surface, blocker);
-                            trace!("added default dmabuf blocker");
-                        }
+            let Some(dmabuf) = maybe_dmabuf else { return };
+            let Some(client) = surface.client() else { return };
+            let cleared = move |state: &mut State| {
+                let display_handle = state.niri.display_handle.clone();
+                state
+                    .client_compositor_state(&client)
+                    .blocker_cleared(state, &display_handle);
+            };
+            // With explicit sync the app says when the GPU is done with the frame; otherwise the
+            // buffer's own fence (which NVIDIA's driver doesn't keep well).
+            if let Some(point) = acquire {
+                if let Ok((blocker, source)) = point.generate_blocker() {
+                    if state.niri.event_loop.insert_source(source, move |_, _, state| {
+                        cleared(state);
+                        Ok(())
+                    }).is_ok() {
+                        add_blocker(surface, blocker);
+                        trace!("added explicit sync blocker");
                     }
+                }
+            } else if let Ok((blocker, source)) = dmabuf.generate_blocker(Interest::READ) {
+                if state.niri.event_loop.insert_source(source, move |_, _, state| {
+                    cleared(state);
+                    Ok(())
+                }).is_ok() {
+                    add_blocker(surface, blocker);
+                    trace!("added default dmabuf blocker");
                 }
             }
         });

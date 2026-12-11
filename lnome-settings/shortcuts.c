@@ -597,6 +597,7 @@ void shortcuts_show(void) {
 GtkWidget *shortcuts_page(void) {
 	GtkWidget *column, *scroll = new_page(&column);
 	k.binds = binds_read();
+	options_into(column, "hotkeys");
 	add_heading(column, "Your own");
 	k.custom = new_list();
 	gtk_box_append(GTK_BOX(column), k.custom);

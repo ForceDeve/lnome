@@ -29,5 +29,8 @@ What would be changed or added next. Nothing here is decided: the owner picks.
 
 ## Limits worth knowing
 
+- lnome Settings draws with the processor (Debian 12 workaround 24): pages switch without a fade so a slow or
+  power-saving processor has less to draw.
+
 - Privacy's switches only bind sandboxed (Flatpak) apps. No desktop can do more without a sandbox.
 - Night Light's colours were not seen on a real screen yet (a nested niri can't change them).

@@ -194,6 +194,14 @@ keys and reloads on change (`lnome-shell/src/settings.rs`). Runs resident (`--se
     Cursor (2026-12-09), Settings → Cursor: glow (size, brightness, theme accent or own colour) and shadow
     (darkness, distance, softness), drawn by niri (`src/cursor_fx.rs`, `cursor { glow {} shadow {} }`).
     The shadow is only for cursor-theme cursors, not for cursors apps draw themselves.
+  - *Status 2026-12-11:* icons grow toward the pointer (neighbours a little), dip when clicked, and a starting
+    app's dot blinks until its window is there.
+- [r] Wallpaper and power: 24 frames a second at most in Power Saver (on by default); unplugged below a battery
+  level (25 % by default) it keeps its current frame. Pause on battery as before.
+- [r] Keyboard Shortcuts: the important-shortcuts pop-up after logging in, off by default (Super+Shift+/ any time).
+- [r] Startup: the screen stays black until the wallpaper and the top bar are there, then the whole desktop fades
+  in (4 s at most; `LNOME_CURTAIN=0` turns it off). The black hole wallpaper is kept in
+  `~/.local/state/lnome/blackhole.map`, so it isn't worked out again at every login.
 - [r] Animations: speed slider, per-animation off
 - [r] Workspaces: count, wrap-around, switch animation
 - [r] Screen recorder defaults (see section C)

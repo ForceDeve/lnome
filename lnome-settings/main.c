@@ -2001,6 +2001,8 @@ static void packages_changed(void) {
 	save_soon();
 }
 
+static void new_window(GtkApplication *gapp);
+
 static void build_window(GtkApplication *gapp) {
 	trace("building window");
 	GtkCssProvider *css = gtk_css_provider_new();
@@ -2010,16 +2012,14 @@ static void build_window(GtkApplication *gapp) {
 	g_object_unref(css);
 	apply_theme();
 
-	GtkWidget *win = gtk_application_window_new(gapp);
-	app.window = GTK_WINDOW(win);
-	gtk_window_set_title(GTK_WINDOW(win), "lnome Settings");
-	gtk_window_set_default_size(GTK_WINDOW(win), 940, 680);
-	gtk_window_set_icon_name(GTK_WINDOW(win), "preferences-system");
+	new_window(gapp);
+	GtkWidget *win = GTK_WIDGET(app.window);
 
 	GtkWidget *stack = gtk_stack_new();
 	app.stack = GTK_STACK(stack);
-	gtk_stack_set_transition_type(GTK_STACK(stack), GTK_STACK_TRANSITION_TYPE_CROSSFADE);
-	gtk_stack_set_transition_duration(GTK_STACK(stack), 120);
+	// No fade between pages: each of its frames is the whole window drawn again, which a slow or
+	// power-saving processor feels; the page is there at once instead.
+	gtk_stack_set_transition_type(GTK_STACK(stack), GTK_STACK_TRANSITION_TYPE_NONE);
 	gtk_widget_set_hexpand(stack, TRUE);
 
 	add_page(GTK_STACK(stack), appearance_page(), "appearance", "Appearance");
@@ -2081,28 +2081,66 @@ static void build_window(GtkApplication *gapp) {
 		gtk_stack_set_visible_child_name(GTK_STACK(stack), page);
 
 	check_include();
-	g_signal_connect(win, "map", G_CALLBACK(on_map), NULL);
 	trace("window built");
-	if (service_mode) {
-		gtk_window_set_hide_on_close(GTK_WINDOW(win), TRUE);
+	if (service_mode)
 		gtk_widget_realize(win);
+}
+
+static GtkWidget *kept; // what was in the window, while it's closed (--service)
+
+// Closed, in the service: the window goes, what's in it stays for the next one. (A hidden window
+// drawn by the GPU doesn't come back reliably; one made anew does, about as fast.)
+static gboolean on_close(GtkWindow *win, gpointer _) {
+	kept = g_object_ref(gtk_window_get_child(win));
+	gtk_window_set_child(win, NULL);
+	GtkApplication *gapp = gtk_window_get_application(win);
+	g_application_hold(G_APPLICATION(gapp));
+	app.window = NULL;
+	gtk_window_destroy(win);
+	g_application_release(G_APPLICATION(gapp));
+	return TRUE;
+}
+
+static void new_window(GtkApplication *gapp) {
+	GtkWidget *win = gtk_application_window_new(gapp);
+	app.window = GTK_WINDOW(win);
+	gtk_window_set_title(GTK_WINDOW(win), "lnome Settings");
+	gtk_window_set_default_size(GTK_WINDOW(win), 940, 680);
+	gtk_window_set_icon_name(GTK_WINDOW(win), "preferences-system");
+	g_signal_connect(win, "map", G_CALLBACK(on_map), NULL);
+	// Closed in the service: hidden, ready to come back at once. Drawn by the GPU it's made anew
+	// instead (on_close).
+	if (service_mode && !g_strcmp0(g_getenv("GSK_RENDERER"), "gl"))
+		g_signal_connect(win, "close-request", G_CALLBACK(on_close), NULL);
+	else if (service_mode)
+		gtk_window_set_hide_on_close(GTK_WINDOW(win), TRUE);
+	if (kept) {
+		gtk_window_set_child(GTK_WINDOW(win), kept);
+		g_clear_object(&kept);
+		sidebar_set_window(GTK_WINDOW(win));
 	}
+}
+
+// The window, made if it isn't there.
+static void ensure_window(GtkApplication *gapp) {
+	if (app.window)
+		return;
+	if (kept) {
+		new_window(gapp);
+		return;
+	}
+	build_window(gapp);
+	look_start();
 }
 
 static void activate(GtkApplication *gapp, gpointer _) {
 	trace("activate");
-	if (!app.window) {
-		build_window(gapp);
-		look_start();
-	}
+	ensure_window(gapp);
 	gtk_window_present(app.window);
 }
 
 static void on_page(GSimpleAction *a, GVariant *page, gpointer gapp) {
-	if (!app.window) {
-		build_window(gapp);
-		look_start();
-	}
+	ensure_window(gapp);
 	if (gtk_stack_get_child_by_name(app.stack, g_variant_get_string(page, NULL)))
 		gtk_stack_set_visible_child_name(app.stack, g_variant_get_string(page, NULL));
 	gtk_window_present(app.window);
@@ -2187,9 +2225,10 @@ int main(int argc, char **argv) {
 	}
 
 	t0 = g_get_monotonic_time();
-	// GTK's GL renderer on NVIDIA costs ~300 ms more at startup, and a hidden window (--service)
-	// can block the main loop for seconds in eglSwapBuffers. Software rendering is plenty here.
-	g_setenv("GSK_RENDERER", "cairo", FALSE);
+	// Drawn by the processor. The GPU would cost a third as much, but on NVIDIA (GTK 4.8) a window
+	// it drew doesn't always come back when opened again. LNOME_SETTINGS_RENDERER=gl to try it.
+	const char *renderer = g_getenv("LNOME_SETTINGS_RENDERER");
+	g_setenv("GSK_RENDERER", renderer && *renderer ? renderer : "cairo", FALSE);
 	GApplicationFlags flags = G_APPLICATION_DEFAULT_FLAGS;
 	if (argc > 1 && !strcmp(argv[1], "--service")) {
 		service_mode = TRUE;

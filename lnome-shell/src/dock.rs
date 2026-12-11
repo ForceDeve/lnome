@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use niri_ipc::{Action, Event, Window};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Transform};
@@ -23,6 +24,12 @@ pub const EDGE_GAP: u32 = 8; // between the screen edge and the panel
 const PANEL_PAD: u32 = 6; // between the panel border and the cells
 const ICON_RATIO: f32 = 0.75; // icon size relative to its cell
 pub(crate) const RADIUS: f32 = 18.;
+/// The icon under the pointer grows this much; its neighbours a third of it.
+const GROW: f32 = 0.2;
+const PRESS: Duration = Duration::from_millis(170);
+/// How long an app started from the dock may take to show a window before the dot stops blinking.
+const LAUNCH_WAIT: Duration = Duration::from_secs(10);
+const APPS_KEY: &str = "\0apps";
 
 /// The screen edge it's on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,6 +128,13 @@ pub struct Dock {
     pub side: Side,
     /// How big the icons are when there's room for all of them.
     pub icon_size: u32,
+    /// How far each icon has grown toward the pointer, 0..1, by item key (`APPS_KEY`: Show Apps).
+    lift: HashMap<String, f32>,
+    last_anim: Option<Instant>,
+    /// The icon just clicked, and when: it dips for a moment.
+    press: Option<(String, Instant)>,
+    /// Apps started from the dock whose window isn't there yet: their dot blinks.
+    launching: HashMap<String, Instant>,
     /// Where the pointer is over the dock (materials that follow it), as if at the left edge.
     pub pointer: Option<(f32, f32)>,
 }
@@ -149,6 +163,10 @@ impl Dock {
             show_dots: true,
             side: Side::Left,
             icon_size: 48,
+            lift: HashMap::new(),
+            last_anim: None,
+            press: None,
+            launching: HashMap::new(),
             pointer: None,
         };
         dock.rebuild();
@@ -226,6 +244,8 @@ impl Dock {
                 items[pos].focused = true;
             }
         }
+        // Started ones that have a window now: done.
+        self.launching.retain(|k, t| t.elapsed() < LAUNCH_WAIT && !items.iter().any(|i| &i.key == k && !i.windows.is_empty()));
         self.items = items;
     }
 
@@ -266,8 +286,56 @@ impl Dock {
         (i >= 0. && (i as usize) <= self.items.len()).then_some(i as usize)
     }
 
+    fn key(&self, index: usize) -> &str {
+        self.items.get(index).map_or(APPS_KEY, |i| i.key.as_str())
+    }
+
+    /// One step of the icons' animations toward `hover`. Returns whether there's more to come.
+    pub fn animate(&mut self, hover: Option<usize>) -> bool {
+        let now = Instant::now();
+        let dt = self.last_anim.map_or(0., |t| (now - t).as_secs_f32().min(0.1));
+        self.last_anim = Some(now);
+        let k = 1. - (-dt / 0.055).exp(); // eases out, the same at any frame rate
+        let mut moving = false;
+        for i in 0..=self.items.len() {
+            let target = match hover.map(|h| h.abs_diff(i)) {
+                Some(0) => 1.,
+                Some(1) => 0.35,
+                _ => 0.,
+            };
+            let key = self.key(i).to_owned();
+            let v = self.lift.entry(key).or_insert(0.);
+            *v += (target - *v) * k;
+            if (target - *v).abs() < 0.005 {
+                *v = target;
+            }
+            moving |= *v != target;
+        }
+        self.press = self.press.take().filter(|(_, t)| t.elapsed() < PRESS);
+        if self.launching.values().any(|t| t.elapsed() >= LAUNCH_WAIT) {
+            self.launching.retain(|_, t| t.elapsed() < LAUNCH_WAIT);
+            moving = true; // a last frame without the blink
+        }
+        moving || self.press.is_some() || !self.launching.is_empty()
+    }
+
+    /// A click went down on item `index`.
+    pub fn pressed(&mut self, index: usize) {
+        self.press = Some((self.key(index).to_owned(), Instant::now()));
+    }
+
+    /// How big an item's icon is drawn, 1 = its cell's size.
+    fn scale_of(&self, index: usize) -> f32 {
+        let key = self.key(index);
+        let lift = self.lift.get(key).copied().unwrap_or(0.);
+        let dip = self.press.as_ref().filter(|(k, _)| k == key).map_or(0., |(_, t)| {
+            (t.elapsed().as_secs_f32() / PRESS.as_secs_f32()).min(1.) * std::f32::consts::PI
+        });
+        1. + GROW * lift - 0.14 * dip.sin()
+    }
+
     /// Left click: launch the app, focus it, or cycle through its windows.
-    pub fn activate(&self, index: usize) {
+    pub fn activate(&mut self, index: usize) {
         let Some(item) = self.items.get(index) else { return };
         if item.windows.is_empty() {
             self.launch(index);
@@ -291,9 +359,13 @@ impl Dock {
     }
 
     /// Middle click (or click on a closed app): start a new instance.
-    pub fn launch(&self, index: usize) {
-        let Some(exec) = self.items.get(index).and_then(|i| i.exec.as_deref()) else { return };
+    pub fn launch(&mut self, index: usize) {
+        let Some(item) = self.items.get(index) else { return };
+        let Some(exec) = item.exec.as_deref() else { return };
         let command = exec_to_shell(exec);
+        if item.windows.is_empty() {
+            self.launching.insert(item.key.clone(), Instant::now());
+        }
         info!("launching: {command}");
         ipc::action(Action::SpawnSh { command });
     }
@@ -397,6 +469,7 @@ impl Dock {
         }
 
         let icon_px = ((l.cell * ICON_RATIO) * s).round() as u32;
+        let big_px = (icon_px as f32 * (1. + GROW)).round() as u32; // what the grown ones are drawn from
         let mut icons = Vec::new(); // drawn last, upright
         for (i, item) in self.items.iter().enumerate() {
             let y = l.first_cell_y + i as f32 * l.cell;
@@ -414,16 +487,21 @@ impl Dock {
             }
 
             // Icon, centred in the cell, drawn at device resolution.
+            let scale = self.scale_of(i);
+            let px = if scale == 1. { icon_px } else { big_px };
             let icon = item
                 .icon
                 .as_deref()
-                .and_then(|n| self.icons.get(n, icon_px))
+                .and_then(|n| self.icons.get(n, px))
                 .cloned()
-                .or_else(|| self.icons.get("application-x-executable", icon_px).cloned());
-            let ix = (l.panel.left() + PANEL_PAD as f32 + (l.cell - l.cell * ICON_RATIO) / 2. - offset) * s;
-            let iy = (y + (l.cell - l.cell * ICON_RATIO) / 2.) * s;
+                .or_else(|| self.icons.get("application-x-executable", px).cloned());
+            let size = icon_px as f32 * scale;
+            // Grown ones also step out from the screen edge a little.
+            let out = self.lift.get(&item.key).copied().unwrap_or(0.) * l.cell * 0.06;
+            let ix = (l.panel.left() + PANEL_PAD as f32 + l.cell / 2. + out - offset) * s - size / 2.;
+            let iy = (y + l.cell / 2.) * s - size / 2.;
             match icon {
-                Some(icon) => icons.push((ix.round() as i32, iy.round() as i32, icon)),
+                Some(icon) => icons.push((ix, iy, size, icon)),
                 None => {
                     let r = Rect::from_xywh(ix / s, iy / s, l.cell * ICON_RATIO, l.cell * ICON_RATIO).unwrap();
                     let p = rounded_rect(r, 8.);
@@ -433,15 +511,17 @@ impl Dock {
             }
 
             // One dot per open window (max 3), on the screen-edge side of the cell.
-            let dots = if self.show_dots { item.windows.len().min(3) } else { 0 };
+            // Starting (from the dock): one dot that blinks until its window is there.
+            let starting = self.launching.get(&item.key).map(|t| t.elapsed().as_secs_f32());
+            let dots = if starting.is_some() { 1 } else if self.show_dots { item.windows.len().min(3) } else { 0 };
             let dot_x = l.panel.left() + PANEL_PAD as f32 / 2.;
             let cy = y + l.cell / 2.;
             for d in 0..dots {
                 let dy = (d as f32 - (dots as f32 - 1.) / 2.) * 7.;
-                let color = if item.focused {
-                    theme::tint(255)
-                } else {
-                    theme::tint(150)
+                let color = match starting {
+                    Some(t) => theme::tint((150. + 105. * (t * std::f32::consts::TAU * 1.4).cos().abs()) as u8),
+                    None if item.focused => theme::tint(255),
+                    None => theme::tint(150),
                 };
                 if let Some(c) = PathBuilder::from_circle(dot_x, cy + dy, 2.) {
                     pm.fill_path(&c, &paint(color), FillRule::Winding, t, None);
@@ -457,11 +537,12 @@ impl Dock {
             let bg = rounded_rect(inset(cell, 2.), cell.width() * 0.22);
             pm.fill_path(&bg, &paint(theme::tint(56)), FillRule::Winding, t, None);
         }
-        let step = l.cell * 0.16;
+        let grow = self.scale_of(i);
+        let step = l.cell * 0.16 * grow;
         let (cx, cy) = (cell.left() + l.cell / 2., cell.top() + l.cell / 2.);
         for dx in [-1., 0., 1.] {
             for dy in [-1., 0., 1.] {
-                if let Some(c) = PathBuilder::from_circle(cx + dx * step, cy + dy * step, l.cell * 0.045) {
+                if let Some(c) = PathBuilder::from_circle(cx + dx * step, cy + dy * step, l.cell * 0.045 * grow) {
                     pm.fill_path(&c, &paint(theme::tint(230)), FillRule::Winding, t, None);
                 }
             }
@@ -469,13 +550,20 @@ impl Dock {
 
         let mut pm = self.side.turn(left);
         let (w, h) = (pm.width() as i32, pm.height() as i32);
-        for (x, y, icon) in icons {
+        let (w, h) = (w as f32, h as f32);
+        for (x, y, size, icon) in icons {
             let (x, y) = match self.side {
                 Side::Left => (x, y),
-                Side::Right => (w - x - icon.width() as i32, y),
-                Side::Bottom => (y, h - x - icon.height() as i32),
+                Side::Right => (w - x - size, y),
+                Side::Bottom => (y, h - x - size),
             };
-            pm.draw_pixmap(x, y, icon.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            if icon.width() as f32 == size {
+                pm.draw_pixmap(x.round() as i32, y.round() as i32, icon.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            } else {
+                let k = size / icon.width() as f32;
+                let paint = PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..PixmapPaint::default() };
+                pm.draw_pixmap(0, 0, icon.as_ref(), &paint, Transform::from_row(k, 0., 0., k, x, y), None);
+            }
         }
         Some(pm)
     }

@@ -106,6 +106,7 @@ typedef struct {
 	const char *keywords; // more words the search finds the page by
 } SidebarPage;
 
+void sidebar_set_window(GtkWindow *window); // the window it was in is gone
 GtkWidget *sidebar_new(GtkWindow *window, GtkStack *stack, const SidebarPage *pages, size_t n);
 // One more, at the end of its category; its page is in the stack.
 void sidebar_add(const SidebarPage *page);

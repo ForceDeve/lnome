@@ -41,6 +41,9 @@ static const Option OPTIONS[] = {
 	{"animations", "slowdown", OPT_DOUBLE, "1.0", 0.25, 3.0, 0.05, "Duration",
 	 "1 = normal; lower is faster, higher is slower", "×", "Animations", "animations.enabled"},
 
+	{"hotkeys", "at-login", OPT_BOOL, "false", 0, 0, 0, "Show the important ones after logging in",
+	 "Super+Shift+/ shows them any time", NULL, "At login", NULL},
+
 	{"dock", "position", OPT_CHOICE, "left", 0, 0, 0, "Position", "The edge of the screen it's on", NULL, "Dock", NULL,
 	 "left=Left|bottom=Bottom|right=Right"},
 	{"dock", "icon-size", OPT_SCALE, "48", 24, 96, 4, "Icon size", "They get smaller when there isn't room for all", "px",
@@ -221,6 +224,11 @@ static const Option OPTIONS[] = {
 	 "don't need it", NULL, "Quality and cost", "wallpaper.generated=none"},
 	{"wallpaper", "pause-on-battery", OPT_BOOL, "false", 0, 0, 0, "Pause on battery",
 	 "Keep the current frame while unplugged", NULL, "Quality and cost", NULL},
+	{"wallpaper", "slow-in-saver", OPT_BOOL, "true", 0, 0, 0, "Slower in power saver",
+	 "24 frames a second at most while Power Saver is on", NULL, "Quality and cost", NULL},
+	{"wallpaper", "stop-below", OPT_INT, "25", 0, 100, 5, "Stop when the battery is low",
+	 "Unplugged and below this charge (%), it keeps its current frame. 0: never", NULL,
+	 "Quality and cost", NULL},
 
 	{"wallpaper", "pixel-size", OPT_INT, "3", 1, 32, 1, "Pixel size",
 	 "How big each dithered pixel is, in screen pixels. Bigger = chunkier and cheaper (the work shrinks with the "
@@ -569,7 +577,7 @@ void settings_choices(const Option *o, char ***ids, char ***labels) {
 
 // What a look is made of: not how much work the wallpaper may be.
 static gboolean in_look(const char *group, const char *key) {
-	static const char *const cost[] = {"fps", "resolution", "sharp", "hardware-decode", "pause-on-battery", NULL};
+	static const char *const cost[] = {"fps", "resolution", "sharp", "hardware-decode", "pause-on-battery", "slow-in-saver", "stop-below", NULL};
 	return !strcmp(group, "appearance") ? !strcmp(key, "theme") : !strcmp(group, "wallpaper") && !g_strv_contains(cost, key);
 }
 
@@ -823,6 +831,8 @@ char *settings_generate_kdl(GKeyFile *kf) {
 		lnome_theme_hex(t.accent, ring);
 		lnome_theme_clear(&t);
 	}
+	if (!settings_get_bool(kf, "hotkeys", "at-login"))
+		g_string_append(s, "hotkey-overlay {\n    skip-at-startup\n}\n\n");
 	g_autofree char *ring_in = color(kf, "windows", "focus-ring-inactive-color");
 	g_autofree char *bord = color(kf, "windows", "border-active-color");
 	g_autofree char *bord_in = color(kf, "windows", "border-inactive-color");

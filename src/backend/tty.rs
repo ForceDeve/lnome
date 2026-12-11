@@ -774,7 +774,7 @@ impl Tty {
         }?;
         let gbm = {
             let _span = tracy_client::span!("GbmDevice::new");
-            GbmDevice::new(device_fd)
+            GbmDevice::new(device_fd.clone())
         }?;
 
         let mut try_initialize_gpu = || {
@@ -860,6 +860,18 @@ impl Tty {
                     &default_feedback,
                 );
             assert!(self.dmabuf_global.replace(dmabuf_global).is_none());
+
+            // Explicit sync, on the GPU that renders.
+            if niri.syncobj_state.is_none()
+                && std::env::var_os("LNOME_NO_EXPLICIT_SYNC").is_none()
+                && smithay::wayland::drm_syncobj::supports_syncobj_eventfd(&device_fd)
+            {
+                info!("explicit sync (linux-drm-syncobj) on");
+                niri.syncobj_state = Some(smithay::wayland::drm_syncobj::DrmSyncobjState::new::<State>(
+                    &niri.display_handle,
+                    device_fd.clone(),
+                ));
+            }
 
             // Update the dmabuf feedbacks for all surfaces.
             for (node, device) in self.devices.iter_mut() {

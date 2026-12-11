@@ -251,6 +251,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     watcher::setup(&mut state, &config_path, config_includes);
 
+    // lnome: dark until the wallpaper and the top bar are up, at most a few seconds (lift_curtain).
+    let curtain = env::var("LNOME_CURTAIN").ok();
+    let has_shell = spawn_at_startup.iter().any(|e| e.command.iter().any(|c| c.contains("lnome-shell")));
+    if curtain.as_deref() == Some("1") || (curtain.as_deref() != Some("0") && cli.session && has_shell) {
+        state.niri.startup_curtain = Some(std::time::Instant::now() + std::time::Duration::from_secs(4));
+        state
+            .niri
+            .event_loop
+            .insert_source(
+                calloop::timer::Timer::from_duration(std::time::Duration::from_secs(4)),
+                |_, _, state| {
+                    state.lift_curtain(true);
+                    calloop::timer::TimeoutAction::Drop
+                },
+            )
+            .unwrap();
+    }
+
     // Spawn commands from cli and auto-start.
     spawn(cli.command, None);
 

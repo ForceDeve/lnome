@@ -142,6 +142,9 @@ struct Shell {
     pointer_pos: Option<(f64, f64)>,
     /// Connector the dock and top bar are on (the main display); `None` = niri's choice.
     placed_on: Option<String>,
+    /// Whether the dock and the top bar are on their display yet. Until then they draw nothing:
+    /// at login they come up once, where they belong (niri keeps the screens dark meanwhile).
+    placed: bool,
     hide_timer: Option<RegistrationToken>,
     /// Input region currently set: true = whole panel, false = edge strip.
     input_is_panel: Option<bool>,
@@ -430,6 +433,7 @@ fn main() -> anyhow::Result<()> {
         hover: None,
         pointer_pos: None,
         placed_on: None,
+        placed: false,
         hide_timer: None,
         input_is_panel: None,
         autohide: dock_autohide(&initial),
@@ -710,17 +714,23 @@ fn control_socket_path() -> std::path::PathBuf {
 impl Shell {
     fn schedule_monitor_layout(&mut self) {
         if std::env::var_os("LNOME_MONITOR_LAYOUT").is_some_and(|v| v == "0") {
+            if !self.placed {
+                self.place_on(None, true);
+            }
             return;
         }
         if let Some(t) = self.monitor_timer.take() {
             self.handle.remove(t);
         }
+        // At login the outputs are all there at once: no need to wait for more.
+        let wait = if self.placed { Duration::from_secs(1) } else { Duration::from_millis(50) };
         self.monitor_timer = self
             .handle
-            .insert_source(Timer::from_duration(Duration::from_secs(1)), |_, _, shell: &mut Shell| {
+            .insert_source(Timer::from_duration(wait), |_, _, shell: &mut Shell| {
                 shell.monitor_timer = None;
                 let main = monitors::apply_saved_layout(false);
-                shell.place_on(main, false);
+                let first = !shell.placed;
+                shell.place_on(main, first);
                 TimeoutAction::Drop
             })
             .ok();
@@ -738,7 +748,7 @@ impl Shell {
                     .outputs
                     .outputs()
                     .find(|o| self.outputs.info(o).and_then(|i| i.name).as_deref() == Some(n.as_str()));
-                if found.is_none() {
+                if found.is_none() && self.placed {
                     debug!("main display {n} not announced yet");
                     return; // try again on the next output event
                 }
@@ -746,6 +756,7 @@ impl Shell {
             }
             None => None,
         };
+        let name = name.filter(|_| output.is_some()); // not there (yet): niri's choice, and look again
         info!("dock and top bar on {}", name.as_deref().unwrap_or("niri's choice"));
         self.menu = None;
         self.layer = dock_layer(&self.layer_shell, &self.compositor, &self.qh, output.as_ref(), &self.dock);
@@ -758,6 +769,7 @@ impl Shell {
         self.hover = None;
         self.pointer_pos = None;
         self.placed_on = name;
+        self.placed = true;
     }
 
     fn toggle_app_grid(&mut self) {
@@ -1678,7 +1690,7 @@ impl Shell {
     }
 
     fn draw_status(&mut self) {
-        if !self.status_configured || self.status_width == 0 {
+        if !self.placed || !self.status_configured || self.status_width == 0 {
             return;
         }
         let s = self.scale;
@@ -1752,7 +1764,7 @@ impl Shell {
     }
 
     fn draw(&mut self) {
-        if !self.configured || self.height == 0 {
+        if !self.placed || !self.configured || self.height == 0 {
             return;
         }
         let qh = self.qh.clone();
@@ -1768,7 +1780,9 @@ impl Shell {
         } else {
             (self.shown - step).max(target)
         };
-        let animating = self.shown != target;
+        // The icons growing toward the pointer, a click's dip, a starting app's blink.
+        let icons_moving = self.shown > 0. && self.dock.animate(self.hover);
+        let animating = self.shown != target || icons_moving;
 
         // The panel layout depends on the item count, so refresh the input region on changes.
         self.input_is_panel = self.input_is_panel.filter(|_| !animating);
@@ -2218,9 +2232,21 @@ impl PointerHandler for Shell {
                 PointerEventKind::Press { button, serial, .. } => {
                     let Some(i) = self.dock.hit((self.width, self.height), x, y) else { continue };
                     match button {
-                        BTN_LEFT if self.dock.is_apps_button(i) => self.toggle_app_grid(),
-                        BTN_LEFT => self.dock.activate(i),
-                        BTN_MIDDLE => self.dock.launch(i),
+                        BTN_LEFT if self.dock.is_apps_button(i) => {
+                            self.dock.pressed(i);
+                            self.redraw_if_visible();
+                            self.toggle_app_grid();
+                        }
+                        BTN_LEFT => {
+                            self.dock.pressed(i);
+                            self.dock.activate(i);
+                            self.redraw_if_visible();
+                        }
+                        BTN_MIDDLE => {
+                            self.dock.pressed(i);
+                            self.dock.launch(i);
+                            self.redraw_if_visible();
+                        }
                         BTN_RIGHT => self.open_menu(i, serial),
                         _ => {}
                     }

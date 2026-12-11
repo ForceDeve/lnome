@@ -164,6 +164,8 @@ void config_load(Config *c) {
 	c->ascii_color = kf_str(kf, "ascii-color", "true");
 	c->ascii_bg = kf_bool(kf, "ascii-bg", FALSE);
 	c->pause_on_battery = kf_bool(kf, "pause-on-battery", FALSE);
+	c->slow_in_saver = kf_bool(kf, "slow-in-saver", TRUE);
+	c->stop_below = kf_int(kf, "stop-below", 25, 0, 100);
 	c->hw_decode = kf_bool(kf, "hardware-decode", FALSE);
 }
 
@@ -191,7 +193,7 @@ gboolean config_equal(const Config *a, const Config *b) {
 	       a->colors == b->colors && !g_strcmp0(a->custom_palette, b->custom_palette) &&
 	       !g_strcmp0(a->dither, b->dither) && a->columns == b->columns && a->pixel_size == b->pixel_size && !g_strcmp0(a->charset, b->charset) &&
 	       !g_strcmp0(a->ascii_color, b->ascii_color) && a->ascii_bg == b->ascii_bg &&
-	       a->pause_on_battery == b->pause_on_battery && a->hw_decode == b->hw_decode;
+	       a->pause_on_battery == b->pause_on_battery && a->slow_in_saver == b->slow_in_saver && a->stop_below == b->stop_below && a->hw_decode == b->hw_decode;
 }
 
 // ---- state ----------------------------------------------------------------------------------
@@ -225,6 +227,7 @@ typedef struct {
 	gboolean dirty; // has content it hasn't shown yet
 	int scaling;    // lnome_wallpaper_v1 scaling asked for this surface
 	gboolean cropped; // viewport source set (sharp pixel-size blocks)
+	gboolean drawn;   // has had a picture at all
 } Output;
 
 static struct {
@@ -256,6 +259,9 @@ static struct {
 	guint tick;
 	guint reload_idle, trim_timer;
 	gboolean on_battery, hidden;
+	gboolean slow; // Power Saver: fewer frames (fps_now)
+	gboolean bh_started, bh_waiting; // the first black hole: being traced, nothing shown meanwhile
+	guint bh_wait_timer;
 	GSettings *gnome_bg;
 
 	// LNOME_WALLPAPER_DEBUG
@@ -288,6 +294,16 @@ static struct {
 	int hands_pw, hands_ph;       // that picture's size, 0 = none
 	gint64 gen_t0;      // monotonic µs at time 0
 } W;
+
+// Power Saver: the fewest frames a second that still look smooth (film).
+#define SAVER_FPS 24
+
+// Frames a second now: the chosen ones (0: `fallback`), at most SAVER_FPS in Power Saver.
+static int fps_now(int fallback) {
+	int fps = W.cfg.fps > 0 ? W.cfg.fps : fallback;
+	return W.slow && (fps <= 0 || fps > SAVER_FPS) ? SAVER_FPS : fps;
+}
+
 
 static void schedule_reload(void);
 static gboolean trim_later(gpointer data);
@@ -405,7 +421,7 @@ static void frame_done(void *data, struct wl_callback *cb, uint32_t t) {
 				W.tick = g_idle_add(on_tick, NULL);
 		}
 		if (W.cfg.generated && gen_ready() && !W.tick && !W.on_battery)
-			W.tick = g_timeout_add(MAX(1000 / (W.cfg.fps > 0 ? W.cfg.fps : 30), 4), on_tick, NULL);
+			W.tick = g_timeout_add(MAX(1000 / fps_now(30), 4), on_tick, NULL);
 	}
 }
 static const struct wl_callback_listener frame_listener = {frame_done};
@@ -440,6 +456,7 @@ static void set_scaling(Output *o, int scaling, double src_w, double src_h) {
 }
 
 static void commit(Output *o, Buffer *b, gboolean full_damage) {
+	o->drawn = TRUE;
 	wl_surface_attach(o->surface, b->wl, 0, 0);
 	if (full_damage)
 		wl_surface_damage_buffer(o->surface, 0, 0, INT32_MAX, INT32_MAX);
@@ -763,6 +780,10 @@ static gboolean draw_generated_cpu(Output *o, int pw, int ph) {
 static gboolean draw_output(Output *o) {
 	if (W.cfg.generated) {
 		if (!gen_ready()) {
+			// The black hole is on its way: nothing at all yet, rather than black and then it. (The
+			// desktop fades in once the wallpaper is there; it doesn't wait more than a few seconds.)
+			if (!o->drawn && W.bh_waiting)
+				return TRUE;
 			draw_plain(o);
 			return TRUE;
 		}
@@ -1462,8 +1483,7 @@ static void gen_go(void) {
 	mark_all_dirty();
 	draw_dirty();
 	if (!W.tick && !W.on_battery && gen_on_gpu()) {
-		int fps = W.cfg.fps > 0 ? W.cfg.fps : 30;
-		W.tick = g_timeout_add(MAX(1000 / fps, 4), on_tick, NULL);
+		W.tick = g_timeout_add(MAX(1000 / fps_now(30), 4), on_tick, NULL);
 	}
 }
 
@@ -1473,6 +1493,7 @@ static gboolean bh_traced(gpointer data) {
 		g_free(W.bh_map);
 		W.bh_map = t->map, W.bh_w = t->w, W.bh_h = t->h, W.bh_params = t->params;
 		t->map = NULL;
+		W.bh_waiting = FALSE;
 		if (W.debug)
 			g_printerr("lnome-wallpaper: black hole traced at %dx%d in %.2f s%s\n", W.bh_w, W.bh_h,
 				(g_get_monotonic_time() - t->started) / 1e6, gen_on_gpu() ? ", drawn by niri" : ", still picture (CPU)");
@@ -1483,11 +1504,58 @@ static gboolean bh_traced(gpointer data) {
 	return G_SOURCE_REMOVE;
 }
 
+// The last black hole traced, kept for the next login (tracing takes a moment, longer on a slow
+// processor). In the state folder, not the cache one: lnome leaves ~/.cache alone.
+typedef struct {
+	char magic[8];
+	int32_t w, h;
+	BhParams params;
+} BhSaved;
+
+static char *bh_saved_path(void) {
+	return g_build_filename(g_get_user_state_dir(), "lnome", "blackhole.map", NULL);
+}
+
+static uint32_t *bh_load(const BhTrace *t) {
+	g_autofree char *path = bh_saved_path(), *data = NULL;
+	gsize len = 0;
+	BhSaved want = {"lnbh1", t->w, t->h, t->params};
+	if (!g_file_get_contents(path, &data, &len, NULL) || len != sizeof want + (gsize)t->w * t->h * 4 ||
+		memcmp(data, &want, sizeof want))
+		return NULL;
+	return g_memdup2(data + sizeof want, (gsize)t->w * t->h * 4);
+}
+
+static void bh_save(const BhTrace *t) {
+	g_autofree char *path = bh_saved_path(), *dir = g_path_get_dirname(path);
+	gsize n = (gsize)t->w * t->h * 4;
+	g_autofree char *data = g_malloc(sizeof(BhSaved) + n);
+	BhSaved head = {"lnbh1", t->w, t->h, t->params};
+	memcpy(data, &head, sizeof head);
+	memcpy(data + sizeof head, t->map, n);
+	g_mkdir_with_parents(dir, 0700);
+	g_file_set_contents(path, data, sizeof head + n, NULL);
+}
+
 static gpointer bh_thread(gpointer data) {
 	BhTrace *t = data;
-	t->map = bh_trace(t->w, t->h, &t->params);
+	t->map = bh_load(t);
+	if (!t->map) {
+		t->map = bh_trace(t->w, t->h, &t->params);
+		bh_save(t);
+	}
 	g_idle_add(bh_traced, t);
 	return NULL;
+}
+
+static gboolean bh_wait_over(gpointer _) {
+	W.bh_wait_timer = 0;
+	if (W.bh_waiting) {
+		W.bh_waiting = FALSE;
+		mark_all_dirty();
+		draw_dirty();
+	}
+	return G_SOURCE_REMOVE;
 }
 
 // The meadow's colours: its own grass, dark to light, then the sky and the clouds at any hour.
@@ -1686,7 +1754,12 @@ static void start_generated(Output *p) {
 	BhTrace *t = g_new0(BhTrace, 1);
 	t->gen = W.bh_gen, t->w = pw, t->h = ph, t->params = bp, t->started = g_get_monotonic_time();
 	g_thread_unref(g_thread_new("lnome-bh-trace", bh_thread, t));
-	draw_dirty(); // black meanwhile
+	// First time: nothing meanwhile (draw_output), for 3 s at most; afterwards black.
+	if (!W.bh_started) {
+		W.bh_started = W.bh_waiting = TRUE;
+		W.bh_wait_timer = g_timeout_add(3000, bh_wait_over, NULL);
+	}
+	draw_dirty();
 }
 
 static gboolean reload(gpointer _) {
@@ -1801,13 +1874,13 @@ static gboolean reload(gpointer _) {
 			p->log_w, p->log_h, W.media.image ? "image" : "video", W.media.w, W.media.h, W.frame_w, W.frame_h, play == W.uri ? "original" : "pre-rendered",
 			W.bake ? ", pre-rendering in the background" : "");
 
-	W.video = video_new(play, W.frame_w, W.frame_h, W.media.image ? 0 : W.cfg.fps);
+	W.video = video_new(play, W.frame_w, W.frame_h, W.media.image ? 0 : W.cfg.fps > 0 ? fps_now(0) : W.slow ? SAVER_FPS : 0);
 	// Probing (and any previous pipeline) used big decoder buffers; glibc keeps freed memory, so
 	// hand it back once the new pipeline has settled.
 	malloc_trim(0);
 	if (!W.trim_timer)
 		W.trim_timer = g_timeout_add_seconds(3, trim_later, NULL);
-	int fps = W.cfg.fps > 0 ? W.cfg.fps : 60;
+	int fps = fps_now(60);
 	if (!W.media.image)
 		loop_start();
 	W.tick = g_timeout_add(MAX(1000 / fps, 4), on_tick, NULL);
@@ -2027,12 +2100,50 @@ static gboolean read_on_battery(void) {
 	return has_mains && !online;
 }
 
+// Power Saver on (power-profiles-daemon)?
+static GDBusProxy *profiles;
+
+static gboolean in_saver(void) {
+	g_autoptr(GVariant) v = profiles ? g_dbus_proxy_get_cached_property(profiles, "ActiveProfile") : NULL;
+	return v && !g_strcmp0(g_variant_get_string(v, NULL), "power-saver");
+}
+
+// The lowest charge of the batteries, in %; -1: none.
+static int battery_level(void) {
+	GDir *d = g_dir_open("/sys/class/power_supply", 0, NULL);
+	if (!d)
+		return -1;
+	int level = -1;
+	const char *n;
+	while ((n = g_dir_read_name(d))) {
+		g_autofree char *tp = g_build_filename("/sys/class/power_supply", n, "type", NULL);
+		g_autofree char *type = NULL, *cap = NULL;
+		if (!g_file_get_contents(tp, &type, NULL, NULL) || !g_str_has_prefix(type, "Battery"))
+			continue;
+		g_autofree char *cp = g_build_filename("/sys/class/power_supply", n, "capacity", NULL);
+		if (g_file_get_contents(cp, &cap, NULL, NULL) && (level < 0 || atoi(cap) < level))
+			level = atoi(cap);
+	}
+	g_dir_close(d);
+	return level;
+}
+
+static gboolean paused_for_power(void) {
+	if (!W.cfg.pause_on_battery && !W.cfg.stop_below)
+		return FALSE;
+	if (!read_on_battery())
+		return FALSE;
+	int level = W.cfg.stop_below ? battery_level() : -1;
+	return W.cfg.pause_on_battery || (level >= 0 && level < W.cfg.stop_below);
+}
+
 static gboolean on_power_tick(gpointer _) {
-	gboolean b = W.cfg.pause_on_battery && read_on_battery();
-	if (b != W.on_battery) {
+	gboolean b = paused_for_power(), slow = W.cfg.slow_in_saver && in_saver();
+	if (b != W.on_battery || slow != W.slow) {
 		W.on_battery = b;
+		W.slow = slow;
 		if (W.debug)
-			g_printerr("lnome-wallpaper: %s\n", b ? "on battery: paused" : "on mains: playing");
+			g_printerr("lnome-wallpaper: %s\n", b ? "saving power: paused" : slow ? "power saver: 24 fps" : "playing");
 		schedule_reload(); // on battery: keeps the last picture, stops decoding
 	}
 	return G_SOURCE_CONTINUE;
@@ -2107,7 +2218,12 @@ int main(int argc, char **argv) {
 	if (mon)
 		g_signal_connect(mon, "changed", G_CALLBACK(on_ini_changed), NULL);
 
-	W.on_battery = W.cfg.pause_on_battery && read_on_battery();
+	profiles = g_dbus_proxy_new_for_bus_sync(G_BUS_TYPE_SYSTEM, G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START, NULL,
+		"net.hadess.PowerProfiles", "/net/hadess/PowerProfiles", "net.hadess.PowerProfiles", NULL, NULL);
+	if (profiles)
+		g_signal_connect_swapped(profiles, "g-properties-changed", G_CALLBACK(on_power_tick), NULL);
+	W.on_battery = paused_for_power();
+	W.slow = W.cfg.slow_in_saver && in_saver();
 	g_timeout_add_seconds(10, on_power_tick, NULL);
 	if (W.debug)
 		g_timeout_add_seconds(1, on_stats, NULL);

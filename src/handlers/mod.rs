@@ -456,6 +456,13 @@ impl DmabufHandler for State {
 }
 delegate_dmabuf!(State);
 
+impl smithay::wayland::drm_syncobj::DrmSyncobjHandler for State {
+    fn drm_syncobj_state(&mut self) -> Option<&mut smithay::wayland::drm_syncobj::DrmSyncobjState> {
+        self.niri.syncobj_state.as_mut()
+    }
+}
+smithay::delegate_drm_syncobj!(State);
+
 impl SessionLockHandler for State {
     fn lock_state(&mut self) -> &mut SessionLockManagerState {
         &mut self.niri.session_lock_state

@@ -227,6 +227,9 @@ pub struct Niri {
 
     /// Whether the at-startup=true window rules are active.
     pub is_at_startup: bool,
+    /// lnome: until when the screens stay dark at login, while the wallpaper and the top bar
+    /// come up; then the desktop fades in whole (`lift_curtain`).
+    pub startup_curtain: Option<std::time::Instant>,
 
     /// Clock for driving animations.
     pub clock: Clock,
@@ -294,6 +297,9 @@ pub struct Niri {
     pub shm_state: ShmState,
     pub output_manager_state: OutputManagerState,
     pub dmabuf_state: DmabufState,
+    /// Explicit sync (linux-drm-syncobj): apps say when the GPU is done with a frame. NVIDIA's
+    /// driver needs it, browsers flicker without it. Only when the GPU's driver can do it.
+    pub syncobj_state: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
     pub fractional_scale_manager_state: FractionalScaleManagerState,
     pub seat_state: SeatState<State>,
     pub tablet_state: TabletManagerState,
@@ -497,6 +503,7 @@ pub struct OutputState {
     pub lock_render_state: LockRenderState,
     pub lock_surface: Option<LockSurface>,
     pub lock_color_buffer: SolidColorBuffer,
+    curtain_buffer: SolidColorBuffer,
     /// lnome: the wallpaper (background layer) as it was when locking began, drawn under the lock
     /// surface while locked (`snapshot_wallpaper`).
     lock_backdrop: Option<TextureBuffer<smithay::backend::renderer::gles::GlesTexture>>,
@@ -715,6 +722,36 @@ impl KeyboardFocus {
 pub struct State {
     pub backend: Backend,
     pub niri: Niri,
+}
+
+impl State {
+    /// lnome: ends the startup curtain once the desktop is up (or `anyway`), fading it in.
+    pub fn lift_curtain(&mut self, anyway: bool) {
+        if self.niri.startup_curtain.is_none() || !(anyway || self.niri.desktop_is_up()) {
+            return;
+        }
+        if !anyway {
+            // Up: a moment more, for their first frames (the black hole is drawn by niri).
+            static SOON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SOON.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                let _ = self.niri.event_loop.insert_source(
+                    calloop::timer::Timer::from_duration(std::time::Duration::from_millis(150)),
+                    |_, _, state| {
+                        state.lift_curtain(true);
+                        calloop::timer::TimeoutAction::Drop
+                    },
+                );
+            }
+            return;
+        }
+        info!("desktop up: fading in");
+        // The dark screen as it is now, fading into the desktop.
+        self.backend.with_primary_renderer(|renderer| {
+            self.niri.do_screen_transition(renderer, Some(0));
+        });
+        self.niri.startup_curtain = None;
+        self.niri.queue_redraw_all();
+    }
 }
 
 impl State {
@@ -2593,6 +2630,7 @@ impl Niri {
             is_session_instance,
             start_time: Instant::now(),
             is_at_startup: true,
+            startup_curtain: None,
             clock: animation_clock,
 
             layout,
@@ -2634,6 +2672,7 @@ impl Niri {
             shm_state,
             output_manager_state,
             dmabuf_state,
+            syncobj_state: None,
             fractional_scale_manager_state,
             seat_state,
             tablet_state,
@@ -2976,6 +3015,7 @@ impl Niri {
             lock_render_state,
             lock_surface: None,
             lock_color_buffer: SolidColorBuffer::new(size, CLEAR_COLOR_LOCKED),
+            curtain_buffer: SolidColorBuffer::new(size, [0., 0., 0., 1.]),
             lock_backdrop: None,
             screen_transition: None,
             debug_damage_tracker: OutputDamageTracker::from_output(&output),
@@ -3100,6 +3140,7 @@ impl Niri {
             state.backdrop_buffer.resize(output_size);
 
             state.lock_color_buffer.resize(output_size);
+            state.curtain_buffer.resize(output_size);
             if let Some(lock_surface) = &state.lock_surface {
                 configure_lock_surface(lock_surface, output);
             }
@@ -4368,6 +4409,15 @@ impl Niri {
             if let Some(transition) = &state.screen_transition {
                 push(transition.render(ctx.target).into());
             }
+        }
+
+        // lnome: dark while the desktop comes up.
+        if self.startup_curtain.is_some() {
+            push(
+                SolidColorRenderElement::from_buffer(&state.curtain_buffer, (0., 0.), 1., Kind::Unspecified)
+                    .into(),
+            );
+            return;
         }
 
         // Next, the exit confirm dialog.
@@ -6586,6 +6636,19 @@ impl Niri {
         {
             warn!("error starting the login background thread: {err:?}");
         }
+    }
+
+    /// lnome: is the desktop up? The wallpaper on every screen, and the top bar.
+    pub fn desktop_is_up(&self) -> bool {
+        let has = |o: &Output, ns: &str| {
+            layer_map_for_output(o)
+                .layers()
+                .any(|l| l.namespace() == ns && self.mapped_layer_surfaces.contains_key(l))
+        };
+        let outputs: Vec<_> = self.global_space.outputs().cloned().collect();
+        !outputs.is_empty()
+            && outputs.iter().all(|o| has(o, "wallpaper"))
+            && outputs.iter().any(|o| has(o, "lnome-status"))
     }
 
     pub fn do_screen_transition(&mut self, renderer: &mut GlesRenderer, delay_ms: Option<u16>) {

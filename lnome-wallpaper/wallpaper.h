@@ -51,7 +51,8 @@ typedef struct {
 	char *charset;  // ASCII: classic detailed blocks binary
 	char *ascii_color; // ASCII: true green amber white
 	gboolean ascii_bg; // ASCII: tint the cell background with the colour
-	gboolean pause_on_battery;
+	gboolean pause_on_battery, slow_in_saver;
+	int stop_below; // battery %, unplugged: paused below it (0: never)
 	gboolean hw_decode; // GPU video decoders (NVDEC, VA-API): less CPU, ~80 MB more memory
 } Config;
 

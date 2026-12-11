@@ -114,6 +114,10 @@ impl State {
 
         if is_mapped(surface) {
             let was_unmapped = self.niri.unmapped_layer_surfaces.remove(surface);
+            if was_unmapped && self.niri.startup_curtain.is_some() {
+                // After this commit is in: lift it then, if that was the last one missing.
+                self.niri.event_loop.insert_idle(|state| state.lift_curtain(false));
+            }
 
             // Resolve rules for newly mapped layer surfaces.
             if was_unmapped {

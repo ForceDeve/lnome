@@ -435,6 +435,10 @@ static GtkWidget *scrolled(GtkWidget *child) {
 	return s;
 }
 
+void sidebar_set_window(GtkWindow *window) {
+	gtk_search_entry_set_key_capture_widget(GTK_SEARCH_ENTRY(sb.entry), GTK_WIDGET(window));
+}
+
 GtkWidget *sidebar_new(GtkWindow *window, GtkStack *stack, const SidebarPage *pages, size_t n) {
 	sb.stack = stack;
 	sb.nodes = g_ptr_array_new();
