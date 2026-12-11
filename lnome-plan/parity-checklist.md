@@ -270,8 +270,8 @@ dock side/size, the cost view.
   accepts calls from polkitd. Avatar + name, admin picker when several users may authenticate, PAM info/error
   text (fingerprint prompts), retry on a wrong password.
 - [r/x]  **Wi-Fi / VPN password prompt** (NetworkManager secret agent)
-- [ ] **gnome-keyring unlock prompt** — still gcr-prompter (GTK3). lnome version needs `libgcr-3-dev`
-  (the prompter protocol encrypts the secret; not worth re-implementing).
+- [x] **gnome-keyring unlock prompt** — lnome-dialogs `keyring.c` (GcrSystemPrompter), also gpg's through
+  pinentry-gnome3. Settings → Pop-ups switches back to gcr-prompter.
 - [x] **SSH / git password prompt** (ssh-askpass) — *2026-12-08:* `lnome-askpass` (C/GTK4), set as
   `SSH_ASKPASS` in config.kdl (Debian's `/usr/bin/ssh-askpass` was KDE's ksshaskpass, which starts KDE Wallet
   and looks foreign). Plain-language prompts for key passphrases (+ "wrong passphrase"), login passwords, unknown
@@ -281,8 +281,10 @@ dock side/size, the cost view.
 - [r/x] Bluetooth pairing PIN confirm
 - [x] Display "keep these settings?" revert dialog
 - [r/x] Screen-share picker (portal: which window/monitor to share in Discord/browser)
-- [r] App "not responding — force quit / wait" dialog
-- [r/x] Mounting: USB drive / phone plugged in notification, eject
+- [x] App "not responding — force quit / wait" dialog: niri pings a window's program on a key press, a click or a
+  close (`src/unresponsive.rs`), lnome-dialogs `hang.c` asks. Not for X11 apps (xwayland-satellite answers for them).
+- [x] Mounting: USB drive / phone plugged in notification (Open, Eject), mounted by itself unless the screen is
+  locked, password for encrypted ones: lnome-dialogs `usb.c`
 
 ### Everyday plumbing
 - [r] **Notification daemon** (org.freedesktop.Notifications) + history
@@ -291,7 +293,10 @@ dock side/size, the cost view.
   bar), a dot next to the clock or its own bell pill (Settings → Top Bar), and the list that grows
   out of it like quick settings: action buttons, dismiss, Clear all, Do Not Disturb (critical ones
   still pop up). Screenshots show as thumbnails. Not yet: per-app settings, lock-screen notifications.
-- [r] **OSD popups**: volume, brightness, keyboard backlight, mic mute, caps lock
+- [x] **OSD popups**: volume, mic mute, sound output, brightness, keyboard backlight, Caps/Num Lock, keyboard
+  layout, charger, Bluetooth, network, next song (lnome-shell `osd.rs`; scripts: `lnome-shell --osd custom ICON TEXT`).
+  Settings → Pop-ups: each on or off, five shapes, nine positions, size, opacity, background, colour, time, animation,
+  full-screen, Do Not Disturb. To do: nothing shows at a volume key that changes nothing (already at 100 %).
 - [x] Media keys: volume, brightness, play/pause/next (MPRIS), calculator, screenshot
 - [r/x] Media controls widget (MPRIS: now playing)
 - [r/x] Clipboard across Xwayland ↔ Wayland

@@ -191,7 +191,13 @@ impl Status {
                 std::mem::replace(&mut self.volume, new) != new
             }
             Update::Net(net) => std::mem::replace(&mut self.net, net.clone()) != net,
+            // Only for the pop-ups.
+            Update::Microphone { .. } | Update::Output { .. } | Update::Brightness(_) | Update::KeyboardLight(_) => false,
         }
+    }
+
+    pub fn layout_name(&self, idx: usize) -> Option<&str> {
+        self.layouts.get(idx).map(String::as_str)
     }
 
     pub fn volume(&self) -> Option<(u32, bool)> {

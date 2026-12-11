@@ -10,7 +10,7 @@
 //   - lnome-shell (dock, top bar), which watches the .ini;
 //   - swayidle, started as `lnome-settings --run-idle`, which turns [idle] and [power]
 //     into its arguments (idle.c);
-//   - lnome-dialogs: [power] low-battery, auto-saver.
+//   - lnome-dialogs: [power] low-battery, auto-saver; [popups] usb…, not-responding…, keyring.
 #pragma once
 
 #include <glib.h>
@@ -21,7 +21,7 @@ typedef enum {
 	OPT_DOUBLE,
 	OPT_COLOR,  // "#rrggbb" or "#rrggbbaa"
 	OPT_CHOICE, // one of `choices`
-	OPT_SCALE,  // a whole number on a slider
+	OPT_SCALE,  // a whole number on a slider: from slow to fast, or with a `unit`
 } OptType;
 
 typedef struct {

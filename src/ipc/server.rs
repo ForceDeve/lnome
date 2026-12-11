@@ -580,6 +580,28 @@ impl State {
         server.send_event(event);
     }
 
+    pub fn ipc_refresh_keyboard_locks(&mut self) {
+        let Some(server) = &self.niri.ipc_server else {
+            return;
+        };
+
+        let mods = self.niri.seat.get_keyboard().unwrap().modifier_state();
+
+        let mut state = server.event_stream_state.borrow_mut();
+        let state = &mut state.keyboard_locks;
+
+        if state.locks == Some((mods.caps_lock, mods.num_lock)) {
+            return;
+        }
+
+        let event = Event::KeyboardLocksChanged {
+            caps_lock: mods.caps_lock,
+            num_lock: mods.num_lock,
+        };
+        state.apply(event.clone());
+        server.send_event(event);
+    }
+
     pub fn ipc_refresh_layout(&mut self) {
         self.ipc_refresh_workspaces();
         self.ipc_refresh_windows();

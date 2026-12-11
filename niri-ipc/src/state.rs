@@ -41,6 +41,9 @@ pub struct EventStreamState {
     /// State of the keyboard layouts.
     pub keyboard_layouts: KeyboardLayoutsState,
 
+    /// State of Caps Lock and Num Lock.
+    pub keyboard_locks: KeyboardLocksState,
+
     /// State of the overview.
     pub overview: OverviewState,
 
@@ -72,6 +75,13 @@ pub struct KeyboardLayoutsState {
     pub keyboard_layouts: Option<KeyboardLayouts>,
 }
 
+/// The Caps Lock and Num Lock state communicated over the event stream.
+#[derive(Debug, Default)]
+pub struct KeyboardLocksState {
+    /// Caps Lock and Num Lock, once known.
+    pub locks: Option<(bool, bool)>,
+}
+
 /// The overview state communicated over the event stream.
 #[derive(Debug, Default)]
 pub struct OverviewState {
@@ -99,6 +109,7 @@ impl EventStreamStatePart for EventStreamState {
         events.extend(self.workspaces.replicate());
         events.extend(self.windows.replicate());
         events.extend(self.keyboard_layouts.replicate());
+        events.extend(self.keyboard_locks.replicate());
         events.extend(self.overview.replicate());
         events.extend(self.config.replicate());
         events.extend(self.casts.replicate());
@@ -109,6 +120,7 @@ impl EventStreamStatePart for EventStreamState {
         let event = self.workspaces.apply(event)?;
         let event = self.windows.apply(event)?;
         let event = self.keyboard_layouts.apply(event)?;
+        let event = self.keyboard_locks.apply(event)?;
         let event = self.overview.apply(event)?;
         let event = self.config.apply(event)?;
         let event = self.casts.apply(event)?;
@@ -256,6 +268,29 @@ impl EventStreamStatePart for KeyboardLayoutsState {
                 let kb = kb.expect("keyboard layouts must be set before a layout can be switched");
                 kb.current_idx = idx;
             }
+            event => return Some(event),
+        }
+        None
+    }
+}
+
+impl EventStreamStatePart for KeyboardLocksState {
+    fn replicate(&self) -> Vec<Event> {
+        self.locks
+            .map(|(caps_lock, num_lock)| Event::KeyboardLocksChanged {
+                caps_lock,
+                num_lock,
+            })
+            .into_iter()
+            .collect()
+    }
+
+    fn apply(&mut self, event: Event) -> Option<Event> {
+        match event {
+            Event::KeyboardLocksChanged {
+                caps_lock,
+                num_lock,
+            } => self.locks = Some((caps_lock, num_lock)),
             event => return Some(event),
         }
         None

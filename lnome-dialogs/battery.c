@@ -222,6 +222,10 @@ static void check_source(void) {
 	b.on_battery = on;
 	if (!changed)
 		return;
+	g_autofree char *text = b.device && get_bool(b.device, "IsPresent")
+		? g_strdup_printf("%s, %d%%", on ? "On battery" : "Plugged in", (int)(get_double("Percentage") + 0.5))
+		: g_strdup(on ? "On battery" : "Plugged in");
+	shell_popup("charger", on ? "battery-symbolic" : "ac-adapter-symbolic", text);
 	g_autoptr(GKeyFile) kf = load_settings();
 	if (g_key_file_get_integer(kf, "power", "suspend-battery", NULL) == g_key_file_get_integer(kf, "power", "suspend-plugged", NULL))
 		return;

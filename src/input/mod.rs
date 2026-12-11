@@ -388,6 +388,7 @@ impl State {
         }
 
         if pressed {
+            self.niri.check_focused_window_responds();
             self.hide_cursor_if_needed();
         }
 
@@ -815,6 +816,7 @@ impl State {
                 if let Some(mapped) = self.niri.layout.focus() {
                     mapped.toplevel().send_close();
                 }
+                self.niri.check_focused_window_responds();
             }
             Action::CloseWindowById(id) => {
                 let window = self.niri.layout.windows().find(|(_, m)| m.id().get() == id);
@@ -2806,6 +2808,8 @@ impl State {
         }
 
         if ButtonState::Pressed == button_state {
+            self.niri.check_window_under_cursor_responds();
+
             let mods = self.niri.seat.get_keyboard().unwrap().modifier_state();
             let modifiers = modifiers_from_state(mods);
 

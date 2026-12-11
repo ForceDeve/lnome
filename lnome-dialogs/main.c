@@ -1,11 +1,13 @@
 // lnome-dialogs: the session's system dialogs (see dialogs.h). Started at login with --service;
 // a second invocation forwards its command line to the running one:
 //   lnome-dialogs --end-session log-out|restart|power-off   (quick settings → Power)
-//   lnome-dialogs --demo polkit|log-out|restart|power-off   (looks only; never acts)
+//   lnome-dialogs --not-responding PID app=ID title=TITLE, --responding PID   (niri)
+//   lnome-dialogs --demo keyring|not-responding|polkit|log-out|restart|power-off   (looks only; never acts)
 // LNOME_DIALOGS_NO_SERVICES=1 skips the polkit agent, org.gnome.SessionManager and the battery warning (tests).
 // LNOME_DIALOGS_APP_ID overrides the app id (tests next to a running service).
 #include "dialogs.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 GtkApplication *dialogs_app;
@@ -33,8 +35,19 @@ static int on_command_line(GApplication *app, GApplicationCommandLine *cl, gpoin
 		} else if (!strcmp(argv[i], "--end-session") && i + 1 < argc && parse_kind(argv[i + 1], &kind)) {
 			end_session_show(kind, FALSE);
 			i++;
+		} else if (!strcmp(argv[i], "--not-responding") && i + 3 < argc && g_str_has_prefix(argv[i + 2], "app=") &&
+			g_str_has_prefix(argv[i + 3], "title=")) {
+			hang_report(atoi(argv[i + 1]), argv[i + 2] + strlen("app="), argv[i + 3] + strlen("title="));
+			i += 3;
+		} else if (!strcmp(argv[i], "--responding") && i + 1 < argc) {
+			hang_over(atoi(argv[i + 1]));
+			i++;
 		} else if (!strcmp(argv[i], "--demo") && i + 1 < argc) {
-			if (!strcmp(argv[i + 1], "polkit"))
+			if (!strcmp(argv[i + 1], "keyring"))
+				ask_demo();
+			else if (!strcmp(argv[i + 1], "not-responding"))
+				hang_demo();
+			else if (!strcmp(argv[i + 1], "polkit"))
 				polkit_demo();
 			else if (parse_kind(argv[i + 1], &kind))
 				end_session_show(kind, TRUE);
@@ -48,7 +61,7 @@ static int on_command_line(GApplication *app, GApplicationCommandLine *cl, gpoin
 	if (status)
 		g_application_command_line_printerr(cl,
 			"usage: lnome-dialogs [--service] [--end-session log-out|restart|power-off]\n"
-			"                     [--demo polkit|log-out|restart|power-off]\n");
+			"                     [--demo keyring|not-responding|polkit|log-out|restart|power-off]\n");
 	g_strfreev(argv);
 	return status;
 }
@@ -61,6 +74,11 @@ static void on_startup(GApplication *app, gpointer _) {
 		session_manager_start();
 		battery_start();
 		awake_start();
+		usb_start();
+		events_start();
+#ifdef HAVE_GCR
+		keyring_start();
+#endif
 	}
 }
 

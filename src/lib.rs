@@ -23,6 +23,7 @@ pub mod rubber_band;
 #[cfg(feature = "xdp-gnome-screencast")]
 pub mod screencasting;
 pub mod ui;
+pub mod unresponsive;
 pub mod utils;
 pub mod window;
 

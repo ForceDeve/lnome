@@ -35,6 +35,8 @@ pub struct Settings {
     pub notify_pill: bool,
     /// How long a notification pops up.
     pub notify_secs: u64,
+    /// `[popups]`: the small pop-ups.
+    pub popups: crate::osd::Config,
     /// `appearance.theme`: a theme file's id (see `theme.rs`).
     pub theme: String,
     /// `[style]`: the pills' and the dock's shape and material.
@@ -123,6 +125,7 @@ impl Settings {
                     kv.get("style.tint-color").map_or("", |v| v.as_str()),
                 ),
             },
+            popups: crate::osd::Config::parse(&kv),
             theme: kv.get("appearance.theme").cloned().unwrap_or_else(|| crate::theme::DEFAULT_ID.to_owned()),
         }
     }

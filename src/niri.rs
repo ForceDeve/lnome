@@ -422,6 +422,8 @@ pub struct Niri {
     pub inhibit_power_key_fd: Option<zbus::zvariant::OwnedFd>,
 
     pub ipc_server: Option<IpcServer>,
+    /// lnome: programs that were asked whether they still respond.
+    pub unresponsive: crate::unresponsive::Unresponsive,
     pub ipc_outputs_changed: bool,
 
     pub satellite: Option<Satellite>,
@@ -847,6 +849,7 @@ impl State {
         self.refresh_ipc_outputs();
         self.ipc_refresh_layout();
         self.ipc_refresh_keyboard_layout_index();
+        self.ipc_refresh_keyboard_locks();
 
         // Needs to be called after updating the keyboard focus.
         #[cfg(feature = "dbus")]
@@ -2718,6 +2721,7 @@ impl Niri {
             inhibit_power_key_fd: None,
 
             ipc_server,
+            unresponsive: Default::default(),
             ipc_outputs_changed: false,
 
             satellite: None,

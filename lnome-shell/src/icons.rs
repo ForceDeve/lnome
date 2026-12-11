@@ -263,6 +263,18 @@ fn builtin(name: &str) -> Option<&'static str> {
             r##"<path fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round" "##,
             r##"d="M5 1.75c-.9.9.9 1.6 0 2.6M8 1.75c-.9.9.9 1.6 0 2.6"/></svg>"##
         )),
+        // Caps Lock: the arrow on the key. Num Lock: a key with a 1 (the pop-ups).
+        "lnome-caps-lock-symbolic" => Some(concat!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">"##,
+            r##"<path fill="none" stroke="#000" stroke-width="1.5" stroke-linejoin="round" "##,
+            r##"d="M8 1.75 2.5 7.5h3v3.25h5V7.5h3z"/><path fill="#000" d="M5 12.75h6v1.75H5z"/></svg>"##
+        )),
+        "lnome-num-lock-symbolic" => Some(concat!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">"##,
+            r##"<rect x="1.75" y="1.75" width="12.5" height="12.5" rx="3" fill="none" stroke="#000" stroke-width="1.5"/>"##,
+            r##"<path fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" "##,
+            r##"d="M6.5 6 8.25 4.75v6.5"/></svg>"##
+        )),
         _ => None,
     }
 }

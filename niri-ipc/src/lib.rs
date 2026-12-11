@@ -1683,6 +1683,13 @@ pub enum Event {
         /// Index of the newly active layout.
         idx: u8,
     },
+    /// Caps Lock or Num Lock was turned on or off.
+    KeyboardLocksChanged {
+        /// Whether Caps Lock is on.
+        caps_lock: bool,
+        /// Whether Num Lock is on.
+        num_lock: bool,
+    },
     /// The overview was opened or closed.
     OverviewOpenedOrClosed {
         /// The new state of the overview.

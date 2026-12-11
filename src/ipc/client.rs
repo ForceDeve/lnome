@@ -477,6 +477,12 @@ pub fn handle_msg(mut msg: Msg, json: bool) -> anyhow::Result<()> {
                     Event::KeyboardLayoutSwitched { idx } => {
                         println!("Keyboard layout switched: {idx}");
                     }
+                    Event::KeyboardLocksChanged {
+                        caps_lock,
+                        num_lock,
+                    } => {
+                        println!("Caps Lock: {caps_lock}, Num Lock: {num_lock}");
+                    }
                     Event::OverviewOpenedOrClosed { is_open: opened } => {
                         println!("Overview toggled: {opened}");
                     }

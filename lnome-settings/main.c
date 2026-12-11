@@ -384,6 +384,10 @@ GtkWidget *make_row(const char *title, const char *subtitle, GtkWidget *control)
 	return row;
 }
 
+static char *scale_text(GtkScale *scale, double value, gpointer o) {
+	return g_strdup_printf("%d %s", (int)value, ((const Option *)o)->unit);
+}
+
 static GtkWidget *option_row(const Option *o) {
 	GtkWidget *control = NULL;
 	switch (o->type) {
@@ -414,6 +418,14 @@ static GtkWidget *option_row(const Option *o) {
 		gtk_scale_add_mark(GTK_SCALE(scale), g_ascii_strtod(o->def, NULL), GTK_POS_TOP, NULL);
 		gtk_range_set_value(GTK_RANGE(scale), settings_get_int(app.kf, o->group, o->key));
 		g_signal_connect(scale, "value-changed", G_CALLBACK(on_scale), (gpointer)o);
+		if (o->unit) { // the number itself
+			gtk_scale_set_draw_value(GTK_SCALE(scale), TRUE);
+			gtk_scale_set_value_pos(GTK_SCALE(scale), GTK_POS_LEFT);
+			gtk_scale_set_digits(GTK_SCALE(scale), 0);
+			gtk_scale_set_format_value_func(GTK_SCALE(scale), scale_text, (gpointer)o, NULL);
+			control = scale;
+			break;
+		}
 		control = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 		for (int i = 0; i < 2; i++) {
 			GtkWidget *l = gtk_label_new(i ? "Fast" : "Slow"); // all of them are speeds
@@ -1622,6 +1634,8 @@ static const SidebarPage SIDEBAR[] = {
 	{"Desktop", "windows", "focus-windows-symbolic", "focus ring border gaps"},
 	{"Desktop", "dock", "view-app-grid-symbolic", "launcher"},
 	{"Desktop", "topbar", "preferences-system-time-symbolic", "panel clock status notifications"},
+	{"Desktop", "popups", "preferences-system-notifications-symbolic",
+		"osd volume brightness caps lock usb eject not responding keyring notification overlay"},
 	{"Connections", "wifi", "network-wireless-symbolic", "wireless internet network password hidden hotspot ssid"},
 	{"Connections", "bluetooth", "bluetooth-active-symbolic", "pair headphones mouse keyboard phone device"},
 	{"Devices", "sound", "audio-speakers-symbolic", "volume speakers headphones microphone input output audio balance mute"},

@@ -2,6 +2,8 @@
 //! (sysfs, read every 30 s) and the clock (woken once per minute):
 //! - volume: `pactl subscribe` (PipeWire's Pulse server) tells when to re-read `wpctl get-volume`
 //! - network: `nmcli monitor` tells when to re-read NetworkManager's device state
+//! - microphone and speakers (for the pop-ups): the same, and `pactl list sinks`
+//! - brightness (for the pop-ups): inotify on sysfs
 //! - keyboard layout: niri IPC events (handled in status.rs)
 
 use std::ffi::CString;
@@ -41,6 +43,12 @@ pub struct Battery {
 pub enum Update {
     Volume { percent: u32, muted: bool },
     Net(Net),
+    Microphone { muted: bool },
+    /// Where the sound goes: the device, and which of its outputs.
+    Output { device: String, port: String, icon: &'static str },
+    /// 0 to 1.
+    Brightness(f32),
+    KeyboardLight(f32),
 }
 
 // ---- clock --------------------------------------------------------------------------------
@@ -109,8 +117,8 @@ pub fn read_battery() -> Option<Battery> {
 
 // ---- volume -------------------------------------------------------------------------------
 
-fn read_volume() -> Option<(u32, bool)> {
-    let out = Command::new("wpctl").args(["get-volume", "@DEFAULT_AUDIO_SINK@"]).output().ok()?;
+fn read_volume(node: &str) -> Option<(u32, bool)> {
+    let out = Command::new("wpctl").args(["get-volume", node]).output().ok()?;
     // "Volume: 0.45" or "Volume: 0.45 [MUTED]"
     let s = String::from_utf8_lossy(&out.stdout);
     let v: f64 = s.split_whitespace().nth(1)?.parse().ok()?;
@@ -119,10 +127,103 @@ fn read_volume() -> Option<(u32, bool)> {
 
 pub fn spawn_volume_watcher(tx: Sender<Update>) {
     spawn_watcher("volume", tx, &["pactl", "subscribe"], |line| line.contains("on sink #") || line.contains("on server"), |tx| {
-        if let Some((percent, muted)) = read_volume() {
+        if let Some((percent, muted)) = read_volume("@DEFAULT_AUDIO_SINK@") {
             tx.send(Update::Volume { percent, muted }).is_ok()
         } else {
             true
+        }
+    });
+}
+
+pub fn spawn_microphone_watcher(tx: Sender<Update>) {
+    spawn_watcher("microphone", tx, &["pactl", "subscribe"], |line| line.contains("on source #") || line.contains("on server"), |tx| {
+        match read_volume("@DEFAULT_AUDIO_SOURCE@") {
+            Some((_, muted)) => tx.send(Update::Microphone { muted }).is_ok(),
+            None => true,
+        }
+    });
+}
+
+fn read_output() -> Option<Update> {
+    let pactl = |args: &[&str]| Command::new("pactl").args(args).output().ok().map(|o| o.stdout);
+    let name = String::from_utf8(pactl(&["get-default-sink"])?).ok()?;
+    let sinks: serde_json::Value = serde_json::from_slice(&pactl(&["-f", "json", "list", "sinks"])?).ok()?;
+    let sink = sinks.as_array()?.iter().find(|s| s["name"].as_str() == Some(name.trim()))?;
+    let device = sink["description"].as_str()?.to_owned();
+    let active = sink["active_port"].as_str().unwrap_or("");
+    let port = sink["ports"].as_array().and_then(|ports| ports.iter().find(|p| p["name"].as_str() == Some(active)));
+    let port = port.and_then(|p| p["description"].as_str()).unwrap_or("").to_owned();
+    let what = format!("{active} {port} {device}").to_lowercase();
+    let icon = if what.contains("headphone") || what.contains("headset") {
+        "audio-headphones-symbolic"
+    } else if what.contains("hdmi") || what.contains("displayport") {
+        "video-display-symbolic"
+    } else {
+        "audio-speakers-symbolic"
+    };
+    Some(Update::Output { device, port, icon })
+}
+
+pub fn spawn_output_watcher(tx: Sender<Update>) {
+    // "change" on a sink is also every volume step; plugging headphones in is no different.
+    spawn_watcher("output", tx, &["pactl", "subscribe"], |line| line.contains("on sink #") || line.contains("on server"), |tx| {
+        read_output().is_none_or(|u| tx.send(u).is_ok())
+    });
+}
+
+// ---- brightness ---------------------------------------------------------------------------
+
+/// Watches the screen's and the keyboard's lights.
+pub fn spawn_light_watcher(tx: Sender<Update>) {
+    let find = |class: &str, name: &str| {
+        let dir = fs::read_dir(class).ok()?;
+        dir.flatten().find(|e| e.file_name().to_string_lossy().contains(name)).map(|e| e.path())
+    };
+    let sys = std::env::var("LNOME_TEST_SYSFS").unwrap_or_else(|_| "/sys".to_owned());
+    let screen = find(&format!("{sys}/class/backlight"), "");
+    let keys = find(&format!("{sys}/class/leds"), "kbd_backlight");
+    if screen.is_none() && keys.is_none() {
+        return;
+    }
+    let _ = thread::Builder::new().name("light-watch".to_owned()).spawn(move || {
+        // SAFETY: plain syscalls; the fd is owned by the File.
+        let mut events = unsafe {
+            use std::os::fd::FromRawFd;
+            let fd = libc::inotify_init1(libc::IN_CLOEXEC);
+            if fd < 0 {
+                return;
+            }
+            for dir in [&screen, &keys].into_iter().flatten() {
+                // The last two are the kernel's own news: the keys that change it by themselves.
+                for file in ["brightness", "actual_brightness", "brightness_hw_changed"] {
+                    use std::os::unix::ffi::OsStrExt;
+                    if let Ok(path) = CString::new(dir.join(file).as_os_str().as_bytes()) {
+                        libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_MODIFY);
+                    }
+                }
+            }
+            fs::File::from_raw_fd(fd)
+        };
+        let level = |dir: &Option<std::path::PathBuf>| -> Option<f32> {
+            let num = |f: &str| fs::read_to_string(dir.as_ref()?.join(f)).ok()?.trim().parse::<f32>().ok();
+            Some((num("brightness")? / num("max_brightness").filter(|m| *m > 0.)?).clamp(0., 1.))
+        };
+        let mut was = (None, None);
+        loop {
+            let now = (level(&screen), level(&keys));
+            if now.0 != was.0 && now.0.is_some_and(|l| tx.send(Update::Brightness(l)).is_err()) {
+                return;
+            }
+            if now.1 != was.1 && now.1.is_some_and(|l| tx.send(Update::KeyboardLight(l)).is_err()) {
+                return;
+            }
+            was = now;
+            let mut buf = [0u8; 4096];
+            if std::io::Read::read(&mut events, &mut buf).is_err() {
+                return;
+            }
+            // brightnessctl's several writes at once.
+            thread::sleep(Duration::from_millis(20));
         }
     });
 }

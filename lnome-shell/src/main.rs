@@ -17,6 +17,7 @@ mod lock;
 mod menu;
 mod monitors;
 mod notify;
+mod osd;
 mod pam;
 mod quick;
 mod sessions;
@@ -156,6 +157,23 @@ struct Shell {
     toast_timer: Option<RegistrationToken>,
     center: notify::Center,
     note_icons: IconCache,
+    /// The small pop-up (volume, Caps Lock…), and what it last knew of things.
+    osd: osd::Osd,
+    osd_timer: Option<RegistrationToken>,
+    osd_seen: OsdSeen,
+}
+
+/// What the small pop-ups compare new values with: the first value of anything isn't news.
+#[derive(Default)]
+struct OsdSeen {
+    locks: Option<(bool, bool)>,
+    muted: Option<bool>,
+    output: Option<(String, String)>,
+    brightness: Option<f32>,
+    /// The screen's brightness before it was dimmed for nobody being there.
+    undimmed: Option<f32>,
+    keyboard_light: Option<f32>,
+    net: Option<String>,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -230,6 +248,14 @@ fn main() -> anyhow::Result<()> {
         std::io::Write::write_all(&mut sock, format!("toggle-quick{sub}\n").as_bytes())?;
         return Ok(());
     }
+    // A small pop-up, from a script: `--osd KIND ICON TEXT` ("custom" is always a KIND);
+    // `--osd-sample KIND` shows what one looks like.
+    if let Some(cmd @ ("--osd" | "--osd-sample")) = args.get(1).map(String::as_str) {
+        let mut sock = std::os::unix::net::UnixStream::connect(control_socket_path())?;
+        let line = args[2..].join(" ").replace('\n', " ");
+        std::io::Write::write_all(&mut sock, format!("{} {line}\n", &cmd[2..]).as_bytes())?;
+        return Ok(());
+    }
     if args.get(1).map(String::as_str) == Some("--toggle-apps") {
         let mut sock = std::os::unix::net::UnixStream::connect(control_socket_path())?;
         std::io::Write::write_all(&mut sock, b"toggle-apps\n")?;
@@ -273,6 +299,7 @@ fn main() -> anyhow::Result<()> {
         .insert_source(rx, |event, _, shell: &mut Shell| {
             if let channel::Event::Msg(ev) = event {
                 let cover_changed = shell.cover.on_event(&ev);
+                shell.osd_event(&ev);
                 if shell.status.on_event(&ev) {
                     shell.draw_status();
                 }
@@ -407,6 +434,9 @@ fn main() -> anyhow::Result<()> {
         toast_timer: None,
         center: notify::Center::new(),
         note_icons: IconCache::new(),
+        osd: osd::Osd::new(),
+        osd_timer: None,
+        osd_seen: OsdSeen::default(),
     };
     shell
         .handle
@@ -426,11 +456,15 @@ fn main() -> anyhow::Result<()> {
     // Status widget data: volume and network watchers, battery and clock timers.
     let (utx, urx) = channel::channel();
     sources::spawn_volume_watcher(utx.clone());
-    sources::spawn_network_watcher(utx);
+    sources::spawn_network_watcher(utx.clone());
+    sources::spawn_microphone_watcher(utx.clone());
+    sources::spawn_output_watcher(utx.clone());
+    sources::spawn_light_watcher(utx);
     shell
         .handle
         .insert_source(urx, |event, _, shell: &mut Shell| {
             if let channel::Event::Msg(update) = event {
+                shell.osd_update(&update);
                 if shell.status.on_update(update) {
                     shell.draw_status();
                     shell.quick.set_volume(shell.status.volume());
@@ -519,6 +553,20 @@ fn main() -> anyhow::Result<()> {
                             }
                             shell.quick.open_sub(&cmd["toggle-quick ".len()..]);
                             shell.draw_quick();
+                        }
+                        cmd if cmd.starts_with("osd ") => match osd::Msg::parse(&cmd["osd ".len()..]) {
+                            Some(msg) => {
+                                if msg.kind == osd::Kind::Charger && shell.status.refresh_battery() {
+                                    shell.draw_status();
+                                }
+                                shell.show_osd(msg);
+                            }
+                            None => warn!("not a pop-up: {cmd:?}"),
+                        },
+                        cmd if cmd.starts_with("osd-sample ") => {
+                            if let Some(kind) = osd::Kind::from_id(&cmd["osd-sample ".len()..]) {
+                                shell.show_osd(kind.sample());
+                            }
                         }
                         other => warn!("unknown control command {other:?}"),
                     }
@@ -886,6 +934,7 @@ impl Shell {
             return;
         }
         info!("settings changed");
+        let preview = new.popups.preview(&self.settings.popups);
         style::set(new.style);
         self.settings = new.clone();
         self.dock.show_dots = new.dock_running_dots;
@@ -908,6 +957,12 @@ impl Shell {
         self.update_bar();
         self.input_is_panel = None;
         self.redraw_if_visible();
+        if !self.settings.popups.enabled {
+            self.osd_gone();
+        }
+        if let Some(msg) = preview {
+            self.osd_now(msg);
+        }
     }
 
     fn schedule_hide(&mut self) {
@@ -1166,6 +1221,178 @@ impl Shell {
             self.draw_toasts();
         } else if let Some(wait) = self.toasts.next_wake() {
             self.schedule_toasts(wait + Duration::from_millis(5));
+        }
+    }
+
+    // ---- the small pop-up ----
+
+    /// Shows `msg`, if lnome Settings says so.
+    fn show_osd(&mut self, msg: osd::Msg) {
+        if self.settings.popups.wants(msg.kind, self.notes.dnd == Some(true)) {
+            self.osd_now(msg);
+        }
+    }
+
+    fn osd_now(&mut self, msg: osd::Msg) {
+        let cfg = self.settings.popups.clone();
+        self.osd.show(&cfg, msg);
+        let Some(size) = self.osd.wanted_size(&cfg, self.scale) else { return };
+        // A surface can't change layers.
+        if self.osd.on.is_some_and(|l| l != cfg.layer()) {
+            self.osd.layer = None;
+        }
+        let new = self.osd.layer.is_none();
+        if new {
+            // On the output niri picks: the focused one.
+            let surface = self.compositor.create_surface(&self.qh);
+            let layer = self.layer_shell.create_layer_surface(&self.qh, surface, cfg.layer(), Some("lnome-osd"), None);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            // Clicks go through it.
+            if let Ok(region) = Region::new(&self.compositor) {
+                layer.wl_surface().set_input_region(Some(region.wl_region()));
+            }
+            self.osd.layer = Some(layer);
+            self.osd.on = Some(cfg.layer());
+            self.osd.configured = false;
+        }
+        if let Some(layer) = &self.osd.layer {
+            let strip = if self.settings.topbar && !reserve_top(&self.settings) { status::STRIP_H as i32 } else { 0 };
+            cfg.place(layer, strip);
+            if new || size != self.osd.size {
+                layer.set_size(size.0, size.1);
+                self.osd.size = size;
+            }
+            if new {
+                layer.commit(); // drawn once configured
+                return;
+            }
+        }
+        self.osd_frame();
+    }
+
+    fn osd_gone(&mut self) {
+        if let Some(t) = self.osd_timer.take() {
+            self.handle.remove(t);
+        }
+        self.osd.hide();
+    }
+
+    /// Draws the pop-up as it is now, and comes back for the next frame.
+    fn osd_frame(&mut self) {
+        if !self.osd.configured {
+            return;
+        }
+        if let Some(t) = self.osd_timer.take() {
+            self.handle.remove(t);
+        }
+        let Some(wait) = self.osd.tick(&self.settings.popups) else {
+            self.osd_gone();
+            return;
+        };
+        if let (Some(pm), Some(layer)) = (self.osd.draw(&self.settings.popups, self.scale), &self.osd.layer) {
+            let (pw, ph) = (pm.width() as i32, pm.height() as i32);
+            if let Ok((buffer, canvas)) = self.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Abgr8888) {
+                canvas[..pm.data().len()].copy_from_slice(pm.data());
+                let surface = layer.wl_surface();
+                surface.set_buffer_scale(self.scale as i32);
+                surface.damage_buffer(0, 0, pw, ph);
+                let _ = buffer.attach_to(surface);
+                surface.commit();
+            }
+        }
+        self.osd_timer = self
+            .handle
+            .insert_source(Timer::from_duration(wait), |_, _, shell: &mut Shell| {
+                shell.osd_timer = None;
+                shell.osd_frame();
+                TimeoutAction::Drop
+            })
+            .ok();
+    }
+
+    /// News from the watchers, before the status pill gets it.
+    fn osd_update(&mut self, update: &sources::Update) {
+        use osd::{Kind, Msg};
+        use sources::{Net, Update};
+        // Quick settings show it themselves, and are likely what's changing it.
+        let seen_there = self.quick.is_shown();
+        let seen = &mut self.osd_seen;
+        let msg = match update {
+            Update::Volume { percent, muted } => {
+                let was = self.status.volume();
+                (was.is_some_and(|w| w != (*percent, *muted)) && !seen_there).then(|| Msg {
+                    off: *muted,
+                    ..Msg::level(Kind::Volume, osd::volume_icon(*percent, *muted), *percent as f32 / 100.)
+                })
+            }
+            // Not its volume: calls change that all the time by themselves.
+            Update::Microphone { muted } => seen.muted.replace(*muted).filter(|was| was != muted && !seen_there).map(|_| {
+                if *muted {
+                    Msg::text(Kind::Microphone, "microphone-sensitivity-muted-symbolic", "Microphone off")
+                } else {
+                    Msg::text(Kind::Microphone, "microphone-sensitivity-high-symbolic", "Microphone on")
+                }
+            }),
+            Update::Output { device, port, icon } => {
+                let now = (device.clone(), port.clone());
+                let was = seen.output.replace(now.clone());
+                was.filter(|was| *was != now && !seen_there).map(|was| {
+                    // Headphones into the same sound card, or another one.
+                    let name = if was.0 == *device && !port.is_empty() { port } else { device };
+                    Msg::text(Kind::Output, icon, name)
+                })
+            }
+            Update::Brightness(level) => {
+                let dimmed = std::env::var_os("XDG_RUNTIME_DIR")
+                    .is_some_and(|d| std::path::Path::new(&d).join("lnome/undimmed-brightness").exists());
+                let was = seen.brightness.replace(*level);
+                if dimmed {
+                    seen.undimmed = seen.undimmed.or(was);
+                    None
+                } else if seen.undimmed.take().is_some_and(|u| (u - level).abs() < 0.005) {
+                    None // back from being dimmed
+                } else {
+                    was.filter(|w| w != level && !seen_there).map(|_| Msg::level(Kind::Brightness, "display-brightness-symbolic", *level))
+                }
+            }
+            Update::KeyboardLight(level) => seen
+                .keyboard_light
+                .replace(*level)
+                .filter(|w| w != level)
+                .map(|_| Msg::level(Kind::KeyboardLight, "keyboard-brightness-symbolic", *level)),
+            Update::Net(net) => {
+                let (icon, text) = match net {
+                    Net::Unknown => return,
+                    Net::Offline => ("network-offline-symbolic", "Offline".to_owned()),
+                    Net::Wired => ("network-wired-symbolic", "Wired connection".to_owned()),
+                    Net::Wifi { ssid, .. } => ("network-wireless-symbolic", format!("Connected to {ssid}")),
+                };
+                seen.net.replace(text.clone()).filter(|was| *was != text && !seen_there).map(|_| Msg::text(Kind::Network, icon, &text))
+            }
+        };
+        if let Some(msg) = msg {
+            self.show_osd(msg);
+        }
+    }
+
+    /// News from niri (the status pill gets it after this).
+    fn osd_event(&mut self, event: &niri_ipc::Event) {
+        match event {
+            niri_ipc::Event::KeyboardLocksChanged { caps_lock, num_lock } => {
+                let Some(was) = self.osd_seen.locks.replace((*caps_lock, *num_lock)) else { return };
+                if was.0 != *caps_lock {
+                    self.show_osd(osd::caps_lock(*caps_lock));
+                } else if was.1 != *num_lock {
+                    self.show_osd(osd::num_lock(*num_lock));
+                }
+            }
+            niri_ipc::Event::KeyboardLayoutSwitched { idx } => {
+                let name = self.status.layout_name(*idx as usize).map(str::to_owned);
+                if let Some(name) = name {
+                    self.show_osd(osd::Msg::text(osd::Kind::Layout, "input-keyboard-symbolic", &name));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1581,6 +1808,10 @@ impl LayerShellHandler for Shell {
             self.close_app_grid();
             return;
         }
+        if self.osd.layer.as_ref().is_some_and(|l| l.wl_surface() == layer.wl_surface()) {
+            self.osd_gone();
+            return;
+        }
         if self.toasts.layer.as_ref().is_some_and(|l| l.wl_surface() == layer.wl_surface()) {
             // Its output went away: made again (on another one) for the next pop-up.
             self.toasts.layer = None;
@@ -1604,6 +1835,11 @@ impl LayerShellHandler for Shell {
                 self.present_app_grid();
                 return;
             }
+        }
+        if self.osd.layer.as_ref().is_some_and(|l| l.wl_surface() == layer.wl_surface()) {
+            self.osd.configured = true;
+            self.osd_frame();
+            return;
         }
         if self.toasts.layer.as_ref().is_some_and(|l| l.wl_surface() == layer.wl_surface()) {
             self.toasts.configured = true;
