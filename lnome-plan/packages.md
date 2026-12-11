@@ -44,13 +44,19 @@ Online accounts, search providers, GNOME Software, problem reporting, file histo
 
 ## Other apps in lnome's theme (and what the distro does differently)
 
-lnome Settings → Appearance → "Use in other apps" (on by default) writes the theme's colours into
-`~/.config/gtk-3.0/lnome.css` and `~/.config/gtk-4.0/lnome.css`, imports them on the first line of each
-`gtk.css` (a person's own CSS after it still wins), and sets GTK 3's dark style in its `settings.ini`
-(`lnome-settings/apptheme.c`). It runs at every theme change (Night look too), at login and with
-`lnome-settings --apply`. GTK 3 apps (Shotwell) and GTK 4 apps, libadwaita ones too (GNOME Music), take it
-when they start. This is the same on this machine and on the distro: it's per person, so it lives in their
-home either way.
+lnome Settings → Appearance → "Use in other apps" (on by default; `lnome-settings/apptheme.c`), at every theme
+change (Night look too), at login and with `lnome-settings --apply`:
+
+- **GTK 3** (Shotwell) **and Chromium browsers in GTK mode** (Helium): lnome is a GTK theme of its own, Adwaita
+  with the theme's colours on top, in `~/.local/share/themes/lnome` and `lnome-2`. Each change is written to the
+  one not in use and GNOME's `gtk-theme` is switched to it: GTK loads a theme again when that setting changes
+  (it reads `~/.config/gtk-3.0/gtk.css` only at start), so open apps change at once. Off: `gtk-theme` back to
+  Adwaita.
+- **GTK 4 and libadwaita** (GNOME Music): they don't use GTK themes. The colours go in
+  `~/.config/gtk-4.0/lnome.css`, imported on the first line of `gtk.css` there (a person's own CSS after it
+  still wins); these apps take it when they start.
+
+Same on this machine and on the distro: it's per person, so it lives in their home either way.
 
 What differs:
 
@@ -58,12 +64,11 @@ What differs:
   about). Moved by hand on 2026-12-11 to `~/.config/lnome/backup/kde-gtk-2026-12-11/`. A fresh install has
   nothing to move.
 - **Helium (Chromium):** in its Settings → Appearance, "GTK" makes the frame, tabs and menus take GTK 3's
-  colours. On this machine that's one click (its profile says `extensions.theme.system_theme: 0`, Classic).
+  colours (and follows changes while open). On this machine that's one click (its profile says `extensions.theme.system_theme: 0`, Classic).
   On the distro, Helium's `.deb` ships an `initial_preferences` file so new profiles start in GTK mode:
   `{"extensions": {"theme": {"system_theme": 1}}}`. Where Helium looks for it (next to its executable,
   or `/etc/<name>/initial_preferences` as Debian's Chromium does) is to check when packaging it. Web pages
   aren't themed by any browser; they only follow dark/light.
-- **Flatpak apps** (not on this machine): need read access to `~/.config/gtk-3.0` and `~/.config/gtk-4.0`
-  (`flatpak override --user --filesystem=xdg-config/gtk-3.0:ro --filesystem=xdg-config/gtk-4.0:ro`); the
-  distro could set that globally.
-- Apps already open keep their colours until they're started again.
+- **Flatpak apps** (not on this machine): need read access to `~/.local/share/themes` and `~/.config/gtk-4.0`
+  (`flatpak override --user --filesystem=xdg-data/themes:ro --filesystem=xdg-config/gtk-4.0:ro`); the distro
+  could set that globally.

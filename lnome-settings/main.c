@@ -1817,7 +1817,7 @@ static GtkWidget *appearance_page(void) {
 	gtk_switch_set_active(GTK_SWITCH(apps_sw), apps_follow());
 	g_signal_connect(apps_sw, "notify::active", G_CALLBACK(on_apps_follow), NULL);
 	gtk_list_box_append(GTK_LIST_BOX(tlist), make_row("Use in other apps",
-		"GTK apps opened after a change use its colours; so do Chromium browsers set to GTK in their Appearance settings",
+		"GTK 3 apps and Chromium browsers set to GTK (their Appearance settings) change at once; GTK 4 apps when opened again",
 		apps_sw));
 	GtkWidget *folder = gtk_button_new_with_label("Open Folder");
 	gtk_widget_set_valign(folder, GTK_ALIGN_CENTER);
