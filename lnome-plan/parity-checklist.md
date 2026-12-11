@@ -198,6 +198,8 @@ keys and reloads on change (`lnome-shell/src/settings.rs`). Runs resident (`--se
     app's dot blinks until its window is there.
 - [r] Wallpaper and power: 24 frames a second at most in Power Saver (on by default); unplugged below a battery
   level (25 % by default) it keeps its current frame. Pause on battery as before.
+- [r] Theme in other apps: GTK 3, GTK 4 and libadwaita apps, and Chromium browsers in GTK mode (2026-12-11; see
+  `packages.md`, "Other apps in lnome's theme").
 - [r] Keyboard Shortcuts: the important-shortcuts pop-up after logging in, off by default (Super+Shift+/ any time).
 - [r] Startup: the screen stays black until the wallpaper and the top bar are there, then the whole desktop fades
   in (4 s at most; `LNOME_CURTAIN=0` turns it off). The black hole wallpaper is kept in

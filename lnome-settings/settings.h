@@ -93,6 +93,9 @@ gboolean settings_write_kdl(GKeyFile *kf, GError **err);
 // FHI uses theme `id` (file `theme_path`, NULL for the built-in look): its settings.ini [fhi] gets
 // the theme's keys, as FHI's own theme menu writes them. TRUE (nothing done) without FHI.
 gboolean settings_sync_fhi(const char *id, const char *theme_path, GError **err);
+// Theme `theme_id` for other GTK apps (and Chromium browsers in GTK mode): apptheme.c. `on` FALSE
+// empties lnome.css (the import in gtk.css stays, harmless).
+gboolean apps_theme_sync(const char *theme_id, gboolean on, GError **err);
 char *settings_generate_kdl(GKeyFile *kf);
 
 char *settings_dir(void);

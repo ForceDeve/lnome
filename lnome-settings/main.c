@@ -791,9 +791,28 @@ static gboolean fhi_follows(void) {
 	return v;
 }
 
+// "Use in other apps": on unless switched off.
+static gboolean apps_follow(void) {
+	GError *e = NULL;
+	gboolean v = g_key_file_get_boolean(app.kf, "appearance", "apps", &e);
+	if (e) {
+		g_error_free(e);
+		return TRUE;
+	}
+	return v;
+}
+
+static void sync_apps(void) {
+	g_autofree char *id = current_theme_id();
+	g_autoptr(GError) err = NULL;
+	if (!apps_theme_sync(id, apps_follow(), &err))
+		g_warning("other apps' theme: %s", err ? err->message : "not written");
+}
+
 static gboolean do_sync_fhi(gpointer data) {
 	(void)data;
 	th.fhi_id = 0;
+	sync_apps();
 	if (!fhi_follows())
 		return G_SOURCE_REMOVE;
 	g_autofree char *id = current_theme_id();
@@ -1019,6 +1038,14 @@ static void on_theme_delete(GtkButton *b, gpointer data) {
 	picker_refresh();
 	theme_to_widgets();
 	match_gnome_style(TRUE);
+	theme_applied();
+}
+
+static void on_apps_follow(GObject *sw, GParamSpec *ps, gpointer data) {
+	(void)ps, (void)data;
+	if (th.syncing)
+		return;
+	g_key_file_set_boolean(app.kf, "appearance", "apps", gtk_switch_get_active(GTK_SWITCH(sw)));
 	theme_applied();
 }
 
@@ -1667,6 +1694,7 @@ static void look_start(void) {
 	g_autofree char *base = g_path_get_basename(display && *display ? display : "wayland-0");
 	g_autofree char *name = g_strdup_printf("lnome-night-%s", base);
 	look.path = g_build_filename(g_get_user_runtime_dir(), name, NULL);
+	sync_apps(); // at login: the files match the theme in use (they could be from before an update)
 	g_autoptr(GFile) file = g_file_new_for_path(look.path);
 	look.monitor = g_file_monitor_file(file, G_FILE_MONITOR_WATCH_MOVES, NULL, NULL);
 	if (look.monitor)
@@ -1784,6 +1812,13 @@ static GtkWidget *appearance_page(void) {
 		gtk_list_box_append(GTK_LIST_BOX(tlist), make_row("Use in FHI too",
 			"FHI windows opened after a change use this theme", fhi));
 	}
+	GtkWidget *apps_sw = gtk_switch_new();
+	gtk_widget_set_valign(apps_sw, GTK_ALIGN_CENTER);
+	gtk_switch_set_active(GTK_SWITCH(apps_sw), apps_follow());
+	g_signal_connect(apps_sw, "notify::active", G_CALLBACK(on_apps_follow), NULL);
+	gtk_list_box_append(GTK_LIST_BOX(tlist), make_row("Use in other apps",
+		"GTK apps opened after a change use its colours; so do Chromium browsers set to GTK in their Appearance settings",
+		apps_sw));
 	GtkWidget *folder = gtk_button_new_with_label("Open Folder");
 	gtk_widget_set_valign(folder, GTK_ALIGN_CENTER);
 	g_signal_connect(folder, "clicked", G_CALLBACK(on_themes_folder), NULL);
@@ -2193,6 +2228,14 @@ int main(int argc, char **argv) {
 			g_printerr("lnome-settings: %s\n", err->message);
 			return 1;
 		}
+		g_autofree char *theme = g_key_file_get_string(kf, "appearance", "theme", NULL);
+		GError *e = NULL;
+		gboolean apps = g_key_file_get_boolean(kf, "appearance", "apps", &e);
+		if (!apps_theme_sync(theme && *theme ? theme : LNOME_THEME_DEFAULT, apps || e, &err)) {
+			g_printerr("lnome-settings: other apps' theme: %s\n", err->message);
+			return 1;
+		}
+		g_clear_error(&e);
 		return 0;
 	}
 	if (argc > 1 && !strcmp(argv[1], "--print-kdl")) {
