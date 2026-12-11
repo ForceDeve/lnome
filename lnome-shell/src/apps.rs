@@ -10,6 +10,7 @@ pub struct AppEntry {
     pub id: String,
     pub name: String,
     pub icon: Option<String>,
+    /// What starts it. Terminal programs (`Terminal=true`) are in FHI: `FHI -e htop`.
     pub exec: Option<String>,
     pub wm_class: Option<String>,
     /// Not shown in menus: `NoDisplay`, `OnlyShowIn`/`NotShowIn` for another desktop, or a
@@ -122,7 +123,8 @@ impl AppDb {
         let lower = app_id.to_lowercase();
         let last = |s: &str| s.rsplit('.').next().unwrap_or(s).to_lowercase();
         let exec_name = |e: &AppEntry| {
-            let cmd = e.exec.as_deref()?.split_whitespace().next()?;
+            let exec = e.exec.as_deref()?;
+            let cmd = exec.strip_prefix(IN_TERMINAL).unwrap_or(exec).split_whitespace().next()?;
             let cmd = cmd.trim_matches('"');
             Some(cmd.rsplit('/').next().unwrap_or(cmd).to_lowercase())
         };
@@ -189,6 +191,9 @@ fn scan(root: &Path, dir: &Path, rank: usize, desktops: &[String], found: &mut H
     }
 }
 
+/// Runs a program in a terminal; its command line follows.
+const IN_TERMINAL: &str = "FHI -e ";
+
 fn parse(path: &Path, id: String, rank: usize, desktops: &[String]) -> Option<AppEntry> {
     let text = fs::read_to_string(path).ok()?;
     let mut in_main = false;
@@ -221,7 +226,7 @@ fn parse(path: &Path, id: String, rank: usize, desktops: &[String]) -> Option<Ap
         name: s("Name").unwrap_or_else(|| id.clone()),
         id,
         icon: s("Icon"),
-        exec: s("Exec"),
+        exec: s("Exec").map(|e| if kv.get("Terminal") == Some(&"true") { format!("{IN_TERMINAL}{e}") } else { e }),
         wm_class: s("StartupWMClass"),
         no_display: kv.get("NoDisplay") == Some(&"true") || wrong_desktop || missing,
         categories: list("Categories"),

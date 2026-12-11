@@ -29,3 +29,12 @@ their own (Java): they keep the dialog inside their toolkit, which needs no file
 An app's own extra options in the dialog (Text Editor's encoding) keep the app's default: FHI can't show them.
 Small things FHI doesn't tell: which of the file types was chosen last (an app saving in several formats can't
 know it; the name's extension says it usually).
+
+## Terminal programs as default apps (2026-12-11, FHI 0.1.9)
+
+FHI starts "apps" (`~/.config/fhi/apps/<id>.ini`) with `FHI --run <id> <files>`. Settings > Default Apps lists them,
+adds and changes them, and turns installed terminal programs (`Terminal=true`) into them when picked
+(`lnome-settings/terminal-apps.c`). It doesn't use `FHI --app-default`, which sets other desktops' defaults too: it
+writes the same `fhi-<id>.desktop` and puts the choice in lnome-mimeapps.list. What `@text` means is copied from FHI's
+apps.c (`is_plain_text`): keep both the same. An `FHI --app-desktop <id>` that only writes the desktop file would
+make that copy unnecessary.
