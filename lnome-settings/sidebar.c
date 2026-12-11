@@ -1,4 +1,4 @@
-// lnome-settings: the sidebar. Pages grouped under headings; typing in the search box (or just
+// lnome-settings: the sidebar. Pages in groups (and groups in groups) that fold; typing in the search box (or just
 // typing) lists the matching pages and settings instead, and picking one goes to it.
 #include "ui.h"
 
@@ -13,9 +13,20 @@ typedef struct {
 
 static GPtrArray *entries; // Entry*, every make_row row; they live as long as the app
 
+// A row of the list: a group or a page.
+typedef struct Node Node;
+struct Node {
+	Node *parent;     // the group it's in; NULL: at the top
+	char *path;       // groups: "System" or "System/Time & Language"
+	SidebarPage page; // pages
+	gboolean open;    // groups
+	gboolean gone;    // pages: hidden by sidebar_show
+	GtkWidget *row, *arrow;
+};
+
 static struct {
 	GtkStack *stack;
-	GArray *pages; // SidebarPage, in the order of the rows of `nav`
+	GPtrArray *nodes; // Node*, in the order of the rows of `nav`
 	GtkWidget *entry;
 	GtkWidget *lists; // GtkStack: the page list / the results
 	GtkWidget *nav;
@@ -50,8 +61,15 @@ void sidebar_forget_row(GtkWidget *row) {
 	}
 }
 
-static const SidebarPage *page_at(int i) {
-	return &g_array_index(sb.pages, SidebarPage, i);
+static Node *node_at(guint i) {
+	return g_ptr_array_index(sb.nodes, i);
+}
+
+static gboolean is_in(const Node *n, const Node *group) {
+	for (n = n->parent; n; n = n->parent)
+		if (n == group)
+			return TRUE;
+	return FALSE;
 }
 
 // The page a row is on; NULL if the row (or something it's in) isn't shown at the moment.
@@ -151,11 +169,14 @@ static void on_search(GtkSearchEntry *entry, gpointer _) {
 
 	int n = 0;
 	// Pages, then settings whose name matches, then ones where the rest does.
-	for (guint i = 0; i < sb.pages->len; i++) {
-		GtkWidget *page = gtk_stack_get_child_by_name(sb.stack, page_at(i)->page);
+	for (guint i = 0; i < sb.nodes->len; i++) {
+		const Node *node = node_at(i);
+		if (node->path)
+			continue;
+		GtkWidget *page = gtk_stack_get_child_by_name(sb.stack, node->page.page);
 		if (!gtk_widget_get_visible(page)) // a package that was removed
 			continue;
-		g_autofree char *text = g_strjoin(" ", page_title(page), page_at(i)->keywords, NULL);
+		g_autofree char *text = g_strjoin(" ", page_title(page), node->page.keywords, NULL);
 		if (has_words(words, text) && n++ < MAX_RESULTS)
 			add_result(page, NULL, page_title(page), NULL);
 	}
@@ -211,32 +232,199 @@ static gboolean on_find_key(GtkWidget *w, GVariant *args, gpointer _) {
 
 // ---- the pages ------------------------------------------------------------------------------
 
+// Which groups are open is remembered here, one a line.
+static char *state_file(void) {
+	return g_build_filename(g_get_user_state_dir(), "lnome", "settings-sidebar", NULL);
+}
+
+static void save_open(void) {
+	g_autoptr(GString) text = g_string_new(NULL);
+	for (guint i = 0; i < sb.nodes->len; i++)
+		if (node_at(i)->path && node_at(i)->open)
+			g_string_append_printf(text, "%s\n", node_at(i)->path);
+	g_autofree char *file = state_file(), *dir = g_path_get_dirname(file);
+	g_mkdir_with_parents(dir, 0700);
+	g_autoptr(GError) err = NULL;
+	if (!g_file_set_contents(file, text->str, -1, &err))
+		g_warning("sidebar: %s", err->message);
+}
+
+static void load_open(void) {
+	g_autofree char *file = state_file(), *text = NULL;
+	if (!g_file_get_contents(file, &text, NULL, NULL))
+		return;
+	g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
+	for (guint i = 0; i < sb.nodes->len; i++)
+		if (node_at(i)->path)
+			node_at(i)->open = g_strv_contains((const char *const *)lines, node_at(i)->path);
+}
+
+static Node *page_node(const char *page) {
+	for (guint i = 0; page && i < sb.nodes->len; i++)
+		if (!node_at(i)->path && !strcmp(node_at(i)->page.page, page))
+			return node_at(i);
+	return NULL;
+}
+
+// Shows the rows whose groups are all open; a group without pages isn't there at all.
+static void update_rows(void) {
+	const Node *here = page_node(gtk_stack_get_visible_child_name(sb.stack));
+	for (guint i = 0; i < sb.nodes->len; i++) {
+		Node *n = node_at(i);
+		gboolean show = !n->gone;
+		if (n->path) {
+			show = FALSE;
+			for (guint k = 0; k < sb.nodes->len; k++)
+				show |= !node_at(k)->path && !node_at(k)->gone && is_in(node_at(k), n);
+			gtk_image_set_from_icon_name(GTK_IMAGE(n->arrow), n->open ? "pan-down-symbolic" : "pan-end-symbolic");
+			gtk_accessible_update_state(GTK_ACCESSIBLE(n->row), GTK_ACCESSIBLE_STATE_EXPANDED, n->open, -1);
+			// Folded over the page that's showing: marked, or nothing in the list would be.
+			if (!n->open && here && is_in(here, n))
+				gtk_widget_add_css_class(n->row, "lnome-here");
+			else
+				gtk_widget_remove_css_class(n->row, "lnome-here");
+		}
+		for (const Node *g = n->parent; g; g = g->parent)
+			show &= g->open;
+		gtk_widget_set_visible(n->row, show);
+	}
+}
+
+static gboolean reveal_selected(gpointer _) {
+	GtkListBoxRow *row = gtk_list_box_get_selected_row(GTK_LIST_BOX(sb.nav));
+	GtkWidget *scroll = gtk_widget_get_ancestor(sb.nav, GTK_TYPE_SCROLLED_WINDOW);
+	double y;
+	if (!row || !gtk_widget_get_mapped(GTK_WIDGET(row)) ||
+			!gtk_widget_translate_coordinates(GTK_WIDGET(row), scroll, 0, 0, NULL, &y))
+		return G_SOURCE_REMOVE;
+	GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroll));
+	double below = y + gtk_widget_get_height(GTK_WIDGET(row)) - gtk_adjustment_get_page_size(adj);
+	if (y < 0)
+		gtk_adjustment_set_value(adj, gtk_adjustment_get_value(adj) + y - 12);
+	else if (below > 0)
+		gtk_adjustment_set_value(adj, gtk_adjustment_get_value(adj) + below + 12);
+	return G_SOURCE_REMOVE;
+}
+
+static void reveal_soon(GtkWidget *w, gpointer _) { // once the rows have been laid out
+	g_timeout_add(100, reveal_selected, NULL);
+}
+
+static void fold(Node *group, gboolean open) {
+	if (group->open == open)
+		return;
+	group->open = open;
+	update_rows();
+	save_open();
+}
+
 static void on_nav(GtkListBox *list, GtkListBoxRow *row, gpointer _) {
 	if (row)
-		gtk_stack_set_visible_child_name(sb.stack, page_at(gtk_list_box_row_get_index(row))->page);
+		gtk_stack_set_visible_child_name(sb.stack, node_at(gtk_list_box_row_get_index(row))->page.page);
 }
 
-// The stack went to another page by itself (search, LNOME_SETTINGS_PAGE).
+static void on_nav_activated(GtkListBox *list, GtkListBoxRow *row, gpointer _) {
+	Node *n = node_at(gtk_list_box_row_get_index(row));
+	if (n->path)
+		fold(n, !n->open);
+}
+
+// Left and Right fold and unfold; Left on a page goes to its group.
+static gboolean on_nav_key(GtkEventControllerKey *c, guint key, guint code, GdkModifierType mods, gpointer _) {
+	GtkWidget *f = gtk_root_get_focus(gtk_widget_get_root(sb.nav));
+	GtkWidget *row = f ? gtk_widget_get_ancestor(f, GTK_TYPE_LIST_BOX_ROW) : NULL;
+	if (!row || (key != GDK_KEY_Left && key != GDK_KEY_Right))
+		return FALSE;
+	Node *n = node_at(gtk_list_box_row_get_index(GTK_LIST_BOX_ROW(row)));
+	if (n->path && n->open != (key == GDK_KEY_Right))
+		fold(n, !n->open);
+	else if (key == GDK_KEY_Left && n->parent)
+		gtk_widget_grab_focus(n->parent->row);
+	return TRUE;
+}
+
+// The stack went to another page, maybe by itself (search, --page): its groups open.
 static void on_stack_page(GObject *stack, GParamSpec *ps, gpointer _) {
-	const char *name = gtk_stack_get_visible_child_name(sb.stack);
-	for (guint i = 0; name && i < sb.pages->len; i++)
-		if (!strcmp(page_at(i)->page, name)) {
-			GtkListBoxRow *row = gtk_list_box_get_row_at_index(GTK_LIST_BOX(sb.nav), (int)i);
-			if (row != gtk_list_box_get_selected_row(GTK_LIST_BOX(sb.nav)))
-				gtk_list_box_select_row(GTK_LIST_BOX(sb.nav), row);
-		}
+	Node *n = page_node(gtk_stack_get_visible_child_name(sb.stack));
+	if (!n)
+		return;
+	for (Node *g = n->parent; g; g = g->parent)
+		g->open = TRUE;
+	update_rows();
+	GtkListBoxRow *row = GTK_LIST_BOX_ROW(n->row);
+	if (row != gtk_list_box_get_selected_row(GTK_LIST_BOX(sb.nav)))
+		gtk_list_box_select_row(GTK_LIST_BOX(sb.nav), row);
+	reveal_soon(NULL, NULL);
 }
 
-static void nav_header(GtkListBoxRow *row, GtkListBoxRow *before, gpointer _) {
-	const SidebarPage *p = page_at(gtk_list_box_row_get_index(row));
-	if (before && !strcmp(page_at(gtk_list_box_row_get_index(before))->category, p->category)) {
-		gtk_list_box_row_set_header(row, NULL);
-	} else if (!gtk_list_box_row_get_header(row)) {
-		GtkWidget *h = gtk_label_new(p->category);
-		gtk_label_set_xalign(GTK_LABEL(h), 0);
-		gtk_widget_add_css_class(h, "lnome-category");
-		gtk_list_box_row_set_header(row, h);
+static GtkWidget *nav_row(Node *n) {
+	int depth = 0;
+	for (const Node *g = n->parent; g; g = g->parent)
+		depth++;
+	GtkWidget *h = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+	gtk_widget_set_margin_start(h, depth * 12);
+	const char *slash = n->path ? strrchr(n->path, '/') : NULL;
+	GtkWidget *label = gtk_label_new(slash ? slash + 1 : n->path ? n->path
+		: page_title(gtk_stack_get_child_by_name(sb.stack, n->page.page)));
+	gtk_label_set_xalign(GTK_LABEL(label), 0);
+	gtk_widget_set_hexpand(label, TRUE);
+	if (!n->path)
+		gtk_box_append(GTK_BOX(h), gtk_image_new_from_icon_name(n->page.icon));
+	gtk_box_append(GTK_BOX(h), label);
+	GtkWidget *row = gtk_list_box_row_new();
+	if (n->path) {
+		n->arrow = gtk_image_new();
+		gtk_box_append(GTK_BOX(h), n->arrow);
+		gtk_list_box_row_set_selectable(GTK_LIST_BOX_ROW(row), FALSE);
+		gtk_widget_add_css_class(row, depth ? "lnome-subgroup" : "lnome-group");
 	}
+	gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), h);
+	return row;
+}
+
+// Goes in after what's already in its group.
+static void insert(Node *n) {
+	guint at = n->parent ? 0 : sb.nodes->len;
+	for (guint i = 0; n->parent && i < sb.nodes->len; i++)
+		if (node_at(i) == n->parent || is_in(node_at(i), n->parent))
+			at = i + 1;
+	n->row = nav_row(n);
+	g_ptr_array_insert(sb.nodes, (int)at, n);
+	gtk_list_box_insert(GTK_LIST_BOX(sb.nav), n->row, (int)at);
+}
+
+static Node *group_node(const char *path) {
+	for (guint i = 0; i < sb.nodes->len; i++)
+		if (node_at(i)->path && !strcmp(node_at(i)->path, path))
+			return node_at(i);
+	Node *n = g_new0(Node, 1);
+	const char *slash = strrchr(path, '/');
+	if (slash) {
+		g_autofree char *outer = g_strndup(path, slash - path);
+		n->parent = group_node(outer);
+	}
+	n->path = g_strdup(path);
+	insert(n);
+	return n;
+}
+
+static void add(const SidebarPage *page) {
+	Node *n = g_new0(Node, 1);
+	n->page = *page;
+	n->parent = group_node(page->category);
+	insert(n);
+}
+
+void sidebar_add(const SidebarPage *page) {
+	add(page);
+	update_rows();
+}
+
+void sidebar_show(const char *page, gboolean show) {
+	Node *n = page_node(page);
+	if (n)
+		n->gone = !show;
+	update_rows();
 }
 
 static GtkWidget *scrolled(GtkWidget *child) {
@@ -247,34 +435,9 @@ static GtkWidget *scrolled(GtkWidget *child) {
 	return s;
 }
 
-static GtkWidget *nav_row(const SidebarPage *p) {
-	GtkWidget *h = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-	gtk_box_append(GTK_BOX(h), gtk_image_new_from_icon_name(p->icon));
-	gtk_box_append(GTK_BOX(h), gtk_label_new(page_title(gtk_stack_get_child_by_name(sb.stack, p->page))));
-	return h;
-}
-
-void sidebar_add(const SidebarPage *page) {
-	guint at = sb.pages->len;
-	for (guint i = 0; i < sb.pages->len; i++)
-		if (!strcmp(page_at(i)->category, page->category))
-			at = i + 1;
-	g_array_insert_val(sb.pages, at, *page);
-	gtk_list_box_insert(GTK_LIST_BOX(sb.nav), nav_row(page), (int)at);
-	gtk_list_box_invalidate_headers(GTK_LIST_BOX(sb.nav));
-}
-
-void sidebar_show(const char *page, gboolean show) {
-	for (guint i = 0; i < sb.pages->len; i++)
-		if (!strcmp(page_at(i)->page, page))
-			gtk_widget_set_visible(GTK_WIDGET(gtk_list_box_get_row_at_index(GTK_LIST_BOX(sb.nav), (int)i)), show);
-	gtk_list_box_invalidate_headers(GTK_LIST_BOX(sb.nav));
-}
-
 GtkWidget *sidebar_new(GtkWindow *window, GtkStack *stack, const SidebarPage *pages, size_t n) {
 	sb.stack = stack;
-	sb.pages = g_array_new(FALSE, FALSE, sizeof(SidebarPage));
-	g_array_append_vals(sb.pages, pages, n);
+	sb.nodes = g_ptr_array_new();
 
 	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	gtk_widget_add_css_class(box, "sidebar");
@@ -293,8 +456,13 @@ GtkWidget *sidebar_new(GtkWindow *window, GtkStack *stack, const SidebarPage *pa
 	gtk_list_box_set_selection_mode(GTK_LIST_BOX(sb.nav), GTK_SELECTION_BROWSE);
 	gtk_widget_add_css_class(sb.nav, "navigation-sidebar");
 	for (size_t i = 0; i < n; i++)
-		gtk_list_box_append(GTK_LIST_BOX(sb.nav), nav_row(&pages[i]));
-	gtk_list_box_set_header_func(GTK_LIST_BOX(sb.nav), nav_header, NULL, NULL);
+		add(&pages[i]);
+	load_open();
+	GtkEventController *arrows = gtk_event_controller_key_new();
+	g_signal_connect(arrows, "key-pressed", G_CALLBACK(on_nav_key), NULL);
+	gtk_widget_add_controller(sb.nav, arrows);
+	g_signal_connect(sb.nav, "row-activated", G_CALLBACK(on_nav_activated), NULL);
+	g_signal_connect(sb.nav, "map", G_CALLBACK(reveal_soon), NULL);
 	g_signal_connect(sb.nav, "row-selected", G_CALLBACK(on_nav), NULL);
 	g_signal_connect(stack, "notify::visible-child-name", G_CALLBACK(on_stack_page), NULL);
 
@@ -319,5 +487,6 @@ GtkWidget *sidebar_new(GtkWindow *window, GtkStack *stack, const SidebarPage *pa
 		gtk_shortcut_new(gtk_shortcut_trigger_parse_string("<Control>f"),
 			gtk_callback_action_new(on_find_key, NULL, NULL)));
 	gtk_widget_add_controller(box, keys);
+	on_stack_page(NULL, NULL, NULL); // the page it starts on
 	return box;
 }

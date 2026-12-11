@@ -98,7 +98,7 @@ void pages_into(GtkStack *stack, void (*changed)(void));
 
 // sidebar.c: the list of pages, grouped, with a search box over it.
 typedef struct {
-	const char *category; // pages of one category follow each other
+	const char *category; // the group it's in; "System/Time & Language" is one in another
 	const char *page;     // its name in the stack
 	const char *icon;
 	const char *keywords; // more words the search finds the page by

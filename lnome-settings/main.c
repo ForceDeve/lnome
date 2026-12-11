@@ -1664,15 +1664,17 @@ static const char CSS[] =
 	".subtitle { font-size: smaller; opacity: 0.65; }"
 	".lnome-banner { padding: 8px 16px; background-color: alpha(#e5a50a, 0.25); }"
 	".lnome-sidebar > entry { margin: 12px 12px 6px 12px; }"
-	".lnome-sidebar row { padding: 8px 10px; margin: 1px 8px; border-radius: 8px; }"
-	".lnome-category { font-size: smaller; font-weight: bold; opacity: 0.6; margin: 14px 20px 4px 20px; }"
+	".lnome-sidebar row { padding: 5px 10px; min-height: 22px; margin: 1px 8px; border-radius: 8px; }"
+	".lnome-group { font-weight: bold; }"
+	".lnome-subgroup > box > label { opacity: 0.75; }"
+	".lnome-here > box { color: @accent_color; }"
 	".lnome-list > row { transition: background-color 400ms; }"
 	".lnome-list > row.lnome-found { background-color: alpha(@accent_bg_color, 0.35); }"
 	".lnome-thumb { border-radius: 8px; background-color: alpha(currentColor, 0.1); }"
 	".lnome-applybar { padding: 10px 16px; border-top: 1px solid alpha(currentColor, 0.12); }";
 
 // The sidebar: what's where.
-static const SidebarPage SIDEBAR[] = {
+static const SidebarPage SIDEBAR[] = { // "System/Time & Language": a group in a group
 	{"Aesthetics", "appearance", "preferences-desktop-appearance-symbolic", "theme colours dark light font look"},
 	{"Aesthetics", "wallpaper", "preferences-desktop-wallpaper-symbolic", "background picture video"},
 	{"Aesthetics", "style", "applications-graphics-symbolic", "pill shape material glass"},
@@ -1692,19 +1694,19 @@ static const SidebarPage SIDEBAR[] = {
 	{"Connections", "network", "network-wired-symbolic", "ethernet cable proxy ip dns airplane"},
 	{"Connections", "bluetooth", "bluetooth-active-symbolic", "pair headphones mouse keyboard phone device"},
 	{"Devices", "sound", "audio-speakers-symbolic", "volume speakers headphones microphone input output audio balance mute"},
-	{"Devices", "mouse", "input-mouse-symbolic", "pointer speed acceleration scroll wheel buttons"},
-	{"Devices", "touchpad", "input-touchpad-symbolic", "trackpad tap click scroll gestures"},
-	{"Devices", "keyboard", "input-keyboard-symbolic", "layout language input source typing shortcuts repeat caps compose"},
-	{"Devices", "shortcuts", "preferences-desktop-keyboard-shortcuts-symbolic", "keys hotkeys binds custom command"},
-	{"System", "displays", "video-display-symbolic", "monitor screen resolution refresh rate scale orientation brightness night light warm blue"},
-	{"System", "idle", "system-lock-screen-symbolic", "screen off idle"},
-	{"System", "privacy", "security-high-symbolic", "camera microphone permissions screenshots background"},
-	{"System", "power", "battery-symbolic", "battery charging saver performance suspend sleep dim power button low"},
-	{"System", "recording", "media-record-symbolic", "video capture"},
-	{"System", "accessibility", "preferences-desktop-accessibility-symbolic", "large text contrast screen reader orca cursor"},
-	{"System", "users", "system-users-symbolic", "account password picture administrator"},
-	{"System", "region", "preferences-desktop-locale-symbolic", "language locale formats currency"},
-	{"System", "datetime", "x-office-calendar-symbolic", "clock time zone automatic"},
+	{"Devices/Typing & Pointing", "mouse", "input-mouse-symbolic", "pointer speed acceleration scroll wheel buttons"},
+	{"Devices/Typing & Pointing", "touchpad", "input-touchpad-symbolic", "trackpad tap click scroll gestures"},
+	{"Devices/Typing & Pointing", "keyboard", "input-keyboard-symbolic", "layout language input source typing shortcuts repeat caps compose"},
+	{"Devices/Typing & Pointing", "shortcuts", "preferences-desktop-keyboard-shortcuts-symbolic", "keys hotkeys binds custom command"},
+	{"System/Screen & Power", "displays", "video-display-symbolic", "monitor screen resolution refresh rate scale orientation brightness night light warm blue"},
+	{"System/Screen & Power", "power", "battery-symbolic", "battery charging saver performance suspend sleep dim power button low"},
+	{"System/Screen & Power", "idle", "system-lock-screen-symbolic", "screen off idle"},
+	{"System/Screen & Power", "recording", "media-record-symbolic", "video capture"},
+	{"System/People & Privacy", "users", "system-users-symbolic", "account password picture administrator"},
+	{"System/People & Privacy", "privacy", "security-high-symbolic", "camera microphone permissions screenshots background"},
+	{"System/People & Privacy", "accessibility", "preferences-desktop-accessibility-symbolic", "large text contrast screen reader orca cursor"},
+	{"System/Time & Language", "datetime", "x-office-calendar-symbolic", "clock time zone automatic"},
+	{"System/Time & Language", "region", "preferences-desktop-locale-symbolic", "language locale formats currency"},
 	{"System", "about", "help-about-symbolic", "hostname computer name version hardware memory processor disk storage space"},
 	{"System", "more", "preferences-system-symbolic", "vpn printers colour sharing"},
 };

@@ -4,8 +4,7 @@ What would be changed or added next. Nothing here is decided: the owner picks.
 
 ## Change
 
-1. **Sidebar.** 28 pages in one long list, and the selected one isn't scrolled into view. Fold the groups, or merge
-   pages (Mouse + Touchpad; Default + Startup Apps into Apps; Region + Date; Privacy + Lock & Idle).
+1. ~~Sidebar~~: done, groups that fold, with groups in them.
 2. **The yellow "niri rejected the settings" box** shows a compiler-style error over half the page. One plain sentence, a
    Details button, and going back to the last settings that worked.
 3. **Lock screen notifications** show app names by default. Private by default would be "Nothing".
