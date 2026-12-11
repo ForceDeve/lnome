@@ -75,6 +75,11 @@ int settings_get_int(GKeyFile *kf, const char *group, const char *key);
 double settings_get_double(GKeyFile *kf, const char *group, const char *key);
 char *settings_get_string(GKeyFile *kf, const char *group, const char *key);
 
+// The look (theme and wallpaper) there is for the day and the one for the night: one is in use, where
+// everything reads it; the other waits in the group [look day] or [look night].
+const char *settings_look(GKeyFile *kf); // "day" or "night"
+gboolean settings_look_set(GKeyFile *kf, const char *look); // FALSE: it's that one already
+
 // Writes settings.ini and settings.kdl. Returns FALSE and sets *err on failure.
 gboolean settings_save(GKeyFile *kf, GError **err);
 gboolean settings_write_kdl(GKeyFile *kf, GError **err);

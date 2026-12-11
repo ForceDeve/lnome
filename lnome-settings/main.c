@@ -37,6 +37,8 @@ typedef struct {
 	GtkWindow *window;
 	GtkStack *stack;
 	GHashTable *rows; // "group.key" -> its row
+	GHashTable *controls; // Option -> the switch, slider… that sets it
+	gboolean syncing;     // they're being set to what the settings say, not changed
 } App;
 
 typedef struct {
@@ -170,6 +172,7 @@ static gboolean do_save(gpointer _) {
 
 static void save_soon(void);
 static gboolean is_key(const Option *o, const char *group, const char *key);
+static void look_follow(void);
 
 static void changed(const Option *o) {
 	if (!strcmp(o->group, "idle") || !strcmp(o->group, "power"))
@@ -180,6 +183,8 @@ static void changed(const Option *o) {
 		const char *argv[] = {"lnome-nightlight", NULL};
 		spawn_detached(argv);
 	}
+	if (is_key(o, "nightlight", "enabled") || is_key(o, "nightlight", "look"))
+		look_follow();
 	if (is_key(o, "cursor", "size")) { // for apps
 		g_autoptr(GSettings) iface = g_settings_new("org.gnome.desktop.interface");
 		g_settings_set_int(iface, "cursor-size", settings_get_int(app.kf, "cursor", "size"));
@@ -272,6 +277,8 @@ static void update_dependents(void) {
 // ---- rows -----------------------------------------------------------------------------------
 
 static void on_switch(GObject *sw, GParamSpec *ps, gpointer data) {
+	if (app.syncing)
+		return;
 	(void)ps;
 	const Option *o = data;
 	g_key_file_set_boolean(app.kf, o->group, o->key, gtk_switch_get_active(GTK_SWITCH(sw)));
@@ -308,6 +315,8 @@ static void set_palette_source(const char *id) {
 }
 
 static void on_spin(GtkSpinButton *spin, gpointer data) {
+	if (app.syncing)
+		return;
 	const Option *o = data;
 	if (o->type == OPT_INT)
 		g_key_file_set_integer(app.kf, o->group, o->key, gtk_spin_button_get_value_as_int(spin));
@@ -321,6 +330,8 @@ static void on_spin(GtkSpinButton *spin, gpointer data) {
 }
 
 static void on_scale(GtkRange *scale, gpointer data) {
+	if (app.syncing)
+		return;
 	const Option *o = data;
 	int v = (int)(gtk_range_get_value(scale) + (gtk_range_get_value(scale) < 0 ? -.5 : .5));
 	g_key_file_set_integer(app.kf, o->group, o->key, v);
@@ -328,6 +339,8 @@ static void on_scale(GtkRange *scale, gpointer data) {
 }
 
 static void on_color(GObject *btn, GParamSpec *ps, gpointer data) {
+	if (app.syncing)
+		return;
 	(void)ps;
 	const Option *o = data;
 	GdkRGBA c;
@@ -339,6 +352,8 @@ static void on_color(GObject *btn, GParamSpec *ps, gpointer data) {
 }
 
 static void on_choice(GObject *dd, GParamSpec *ps, gpointer data) {
+	if (app.syncing)
+		return;
 	(void)ps;
 	const Option *o = data;
 	char **ids, **labels;
@@ -421,8 +436,34 @@ static void on_time(GtkSpinButton *spin, gpointer data) {
 	changed(o);
 }
 
+// Its control shows what it's set to (after the look changed).
+static void option_sync(const Option *o) {
+	GtkWidget *c = app.controls ? g_hash_table_lookup(app.controls, o) : NULL;
+	if (!c)
+		return;
+	g_autofree char *now = settings_get_string(app.kf, o->group, o->key);
+	if (o->type == OPT_BOOL) {
+		gtk_switch_set_active(GTK_SWITCH(c), settings_get_bool(app.kf, o->group, o->key));
+	} else if (o->type == OPT_INT || o->type == OPT_DOUBLE) {
+		gtk_spin_button_set_value(GTK_SPIN_BUTTON(c), settings_get_double(app.kf, o->group, o->key));
+	} else if (o->type == OPT_SCALE) {
+		gtk_range_set_value(GTK_RANGE(c), settings_get_int(app.kf, o->group, o->key));
+	} else if (o->type == OPT_COLOR) {
+		GdkRGBA rgba = parse_hex(now ? now : o->def);
+		gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(c), &rgba);
+	} else if (o->type == OPT_CHOICE) {
+		char **ids, **labels;
+		settings_choices(o, &ids, &labels);
+		for (guint i = 0; ids[i]; i++)
+			if (!g_strcmp0(ids[i], now))
+				gtk_drop_down_set_selected(GTK_DROP_DOWN(c), i);
+		g_strfreev(ids);
+		g_strfreev(labels);
+	}
+}
+
 static GtkWidget *option_row(const Option *o) {
-	GtkWidget *control = NULL;
+	GtkWidget *control = NULL, *main = NULL; // main: the part with the value, if it's not all of it
 	switch (o->type) {
 	case OPT_BOOL:
 		control = gtk_switch_new();
@@ -437,6 +478,7 @@ static GtkWidget *option_row(const Option *o) {
 																			 : settings_get_double(app.kf, o->group, o->key));
 		g_signal_connect(spin, "value-changed", G_CALLBACK(on_spin), (gpointer)o);
 		control = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+		main = spin;
 		gtk_box_append(GTK_BOX(control), spin);
 		if (o->unit) {
 			GtkWidget *u = gtk_label_new(o->unit);
@@ -467,7 +509,7 @@ static GtkWidget *option_row(const Option *o) {
 		break;
 	}
 	case OPT_SCALE: {
-		GtkWidget *scale = new_slider(o->min, o->max, o->step);
+		GtkWidget *scale = main = new_slider(o->min, o->max, o->step);
 		gtk_scale_add_mark(GTK_SCALE(scale), g_ascii_strtod(o->def, NULL), GTK_POS_BOTTOM, NULL);
 		gtk_scale_add_mark(GTK_SCALE(scale), g_ascii_strtod(o->def, NULL), GTK_POS_TOP, NULL);
 		gtk_range_set_value(GTK_RANGE(scale), settings_get_int(app.kf, o->group, o->key));
@@ -516,6 +558,9 @@ static GtkWidget *option_row(const Option *o) {
 		break;
 	}
 	}
+	if (!app.controls)
+		app.controls = g_hash_table_new(NULL, NULL);
+	g_hash_table_insert(app.controls, (gpointer)o, main ? main : control);
 	GtkWidget *row = make_row(o->label, o->subtitle, control);
 	if (o->depends && strchr(o->depends, '=')) {
 		add_rule(row, o->depends);
@@ -757,12 +802,21 @@ static void theme_to_widgets(void) {
 	lnome_theme_clear(&t);
 }
 
+// Is it the theme of the other look (day, night) too?
+static gboolean other_look_has(const char *id) {
+	gboolean day = !strcmp(settings_look(app.kf), "day");
+	g_autofree char *other = g_key_file_get_string(app.kf, day ? "look night" : "look day", "appearance.theme", NULL);
+	return !g_strcmp0(other, id);
+}
+
 // The file edits go to: the theme in use if it's the user's own, else a new copy of it ("my-nord").
+// One that the other look has too is copied as well, or that one would change with it.
 static char *editable_theme_path(void) {
 	g_autofree char *id = current_theme_id();
 	LnomeTheme t;
 	lnome_theme_load(&t, id);
-	if (is_user_theme(t.path)) {
+	gboolean shared = is_user_theme(t.path);
+	if (shared && !other_look_has(id)) {
 		char *p = g_strdup(t.path);
 		lnome_theme_clear(&t);
 		return p;
@@ -773,7 +827,8 @@ static char *editable_theme_path(void) {
 	g_autofree char *new_id = NULL;
 	for (int n = 1;; n++) {
 		g_free(new_id);
-		new_id = n == 1 ? g_strdup_printf("my-%s", t.id) : g_strdup_printf("my-%s-%d", t.id, n);
+		g_autofree char *base = shared ? g_strdup_printf("%s-%s", t.id, settings_look(app.kf)) : g_strdup_printf("my-%s", t.id);
+		new_id = n == 1 ? g_strdup(base) : g_strdup_printf("%s-%d", base, n);
 		LnomeTheme other;
 		gboolean taken = lnome_theme_load(&other, new_id);
 		lnome_theme_clear(&other);
@@ -786,7 +841,7 @@ static char *editable_theme_path(void) {
 	g_autoptr(GKeyFile) kf = g_key_file_new();
 	if (t.path)
 		g_key_file_load_from_file(kf, t.path, G_KEY_FILE_KEEP_COMMENTS, NULL);
-	g_autofree char *name = g_strdup_printf("My %s", t.name);
+	g_autofree char *name = shared ? g_strdup_printf("%s (%s)", t.name, settings_look(app.kf)) : g_strdup_printf("My %s", t.name);
 	g_key_file_set_string(kf, "theme", "name", name);
 	g_key_file_save_to_file(kf, path, NULL);
 	g_key_file_set_string(app.kf, "appearance", "theme", new_id);
@@ -1446,10 +1501,118 @@ static void palette_editor(GtkWidget *column) {
 		gtk_label_set_text(GTK_LABEL(pe.status), "Empty: start from the automatic palette, or add colours with +.");
 }
 
+// ---- day and night ---------------------------------------------------------------------------
+// The theme and the wallpaper can be others while Night Light is on. lnome-nightlight leaves a file
+// that says "1" at night, "0" by day; when it changes, so does the look (settings_look_set). In
+// between, the Day and Night buttons show either.
+
+static struct {
+	GFileMonitor *monitor;
+	char *path;
+	GtkWidget *button[2][2]; // page; day, night
+	gboolean syncing;
+} look;
+
+static void look_buttons(void) {
+	gboolean night = !strcmp(settings_look(app.kf), "night");
+	look.syncing = TRUE;
+	for (int p = 0; p < 2; p++)
+		if (look.button[p][0])
+			gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(look.button[p][night]), TRUE);
+	look.syncing = FALSE;
+}
+
+static gboolean theme_is_dark(void) {
+	g_autofree char *id = current_theme_id();
+	LnomeTheme t;
+	lnome_theme_load(&t, id);
+	gboolean dark = t.dark;
+	lnome_theme_clear(&t);
+	return dark;
+}
+
+static void look_go(const char *to) {
+	gboolean dark = theme_is_dark();
+	if (!settings_look_set(app.kf, to))
+		return;
+	app.syncing = TRUE;
+	for (size_t i = 0; i < settings_count(); i++)
+		if (!strcmp(settings_option(i)->group, "wallpaper"))
+			option_sync(settings_option(i));
+	if (pe.flow) {
+		g_autofree char *palette = g_key_file_get_string(app.kf, "wallpaper", "custom-palette", NULL);
+		palette_fill(palette);
+	}
+	app.syncing = FALSE;
+	if (wp.file_label)
+		update_file_label();
+	picker_refresh();
+	theme_to_widgets();
+	update_dependents();
+	look_buttons();
+	if (theme_is_dark() != dark)
+		match_gnome_style(!dark);
+	ensure_wallpaper();
+	theme_applied();
+}
+
+static void look_follow(void) {
+	gboolean wanted = settings_get_bool(app.kf, "nightlight", "enabled") && settings_get_bool(app.kf, "nightlight", "look");
+	g_autofree char *text = NULL;
+	if (wanted && !g_file_get_contents(look.path, &text, NULL, NULL))
+		return; // lnome-nightlight hasn't said yet
+	look_go(wanted && text[0] == '1' ? "night" : "day");
+}
+
+static void on_look_file(GFileMonitor *m, GFile *f, GFile *other, GFileMonitorEvent e, gpointer _) {
+	if (e != G_FILE_MONITOR_EVENT_DELETED)
+		look_follow();
+}
+
+static void look_start(void) {
+	const char *display = g_getenv("WAYLAND_DISPLAY");
+	g_autofree char *base = g_path_get_basename(display && *display ? display : "wayland-0");
+	g_autofree char *name = g_strdup_printf("lnome-night-%s", base);
+	look.path = g_build_filename(g_get_user_runtime_dir(), name, NULL);
+	g_autoptr(GFile) file = g_file_new_for_path(look.path);
+	look.monitor = g_file_monitor_file(file, G_FILE_MONITOR_WATCH_MOVES, NULL, NULL);
+	if (look.monitor)
+		g_signal_connect(look.monitor, "changed", G_CALLBACK(on_look_file), NULL);
+	look_follow();
+}
+
+static void on_look_button(GtkToggleButton *b, gpointer to) {
+	if (!look.syncing && gtk_toggle_button_get_active(b))
+		look_go(to);
+}
+
+// At the top of the Appearance (0) and Wallpaper (1) pages.
+static void look_bar(GtkWidget *column, int page) {
+	GtkWidget *list = new_list();
+	gtk_widget_set_margin_top(list, 12);
+	gtk_box_append(GTK_BOX(column), list);
+	track_section(list, NULL);
+	GtkWidget *h = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	gtk_widget_add_css_class(h, "linked");
+	for (int i = 0; i < 2; i++) {
+		look.button[page][i] = gtk_toggle_button_new_with_label(i ? "Night" : "Day");
+		if (i)
+			gtk_toggle_button_set_group(GTK_TOGGLE_BUTTON(look.button[page][1]), GTK_TOGGLE_BUTTON(look.button[page][0]));
+		gtk_box_append(GTK_BOX(h), look.button[page][i]);
+	}
+	look_buttons();
+	for (int i = 0; i < 2; i++)
+		g_signal_connect(look.button[page][i], "toggled", G_CALLBACK(on_look_button), i ? "night" : "day");
+	GtkWidget *row = make_row("Theme and wallpaper for", "Changes count for this one; Night Light switches by itself", h);
+	gtk_list_box_append(GTK_LIST_BOX(list), row);
+	add_rule(row, "nightlight.enabled=true&nightlight.look=true");
+}
+
 static GtkWidget *wallpaper_page(void) {
 	GtkWidget *column;
 	GtkWidget *scroll = new_page(&column);
 
+	look_bar(column, 1);
 	add_heading(column, "Picture");
 	GtkWidget *list = new_list();
 	gtk_box_append(GTK_BOX(column), list);
@@ -1508,6 +1671,7 @@ static GtkWidget *appearance_page(void) {
 	GSettings *iface = g_settings_new("org.gnome.desktop.interface"); // lives as long as the app
 
 	th.iface = iface;
+	look_bar(column, 0);
 	add_heading(column, "Theme");
 	GtkWidget *tlist = new_list();
 	gtk_box_append(GTK_BOX(column), tlist);
@@ -1834,14 +1998,18 @@ static void build_window(GtkApplication *gapp) {
 
 static void activate(GtkApplication *gapp, gpointer _) {
 	trace("activate");
-	if (!app.window)
+	if (!app.window) {
 		build_window(gapp);
+		look_start();
+	}
 	gtk_window_present(app.window);
 }
 
 static void on_page(GSimpleAction *a, GVariant *page, gpointer gapp) {
-	if (!app.window)
+	if (!app.window) {
 		build_window(gapp);
+		look_start();
+	}
 	if (gtk_stack_get_child_by_name(app.stack, g_variant_get_string(page, NULL)))
 		gtk_stack_set_visible_child_name(app.stack, g_variant_get_string(page, NULL));
 	gtk_window_present(app.window);
@@ -1854,6 +2022,7 @@ static void startup(GtkApplication *gapp, gpointer _) {
 	if (service_mode) {
 		g_application_hold(G_APPLICATION(gapp));
 		build_window(gapp);
+		look_start();
 		access_start();
 	}
 }

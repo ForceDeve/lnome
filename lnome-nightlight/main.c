@@ -39,7 +39,7 @@ static struct {
 	GPtrArray *outputs; // Output*
 	GMainLoop *loop;
 	GFileMonitor *monitor;
-	char *path;
+	char *path, *night_path;
 
 	gboolean on;
 	char *schedule;
@@ -105,6 +105,8 @@ static const struct zwlr_gamma_control_v1_listener gamma_events = {.gamma_size =
 
 // The screens as S.now says.
 static void show(void) {
+	if (!S.manager)
+		return;
 	for (guint i = 0; i < S.outputs->len; i++) {
 		Output *o = S.outputs->pdata[i];
 		if (S.now >= DAYLIGHT) {
@@ -241,11 +243,33 @@ static gboolean on_step(gpointer _) {
 	return G_SOURCE_CONTINUE;
 }
 
+static void tell_night(void);
+
 static gboolean look(gpointer _) {
+	tell_night();
 	int want = target();
 	if (!S.step && abs(want - S.now) >= (want == DAYLIGHT || want == S.warm ? 1 : 10))
 		S.step = g_timeout_add(STEP_MS, on_step, NULL);
 	return G_SOURCE_CONTINUE;
+}
+
+// Says whether it's night, in a file: lnome-settings switches the theme and the wallpaper with it.
+static void tell_night(void) {
+	static int told = -1;
+	int night = 0;
+	if (S.on) {
+		g_autoptr(GDateTime) now = g_date_time_new_now_local();
+		double t = g_date_time_get_hour(now) * 60 + g_date_time_get_minute(now), from = S.from, to = S.to;
+		if (!strcmp(S.schedule, "sun"))
+			sun(now, &to, &from);
+		night = !strcmp(S.schedule, "always") || warmth(t, from, to) >= 0.5;
+	}
+	if (night == told || !S.night_path)
+		return;
+	told = night;
+	g_autoptr(GError) err = NULL;
+	if (!g_file_set_contents(S.night_path, night ? "1" : "0", 1, &err))
+		g_printerr("lnome-nightlight: %s\n", err->message);
 }
 
 static gboolean look_once(gpointer _) {
@@ -340,6 +364,8 @@ static gboolean only_one(void) {
 	g_autofree char *base = g_path_get_basename(display && *display ? display : "wayland-0");
 	g_autofree char *name = g_strdup_printf("lnome-nightlight-%s.lock", base);
 	g_autofree char *path = g_build_filename(g_get_user_runtime_dir(), name, NULL);
+	g_autofree char *night = g_strdup_printf("lnome-night-%s", base);
+	S.night_path = g_build_filename(g_get_user_runtime_dir(), night, NULL);
 	int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600); // stays open
 	return fd < 0 || flock(fd, LOCK_EX | LOCK_NB) == 0;
 }
@@ -367,10 +393,8 @@ int main(int argc, char **argv) {
 	}
 	wl_registry_add_listener(wl_display_get_registry(S.display), &registry_events, NULL);
 	wl_display_roundtrip(S.display);
-	if (!S.manager) {
+	if (!S.manager) // the theme and the wallpaper can still change
 		g_printerr("lnome-nightlight: the compositor can't change the screens' colours\n");
-		return 1;
-	}
 	S.loop = g_main_loop_new(NULL, FALSE);
 	g_autoptr(GFile) file = g_file_new_for_path(S.path);
 	S.monitor = g_file_monitor_file(file, G_FILE_MONITOR_WATCH_MOVES, NULL, NULL);

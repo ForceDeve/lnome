@@ -108,6 +108,9 @@ static const Option OPTIONS[] = {
 	{"nightlight", "to", OPT_TIME, "06:00", 0, 0, 0, "To", NULL, NULL, "Night Light", "nightlight.schedule=times&nightlight.enabled=true"},
 	{"nightlight", "temperature", OPT_SCALE, "3700", 1700, 6000, 100, "Colour", "Lower is warmer. Moving it shows it for a moment", "K",
 	 "Night Light", "nightlight.enabled"},
+	{"nightlight", "look", OPT_BOOL, "false", 0, 0, 0, "Its own theme and wallpaper",
+	 "Blue turns muddy in warm light. Set both up in Appearance and Wallpaper: Day or Night, at the top", NULL,
+	 "Night Light", "nightlight.enabled"},
 
 	{"notifications", "lock-screen", OPT_CHOICE, "apps", 0, 0, 0, "On the lock screen", NULL, NULL, "Notifications", NULL,
 	 "off=Nothing|apps=Which apps|full=What they say"},
@@ -556,6 +559,68 @@ void settings_choices(const Option *o, char ***ids, char ***labels) {
 		}
 		(*labels)[i] = shown ? g_strstrip(shown) : g_strdup(label);
 	}
+}
+
+// ---- day and night ---------------------------------------------------------------------------
+
+// What a look is made of: not how much work the wallpaper may be.
+static gboolean in_look(const char *group, const char *key) {
+	static const char *const cost[] = {"fps", "resolution", "sharp", "hardware-decode", "pause-on-battery", NULL};
+	return !strcmp(group, "appearance") ? !strcmp(key, "theme") : !strcmp(group, "wallpaper") && !g_strv_contains(cost, key);
+}
+
+const char *settings_look(GKeyFile *kf) {
+	g_autofree char *now = g_key_file_get_string(kf, "look", "now", NULL);
+	return !g_strcmp0(now, "night") ? "night" : "day";
+}
+
+// The first night, until something else is picked: what the day has, in warm colours.
+static void first_night(GKeyFile *kf) {
+	static const char *const warm[][2] = {{"blackhole-color", "ember"}, {"aurora-color", "fire"}, {"nebula-color", "crimson"},
+		{"plasma-color", "sunset"}, {"hands-color", "#8a6a52"}, {"meadow-grass", "autumn"}};
+	g_key_file_set_string(kf, "appearance", "theme", "ember");
+	for (size_t i = 0; i < G_N_ELEMENTS(warm); i++) {
+		const Option *o = settings_find("wallpaper", warm[i][0]);
+		g_autofree char *choice = g_strdup_printf("%s=", warm[i][1]);
+		if (o && (!o->choices || strstr(o->choices, choice)))
+			g_key_file_set_string(kf, "wallpaper", warm[i][0], warm[i][1]);
+	}
+}
+
+gboolean settings_look_set(GKeyFile *kf, const char *look) {
+	const char *now = settings_look(kf);
+	if (!strcmp(now, look))
+		return FALSE;
+	static const char *const groups[] = {"appearance", "wallpaper"};
+	g_autofree char *away = g_strdup_printf("look %s", now), *back = g_strdup_printf("look %s", look);
+	g_key_file_remove_group(kf, away, NULL);
+	g_key_file_set_boolean(kf, away, "kept", TRUE); // even if there's nothing else in it
+	gboolean known = g_key_file_has_group(kf, back);
+	for (size_t g = 0; g < G_N_ELEMENTS(groups); g++) {
+		g_auto(GStrv) keys = g_key_file_get_keys(kf, groups[g], NULL, NULL);
+		for (char **k = keys; k && *k; k++) {
+			if (!in_look(groups[g], *k))
+				continue;
+			g_autofree char *v = g_key_file_get_value(kf, groups[g], *k, NULL), *as = g_strdup_printf("%s.%s", groups[g], *k);
+			g_key_file_set_value(kf, away, as, v);
+			if (known)
+				g_key_file_remove_key(kf, groups[g], *k, NULL);
+		}
+	}
+	g_auto(GStrv) keys = known ? g_key_file_get_keys(kf, back, NULL, NULL) : NULL;
+	for (char **k = keys; k && *k; k++) {
+		g_auto(GStrv) at = g_strsplit(*k, ".", 2);
+		if (!at[0] || !at[1] || !in_look(at[0], at[1]))
+			continue;
+		g_autofree char *v = g_key_file_get_value(kf, back, *k, NULL);
+		g_key_file_set_value(kf, at[0], at[1], v);
+	}
+	if (!known && !strcmp(look, "night"))
+		first_night(kf);
+	g_key_file_remove_group(kf, back, NULL);
+	g_key_file_set_string(kf, "look", "now", look);
+	settings_fill(kf);
+	return TRUE;
 }
 
 gboolean settings_get_bool(GKeyFile *kf, const char *group, const char *key) {
