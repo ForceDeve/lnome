@@ -6,7 +6,9 @@
 // in. And when the charger comes or goes, swayidle gets the suspend time for that (lnome Settings).
 #include "dialogs.h"
 
+#include <glib/gstdio.h>
 #include <string.h>
+#include <time.h>
 
 #define UP_NAME "org.freedesktop.UPower"
 #define UP_PATH "/org/freedesktop/UPower"
@@ -99,8 +101,30 @@ static void on_sent(GObject *src, GAsyncResult *res, gpointer stage) {
 		g_timeout_add_seconds(5, try_again, NULL);
 }
 
+// The top bar's steady estimate ($XDG_RUNTIME_DIR/lnome-battery-estimate, written by lnome-shell
+// every 30 s from what the battery lost over the last ten minutes): TRUE while it's fresh.
+static gboolean shell_estimate(gint64 *minutes, double *watts) {
+	g_autofree char *path = g_build_filename(g_get_user_runtime_dir(), "lnome-battery-estimate", NULL);
+	GStatBuf st;
+	if (g_stat(path, &st) || time(NULL) - st.st_mtime > 120)
+		return FALSE;
+	g_autofree char *text = NULL;
+	if (!g_file_get_contents(path, &text, NULL, NULL))
+		return FALSE;
+	gboolean got = FALSE;
+	for (char *l = text; l && *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : NULL) {
+		if (g_str_has_prefix(l, "minutes=") && minutes)
+			*minutes = g_ascii_strtoll(l + 8, NULL, 10), got = TRUE;
+		else if (g_str_has_prefix(l, "watts=") && watts)
+			*watts = g_ascii_strtod(l + 6, NULL);
+	}
+	return got;
+}
+
 static char *time_left(void) {
-	gint64 min = get_int64("TimeToEmpty") / 60;
+	gint64 min = 0;
+	if (!shell_estimate(&min, NULL))
+		min = get_int64("TimeToEmpty") / 60;
 	if (min < 1)
 		return g_strdup("");
 	if (min < 60)

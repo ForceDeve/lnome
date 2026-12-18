@@ -10,8 +10,10 @@ use std::ffi::CString;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
+use std::collections::VecDeque;
+use std::sync::Mutex;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use tracing::warn;
@@ -99,6 +101,13 @@ pub fn read_battery() -> Option<Battery> {
         (Some(n), Some(f), Some(r)) => (n, f, r),
         _ => (num("charge_now")?, num("charge_full")?, num("current_now")?),
     };
+    // On battery, what it really lost lately, not this second's draw (see steady_rate).
+    let rate = if charge == Charge::Discharging {
+        steady_rate(now, rate)
+    } else {
+        forget_drain();
+        rate
+    };
     let minutes_left = (rate > 0.).then(|| {
         let hours = match charge {
             Charge::Discharging => now / rate,
@@ -108,11 +117,76 @@ pub fn read_battery() -> Option<Battery> {
         (hours * 60.).round() as u32
     });
     let minutes_left = minutes_left.filter(|&m| m > 0 && charge != Charge::Full);
+    write_estimate(charge, minutes_left, rate, num("power_now").is_some());
     Some(Battery {
         percent,
         charge,
         minutes_left,
     })
+}
+
+/// Readings of the energy (or charge) left while on battery, oldest first.
+static DRAIN: Mutex<VecDeque<(Instant, f64)>> = Mutex::new(VecDeque::new());
+/// How far back the estimate looks: long enough that a burst of work (or a quiet moment)
+/// doesn't swing it by hours, short enough to follow a real change of habit.
+const DRAIN_WINDOW: Duration = Duration::from_secs(10 * 60);
+/// Below this much history, the battery's own reading is all there is.
+const DRAIN_MIN: Duration = Duration::from_secs(2 * 60);
+
+fn forget_drain() {
+    DRAIN.lock().unwrap().clear();
+}
+
+/// The drain rate the estimate uses: the energy actually lost over the last ten minutes. The
+/// battery's power_now is an instant (bursts of work make it jump, a pause makes the estimate
+/// spike by hours); until there are two minutes of history it's used, blended in as the history
+/// grows.
+fn steady_rate(now: f64, instant: f64) -> f64 {
+    let mut drain = DRAIN.lock().unwrap();
+    let t = Instant::now();
+    if drain.back().is_some_and(|&(_, e)| now > e) {
+        drain.clear(); // charged in between: start again
+    }
+    drain.push_back((t, now));
+    while drain.front().is_some_and(|&(at, _)| t - at > DRAIN_WINDOW) {
+        drain.pop_front();
+    }
+    let &(t0, e0) = drain.front().unwrap();
+    let span = (t - t0).as_secs_f64();
+    let lost = e0 - now;
+    if span < 1. || lost <= 0. {
+        return instant;
+    }
+    let measured = lost / (span / 3600.);
+    let w = (span / DRAIN_MIN.as_secs_f64()).min(1.);
+    if instant > 0. {
+        measured * w + instant * (1. - w)
+    } else {
+        measured
+    }
+}
+
+/// $XDG_RUNTIME_DIR/lnome-battery-estimate, so lnome Settings and the low-battery warning show
+/// the same steady number as the top bar: `minutes=` and `watts=` (or nothing when not on
+/// battery). Rewritten every 30 s; readers ignore it once it's older than two minutes.
+fn write_estimate(charge: Charge, minutes: Option<u32>, rate: f64, energy: bool) {
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") else {
+        return;
+    };
+    let path = std::path::Path::new(&dir).join("lnome-battery-estimate");
+    let mut text = String::new();
+    if charge == Charge::Discharging {
+        if let Some(m) = minutes {
+            text.push_str(&format!("minutes={m}\n"));
+        }
+        if energy && rate > 0. {
+            text.push_str(&format!("watts={:.2}\n", rate / 1e6));
+        }
+    }
+    let tmp = path.with_extension("new");
+    if fs::write(&tmp, text).is_ok() {
+        let _ = fs::rename(&tmp, &path);
+    }
 }
 
 // ---- volume -------------------------------------------------------------------------------

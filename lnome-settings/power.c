@@ -6,8 +6,10 @@
 // can write, so changing it asks for the password (pkexec).
 #include "ui.h"
 
+#include <glib/gstdio.h>
 #include <math.h>
 #include <string.h>
+#include <time.h>
 
 #define UP_NAME "org.freedesktop.UPower"
 #define UP_PATH "/org/freedesktop/UPower"
@@ -84,11 +86,35 @@ static char *duration(gint64 seconds) {
 	return min < 60 ? g_strdup_printf("%d min", min) : g_strdup_printf("%d h %d min", min / 60, min % 60);
 }
 
+// The top bar's steady estimate ($XDG_RUNTIME_DIR/lnome-battery-estimate, written by lnome-shell
+// every 30 s from what the battery lost over the last ten minutes): TRUE while it's fresh.
+static gboolean shell_estimate(gint64 *minutes, double *watts) {
+	g_autofree char *path = g_build_filename(g_get_user_runtime_dir(), "lnome-battery-estimate", NULL);
+	GStatBuf st;
+	if (g_stat(path, &st) || time(NULL) - st.st_mtime > 120)
+		return FALSE;
+	g_autofree char *text = NULL;
+	if (!g_file_get_contents(path, &text, NULL, NULL))
+		return FALSE;
+	gboolean got = FALSE;
+	for (char *l = text; l && *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : NULL) {
+		if (g_str_has_prefix(l, "minutes=") && minutes)
+			*minutes = g_ascii_strtoll(l + 8, NULL, 10), got = TRUE;
+		else if (g_str_has_prefix(l, "watts=") && watts)
+			*watts = g_ascii_strtod(l + 6, NULL);
+	}
+	return got;
+}
+
 static char *battery_state(void) {
 	guint state = prop_uint(p.total, "State");
 	gboolean charging = state == 1, draining = state == 2;
-	g_autofree char *left = duration(prop_int(p.total, charging ? "TimeToFull" : "TimeToEmpty"));
+	gint64 secs = prop_int(p.total, charging ? "TimeToFull" : "TimeToEmpty");
 	double watts = prop_double(p.total, "EnergyRate");
+	gint64 min = 0;
+	if (draining && shell_estimate(&min, &watts))
+		secs = min * 60; // steady, and the same as the top bar
+	g_autofree char *left = duration(secs);
 	g_autofree char *rate = (charging || draining) && watts >= 0.1 ? g_strdup_printf(" · %.1f W", watts) : g_strdup("");
 	if (charging)
 		return left ? g_strdup_printf("Charging, full in %s%s", left, rate) : g_strdup_printf("Charging%s", rate);
