@@ -40,6 +40,8 @@ pub struct Settings {
     pub notify_secs: u64,
     /// `[popups]`: the small pop-ups.
     pub popups: crate::osd::Config,
+    /// `[nowplaying]`: the song in the top bar and the notification menu.
+    pub nowplaying: crate::media::Config,
     /// `notifications.lock-screen`: off, apps or full.
     pub lock_notes: String,
     /// `appearance.theme`: a theme file's id (see `theme.rs`).
@@ -143,6 +145,7 @@ impl Settings {
             },
             lock_notes: kv.get("notifications.lock-screen").cloned().unwrap_or_else(|| "apps".to_owned()),
             popups: crate::osd::Config::parse(&kv),
+            nowplaying: crate::media::Config::parse(&kv),
             theme: kv.get("appearance.theme").cloned().unwrap_or_else(|| crate::theme::DEFAULT_ID.to_owned()),
         }
     }

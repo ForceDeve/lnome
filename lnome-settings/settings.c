@@ -386,6 +386,26 @@ static const Option OPTIONS[] = {
 	 "ms", "Holding a key", NULL},
 	{"keyboard", "repeat-rate", OPT_INT, "25", 1, 100, 1, "Repeat speed", NULL, "a second", "Holding a key", NULL},
 
+	// [nowplaying]: lnome-shell's (media.rs). The third place, the desktop, is a widget.
+	{"nowplaying", "pill", OPT_BOOL, "false", 0, 0, 0, "In the top bar",
+	 "A pill in the left corner; click it for the cover, buttons and the visualiser", NULL, "Where", "topbar.enabled"},
+	{"nowplaying", "menu", OPT_BOOL, "false", 0, 0, 0, "In the notification menu",
+	 "On its right side, while there's something to play", NULL, "Where", NULL},
+
+	{"nowplaying", "pill-artist", OPT_BOOL, "false", 0, 0, 0, "Artist", "After the song's name", NULL, "Pill", "nowplaying.pill"},
+	{"nowplaying", "pill-width", OPT_SCALE, "180", 60, 500, 10, "Longest name", "Longer ones are cut off", "px", "Pill", "nowplaying.pill"},
+	{"nowplaying", "pill-visualiser", OPT_BOOL, "false", 0, 0, 0, "Small visualiser", "Costs a little as long as something plays",
+	 NULL, "Pill", "nowplaying.pill=true&nowplaying.visualiser!=off"},
+	{"nowplaying", "pill-paused", OPT_BOOL, "true", 0, 0, 0, "Keep it when paused", NULL, NULL, "Pill", "nowplaying.pill"},
+
+	{"nowplaying", "visualiser", OPT_CHOICE, "bars", 0, 0, 0, "Visualiser",
+	 "Moves with what the computer plays; it listens only while you can see it, and never to the microphone", NULL, "Visualiser", NULL,
+	 "bars=Bars|mirror=Mirrored bars|dots=Dots|wave=Wave|off=Off"},
+	{"nowplaying", "visualiser-colour", OPT_CHOICE, "cover", 0, 0, 0, "Colour", "Also of the buttons", NULL, "Visualiser", NULL,
+	 "cover=From the cover|accent=Accent colour|text=Text colour"},
+	{"nowplaying", "visualiser-fps", OPT_CHOICE, "30", 0, 0, 0, "Frames a second", "60 is smoother and costs twice as much", NULL,
+	 "Visualiser", "nowplaying.visualiser!=off", "30=30|60=60"},
+
 	// [popups]: the small pop-ups are lnome-shell's (osd.rs); usb and "Windows that ask" lnome-dialogs'.
 	{"popups", "enabled", OPT_BOOL, "true", 0, 0, 0, "Small pop-ups",
 	 "A short look at what just changed. They never take clicks or the keyboard", NULL, "Small pop-ups", NULL},
@@ -471,6 +491,7 @@ const Page PAGES[] = {
 	{"dock", "Dock", "view-app-grid-symbolic"},
 	{"multitasking", "Multitasking", "view-grid-symbolic"},
 	{"topbar", "Top Bar", "preferences-system-time-symbolic"},
+	{"nowplaying", "Now Playing", "audio-x-generic-symbolic"},
 	{"popups", "Pop-ups", "preferences-system-notifications-symbolic"},
 	{"idle", "Lock & Idle", "system-lock-screen-symbolic"},
 	{"recording", "Screen Recording", "media-record-symbolic"},

@@ -732,6 +732,12 @@ static GtkWidget *options_page(const char *group) {
 	options_into(column, group);
 	if (!strcmp(group, "mouse"))
 		mouse_extras(column);
+	if (!strcmp(group, "nowplaying")) {
+		add_heading(column, "On the desktop");
+		GtkWidget *list = new_list();
+		gtk_list_box_append(GTK_LIST_BOX(list), make_row("Now playing widget", "In several styles and sizes", link_button("Widgets", "widgets")));
+		gtk_box_append(GTK_BOX(column), list);
+	}
 	return scroll;
 }
 
@@ -1889,6 +1895,8 @@ static const SidebarPage SIDEBAR[] = { // "System/Time & Language": a group in a
 	{"Desktop", "multitasking", "view-grid-symbolic", "workspaces hot corner alt tab overview tiling"},
 	{"Desktop", "dock", "view-app-grid-symbolic", "launcher"},
 	{"Desktop", "topbar", "preferences-system-time-symbolic", "panel clock status notifications"},
+	{"Desktop", "nowplaying", "audio-x-generic-symbolic", "music song player media spotify visualizer visualiser pill cover"},
+	{"Desktop", "widgets", "view-app-grid-symbolic", "desktop gadgets clock music now playing grid add"},
 	{"Desktop", "popups", "preferences-system-notifications-symbolic",
 		"osd volume brightness caps lock usb eject not responding keyring notification overlay"},
 	{"Desktop", "notifications", "preferences-system-notifications-symbolic", "do not disturb alerts sound lock screen"},
@@ -1974,6 +1982,7 @@ static void build_window(GtkApplication *gapp) {
 	add_page(GTK_STACK(stack), wallpaper_page(), "wallpaper", "Wallpaper");
 	for (size_t i = 0; i < N_PAGES; i++)
 		add_page(GTK_STACK(stack), options_page(PAGES[i].group), PAGES[i].group, PAGES[i].title);
+	add_page(GTK_STACK(stack), widgets_page(), "widgets", "Widgets");
 	add_page(GTK_STACK(stack), wifi_page(), "wifi", "Wi-Fi");
 	add_page(GTK_STACK(stack), bluetooth_page(), "bluetooth", "Bluetooth");
 	add_page(GTK_STACK(stack), sound_page(), "sound", "Sound");

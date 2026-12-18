@@ -1,0 +1,34 @@
+[Widget]
+Name=Now playing
+Description=The song, its cover, buttons and a visualiser
+Icon=audio-x-generic-symbolic
+Sizes=wide:4x2:Wide;small:2x2:Small;bar:4x1:Bar;large:4x4:Large;banner:6x2:Banner;
+Options=style;visualiser;colour;fps;buttons;progress;
+
+[Option style]
+Title=Style
+Choices=card:Card;cover:Full cover;record:Record;plain:Just text;bars:Just the visualiser;
+
+[Option visualiser]
+Title=Visualiser
+Subtitle=Moves with what the computer plays; listens only while it can be seen
+Choices=bars:Bars;mirror:Mirrored bars;dots:Dots;wave:Wave;ring:Ring;off:Off;
+
+[Option colour]
+Title=Colour
+Choices=cover:From the cover;accent:Accent colour;text:Text colour;
+Only=visualiser=bars,mirror,dots,wave,ring
+
+[Option fps]
+Title=Visualiser's frames a second
+Subtitle=60 is smoother and costs twice as much
+Choices=30:30;60:60;
+Only=visualiser=bars,mirror,dots,wave,ring
+
+[Option buttons]
+Title=Buttons
+Choices=always:Always;hover:Under the pointer;never:Never;
+
+[Option progress]
+Title=How far the song is
+Default=true

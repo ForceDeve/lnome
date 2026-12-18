@@ -14,6 +14,7 @@ mod greetd;
 mod icons;
 mod ipc;
 mod lock;
+mod media;
 mod menu;
 mod monitors;
 mod notify;
@@ -27,6 +28,7 @@ mod status;
 mod style;
 mod text;
 mod theme;
+mod widgets;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -61,7 +63,7 @@ use smithay_client_toolkit::{
     delegate_compositor, delegate_layer, delegate_output, delegate_pointer, delegate_registry, delegate_seat,
     delegate_keyboard, delegate_shm, delegate_xdg_popup, delegate_xdg_shell, registry_handlers,
 };
-use tiny_skia::Pixmap;
+use tiny_skia::{Pixmap, PixmapMut};
 use tracing::{debug, info, warn};
 
 use crate::appgrid::{AppGrid, Outcome, Prepared};
@@ -164,6 +166,19 @@ struct Shell {
     osd: osd::Osd,
     osd_timer: Option<RegistrationToken>,
     osd_seen: OsdSeen,
+    /// What's playing: the pill in the left corner, its panel, the notification menu's right side.
+    media: media::Media,
+    /// The top bar's last frame, for drawing only the pill's small visualiser again.
+    bar_still: Option<Pixmap>,
+    /// That visualiser's frame niri hasn't asked for the next of yet, since when.
+    bars_waiting: Option<Instant>,
+    /// Nobody can see the top bar (the screen is off or locked, a window is full screen): the small
+    /// visualiser waits.
+    bars_unseen: bool,
+    /// Once a second while a player is open: how far the song is.
+    media_clock: Option<RegistrationToken>,
+    /// The program that shows the desktop's widgets, while there are any.
+    widgets: widgets::Widgets,
 }
 
 /// What the small pop-ups compare new values with: the first value of anything isn't news.
@@ -240,6 +255,12 @@ fn main() -> anyhow::Result<()> {
     if args.get(1).map(String::as_str) == Some("--toggle-notifications") {
         let mut sock = std::os::unix::net::UnixStream::connect(control_socket_path())?;
         std::io::Write::write_all(&mut sock, b"toggle-notifications\n")?;
+        return Ok(());
+    }
+    // Client mode: open/close the now-playing pill's panel (tests, shortcuts).
+    if args.get(1).map(String::as_str) == Some("--toggle-player") {
+        let mut sock = std::os::unix::net::UnixStream::connect(control_socket_path())?;
+        std::io::Write::write_all(&mut sock, b"toggle-player\n")?;
         return Ok(());
     }
     // Client mode: ask the running shell to open/close the app grid (Super+D).
@@ -357,6 +378,8 @@ fn main() -> anyhow::Result<()> {
     // Notifications: lnome-notifyd's state, on a reader thread.
     let (notes_tx, notes_rx) = channel::channel::<Option<notify::Snapshot>>();
     let notes = notify::Notes::new(notify::spawn_client(notes_tx));
+    let (media_tx, media_rx) = channel::channel::<media::Event>();
+    let media = media::Media::new(media_tx, initial.nowplaying.clone());
     let status_layer = status_layer(&layer_shell, &compositor, &qh, None, reserve_top(&initial));
 
     let pool = SlotPool::new((dock.thickness() * 1080 * 4) as usize, &shm)?;
@@ -447,7 +470,21 @@ fn main() -> anyhow::Result<()> {
         osd: osd::Osd::new(),
         osd_timer: None,
         osd_seen: OsdSeen::default(),
+        media,
+        bar_still: None,
+        bars_waiting: None,
+        bars_unseen: false,
+        media_clock: None,
+        widgets: widgets::Widgets::default(),
     };
+    shell
+        .handle
+        .insert_source(media_rx, |event, _, shell: &mut Shell| {
+            if let channel::Event::Msg(event) = event {
+                shell.on_media(event);
+            }
+        })
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     shell
         .handle
         .insert_source(notes_rx, |event, _, shell: &mut Shell| {
@@ -459,6 +496,7 @@ fn main() -> anyhow::Result<()> {
     shell.dock.show_dots = initial.dock_running_dots;
     shell.quick.set_nightlight(initial.nightlight);
     shell.status.cfg = initial;
+    shell.media_settings();
     if !shell.autohide {
         shell.want_shown = true;
         shell.shown = 1.;
@@ -554,6 +592,7 @@ fn main() -> anyhow::Result<()> {
                             }
                         }
                         "toggle-quick" => shell.toggle_quick(None),
+                        "toggle-player" => shell.toggle_player(None),
                         "toggle-notifications" => {
                             let which = if shell.settings.notify_pill { status::Seg::Notify } else { status::Seg::Clock };
                             shell.toggle_center(None, which);
@@ -597,19 +636,23 @@ fn main() -> anyhow::Result<()> {
                     Generic::new(file, Interest::READ, Mode::Level),
                     |_, file, shell: &mut Shell| {
                         let mut buf = [0u8; 4096];
-                        let (mut monitors, mut settings) = (false, false);
+                        let (mut monitors, mut settings, mut widgets) = (false, false, false);
                         while let Ok(n) = std::io::Read::read(&mut &**file, &mut buf) {
                             if n == 0 {
                                 break;
                             }
                             monitors |= buf[..n].windows(12).any(|w| w == b"monitors.xml");
                             settings |= buf[..n].windows(12).any(|w| w == b"settings.ini");
+                            widgets |= buf[..n].windows(11).any(|w| w == b"widgets.ini");
                         }
                         if monitors {
                             shell.schedule_monitor_layout();
                         }
                         if settings {
                             shell.reload_settings();
+                        }
+                        if widgets {
+                            shell.update_widgets();
                         }
                         Ok(PostAction::Continue)
                     },
@@ -704,6 +747,13 @@ fn status_layer(
     layer
 }
 
+/// `r` (logical) of a surface is new.
+fn damage(surface: &wl_surface::WlSurface, scale: u32, r: tiny_skia::Rect) {
+    let (s, pad) = (scale as i32, 2);
+    let (x, y) = (r.left().floor() as i32 - pad, r.top().floor() as i32 - pad);
+    surface.damage_buffer(x * s, y * s, (r.width().ceil() as i32 + 2 * pad + 1) * s, (r.height().ceil() as i32 + 2 * pad + 1) * s);
+}
+
 /// `$XDG_RUNTIME_DIR/lnome-shell-<wayland display>.sock`
 fn control_socket_path() -> std::path::PathBuf {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| "/tmp".into());
@@ -770,6 +820,9 @@ impl Shell {
         self.pointer_pos = None;
         self.placed_on = name;
         self.placed = true;
+        self.bars_waiting = None;
+        self.bars_unseen = false;
+        self.update_widgets();
     }
 
     fn toggle_app_grid(&mut self) {
@@ -881,6 +934,7 @@ impl Shell {
             && self.status.pointer.is_none()
             && self.quick.open.is_none()
             && self.center.open.is_none()
+            && self.media.panel.open.is_none()
             && self.bar_covered()
     }
 
@@ -934,6 +988,9 @@ impl Shell {
             (self.bar_shown - step).max(target)
         };
         self.draw_status();
+        if self.bar_shown == target {
+            self.update_bars();
+        }
         if self.bar_shown != target && self.bar_anim.is_none() {
             self.bar_anim = self
                 .handle
@@ -980,6 +1037,7 @@ impl Shell {
             self.layer.commit();
         }
         self.status.cfg = new.clone();
+        self.media_settings();
         let autohide = dock_autohide(&new);
         if autohide != self.autohide {
             self.autohide = autohide;
@@ -1089,6 +1147,7 @@ impl Shell {
             self.center.close();
             self.center_gone();
         }
+        self.player_gone();
         self.menu = None;
         let (Some(seat), Ok(positioner), Some(pill)) =
             (self.wl_seat.clone(), XdgPositioner::new(&self.xdg_shell), self.status.status_pill())
@@ -1178,6 +1237,10 @@ impl Shell {
             }
             notify::NoteAct::Close => {
                 self.center.close();
+                self.draw_center();
+            }
+            notify::NoteAct::Media(btn, at) => {
+                self.media.press(btn, at);
                 self.draw_center();
             }
         }
@@ -1464,13 +1527,15 @@ impl Shell {
             self.quick.close();
             self.quick_gone();
         }
+        self.player_gone();
         self.menu = None;
         let (Some(seat), Ok(positioner), Some(pill)) =
             (self.wl_seat.clone(), XdgPositioner::new(&self.xdg_shell), self.status.pill_of(which))
         else {
             return;
         };
-        let (w, h) = notify::Center::popup_size(pill.width());
+        let wide = self.settings.nowplaying.menu && self.media.track.is_some();
+        let (w, h) = notify::Center::popup_size(pill.width(), wide);
         positioner.set_size(w, h);
         // Centred on the pill, its top on the pill's: the pill is the panel's header.
         positioner.set_anchor_rect(pill.left().round() as i32, pill.top().round() as i32, pill.width().round().max(1.) as i32, 1);
@@ -1489,7 +1554,8 @@ impl Shell {
             popup.xdg_popup().grab(&seat, serial);
         }
         popup.wl_surface().commit();
-        self.center.begin(popup, pill.width(), which, self.notes.dnd == Some(true));
+        self.center.begin(popup, pill.width(), which, self.notes.dnd == Some(true), wide);
+        self.run_media_clock();
         // Opened: everything counts as seen, and the pop-ups go into it.
         if self.notes.badge().unread > 0 {
             self.notes.send("read");
@@ -1501,6 +1567,7 @@ impl Shell {
     fn center_gone(&mut self) {
         self.update_bar_later();
         self.center.destroyed();
+        self.update_bars();
         if !self.quick.is_open() {
             self.status_layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             self.status_layer.commit();
@@ -1523,13 +1590,16 @@ impl Shell {
         }
         let which = open.which;
         let header = self.status.render_pill(which, scale);
-        let Some((pm, panel)) = self.center.draw(&self.notes, &mut self.note_icons, scale, header) else { return };
+        let Some((pm, panel)) = self.center.draw(&self.notes, &mut self.note_icons, scale, header, &self.media) else { return };
         let (pw, ph) = (pm.width() as i32, pm.height() as i32);
         let Ok((buffer, canvas)) = self.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Abgr8888) else {
             return;
         };
         canvas[..pm.data().len()].copy_from_slice(pm.data());
         let Some(open) = &mut self.center.open else { return };
+        if let (Some(r), Some(mut c)) = (open.bars, PixmapMut::from_bytes(&mut canvas[..pm.data().len()], pm.width(), pm.height())) {
+            self.media.bars_into(&mut c, scale as f32, r);
+        }
         let surface = open.popup.wl_surface().clone();
         if let Ok(region) = Region::new(&self.compositor) {
             region.add(panel.left() as i32, panel.top() as i32, panel.width().ceil() as i32, panel.height().ceil() as i32);
@@ -1560,6 +1630,7 @@ impl Shell {
             self.center_gone();
         } else if animating || dirty {
             self.draw_center();
+            self.update_bars();
         }
     }
 
@@ -1696,6 +1767,8 @@ impl Shell {
         let s = self.scale;
         let (w, h) = (self.status_width, status::STRIP_H);
         let Some(mut pm) = Pixmap::new(w * s, h * s) else { return };
+        self.status.media = self.media.pill().cloned();
+        self.status.media_open = self.media.panel.open.as_ref().is_some_and(|o| o.frame_pending || o.still.is_some());
         self.status.draw(&mut pm, s, w);
         // Sliding up out of view (`update_bar`): the strip moves up by whole pixels.
         if self.bar_shown < 1. {
@@ -1710,12 +1783,18 @@ impl Shell {
         }
         let (pw, ph) = (pm.width(), pm.height());
         let Ok((buffer, canvas)) =
-            self.pool.create_buffer(pw as i32, ph as i32, pw as i32 * 4, wl_shm::Format::Argb8888)
+            self.pool.create_buffer(pw as i32, ph as i32, pw as i32 * 4, wl_shm::Format::Abgr8888)
         else {
             return;
         };
-        for (dst, src) in canvas.chunks_exact_mut(4).zip(pm.data().chunks_exact(4)) {
-            dst.copy_from_slice(&[src[2], src[1], src[0], src[3]]);
+        let len = pm.data().len();
+        canvas[..len].copy_from_slice(pm.data());
+        self.bar_still = None;
+        if let Some(r) = self.status.media_bars.filter(|_| self.bar_shown >= 1.) {
+            if let Some(mut c) = PixmapMut::from_bytes(&mut canvas[..len], pw, ph) {
+                self.media.small_bars_into(&mut c, s as f32, r);
+            }
+            self.bar_still = Some(pm);
         }
         let surface = self.status_layer.wl_surface();
         // Only the pills take input; clicks elsewhere on the strip go through. Hidden over a window:
@@ -1737,6 +1816,272 @@ impl Shell {
         surface.damage_buffer(0, 0, pw as i32, ph as i32);
         let _ = buffer.attach_to(surface);
         self.status_layer.commit();
+        self.update_bars(); // the pill may have come or gone
+    }
+
+    // ---- what's playing ----
+
+    fn media_settings(&mut self) {
+        let cfg = &self.settings.nowplaying;
+        let on = (cfg.pill && self.settings.topbar) || cfg.menu;
+        self.media.cfg = cfg.clone();
+        self.media.run(on);
+        if !on {
+            self.player_gone();
+        }
+        self.media.set_bars(false); // at the new rate, if it's wanted
+        self.update_bars();
+    }
+
+    fn on_media(&mut self, event: media::Event) {
+        if !self.media.running() {
+            return; // turned off just now
+        }
+        match event {
+            media::Event::Track(track) => {
+                self.media.track = track;
+                self.draw_status();
+                self.draw_player();
+                if self.center.open.as_ref().is_some_and(|o| o.wide) {
+                    self.draw_center();
+                }
+                self.update_bar();
+                self.update_bars();
+            }
+            media::Event::Bars(bars) => {
+                self.media.bars = bars;
+                self.draw_bars();
+            }
+        }
+    }
+
+    /// Whether the pill's own small visualiser is on the screen.
+    fn small_bars(&self) -> bool {
+        self.status.media_bars.is_some() && self.bar_want && self.bar_shown >= 1. && !self.bars_unseen
+    }
+
+    /// The visualiser runs only while something plays and it can be seen.
+    fn update_bars(&mut self) {
+        let shown = self.small_bars()
+            || self.media.panel.is_shown()
+            || (self.center.is_shown() && self.center.open.as_ref().is_some_and(|o| o.wide));
+        let on = shown && self.media.playing();
+        self.media.set_bars(on);
+    }
+
+    /// The visualisers again, over the last frame of what they're in.
+    fn draw_bars(&mut self) {
+        let s = self.scale;
+        let open = &self.media.panel.open;
+        let panel = open.as_ref().and_then(|o| Some((o.popup.wl_surface().clone(), o.still.as_ref()?, o.bars?, o.frame_pending)));
+        let open = &self.center.open;
+        let center = open.as_ref().and_then(|o| Some((o.popup.wl_surface().clone(), o.still.as_ref()?, o.bars?, o.frame_pending)));
+        for (surface, still, r, pending) in [panel, center].into_iter().flatten() {
+            if pending {
+                continue; // a whole new one is on its way
+            }
+            let (w, h) = (still.width(), still.height());
+            let Ok((buffer, canvas)) = self.pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Abgr8888) else {
+                continue;
+            };
+            let canvas = &mut canvas[..still.data().len()];
+            canvas.copy_from_slice(still.data());
+            if let Some(mut c) = PixmapMut::from_bytes(canvas, w, h) {
+                self.media.bars_into(&mut c, s as f32, r);
+            }
+            damage(&surface, s, r);
+            let _ = buffer.attach_to(&surface);
+            surface.commit();
+        }
+        if self.small_bars() {
+            self.draw_small_bars();
+        }
+    }
+
+    fn draw_small_bars(&mut self) {
+        if self.bars_waiting.is_some() {
+            return;
+        }
+        let s = self.scale;
+        let (Some(still), Some(r)) = (&self.bar_still, self.status.media_bars) else { return };
+        let (w, h) = (still.width(), still.height());
+        let Ok((buffer, canvas)) = self.pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Abgr8888) else {
+            return;
+        };
+        let canvas = &mut canvas[..still.data().len()];
+        canvas.copy_from_slice(still.data());
+        if let Some(mut c) = PixmapMut::from_bytes(canvas, w, h) {
+            self.media.small_bars_into(&mut c, s as f32, r);
+        }
+        let surface = self.status_layer.wl_surface().clone();
+        damage(&surface, s, r);
+        surface.frame(&self.qh, surface.clone());
+        self.bars_waiting = Some(Instant::now());
+        let _ = buffer.attach_to(&surface);
+        surface.commit();
+    }
+
+    /// niri wants the top bar's next frame. It asks at once while the bar can be seen, about once a
+    /// second when it can't (and for nothing while the screen is off).
+    fn bars_frame(&mut self) {
+        let Some(since) = self.bars_waiting.take() else { return };
+        let unseen = since.elapsed() > Duration::from_millis(400);
+        if unseen != self.bars_unseen {
+            self.bars_unseen = unseen;
+            self.update_bars();
+        }
+        if unseen {
+            self.draw_small_bars(); // how fast this one is asked after tells whether it's seen again
+        }
+    }
+
+    fn toggle_player(&mut self, serial: Option<u32>) {
+        if self.media.panel.open.is_some() {
+            self.media.panel.close();
+            self.draw_player();
+            return;
+        }
+        if self.quick.is_open() {
+            self.quick.close();
+            self.quick_gone();
+        }
+        if self.center.is_open() {
+            self.center_gone();
+        }
+        self.menu = None;
+        let (Some(seat), Ok(positioner), Some(pill)) =
+            (self.wl_seat.clone(), XdgPositioner::new(&self.xdg_shell), self.status.pill_of(status::Seg::Media))
+        else {
+            return;
+        };
+        let (w, h) = media::Panel::size(pill.width(), self.media.cfg.look);
+        positioner.set_size(w, h);
+        // Its top left corner on the pill's: it grows out of it.
+        positioner.set_anchor_rect(pill.left().round() as i32, pill.top().round() as i32, pill.width().round().max(1.) as i32, 1);
+        positioner.set_anchor(xdg_positioner::Anchor::TopLeft);
+        positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+        positioner.set_constraint_adjustment(xdg_positioner::ConstraintAdjustment::SlideX);
+        self.status_layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        self.status_layer.commit();
+        let surface = self.compositor.create_surface(&self.qh);
+        let Ok(popup) = Popup::from_surface(None, &positioner, &self.qh, surface, &self.xdg_shell) else {
+            warn!("could not create the player's popup");
+            return;
+        };
+        self.status_layer.get_popup(popup.xdg_popup());
+        if let Some(serial) = serial {
+            popup.xdg_popup().grab(&seat, serial);
+        }
+        popup.wl_surface().commit();
+        self.media.panel.begin(popup, pill.width());
+        self.run_media_clock();
+        self.update_bars();
+    }
+
+    fn player_gone(&mut self) {
+        if self.media.panel.open.is_none() {
+            return;
+        }
+        self.update_bar_later();
+        self.media.panel.destroyed();
+        self.update_bars();
+        if !self.quick.is_open() && !self.center.is_open() {
+            self.status_layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            self.status_layer.commit();
+        }
+        self.draw_status();
+    }
+
+    fn draw_player(&mut self) {
+        if self.media.panel.open.is_some() && !self.bar_want {
+            self.set_bar(true);
+        }
+        let Some(open) = &mut self.media.panel.open else { return };
+        if !open.configured {
+            return;
+        }
+        if open.frame_pending {
+            open.dirty = true;
+            return;
+        }
+        let scale = self.scale;
+        let pill = self.status.render_media(scale);
+        let Some((pm, panel)) = self.media.draw_open(&mut self.note_icons, scale, pill) else { return };
+        let (pw, ph) = (pm.width() as i32, pm.height() as i32);
+        let Ok((buffer, canvas)) = self.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Abgr8888) else {
+            return;
+        };
+        let canvas = &mut canvas[..pm.data().len()];
+        canvas.copy_from_slice(pm.data());
+        let bars = self.media.panel.open.as_ref().and_then(|o| o.bars);
+        if let (Some(r), Some(mut c)) = (bars, PixmapMut::from_bytes(canvas, pm.width(), pm.height())) {
+            self.media.bars_into(&mut c, scale as f32, r);
+        }
+        let Some(open) = &mut self.media.panel.open else { return };
+        let surface = open.popup.wl_surface().clone();
+        if let Ok(region) = Region::new(&self.compositor) {
+            region.add(0, 0, panel.width().ceil() as i32, panel.height().ceil() as i32);
+            surface.set_input_region(Some(region.wl_region()));
+        }
+        surface.set_buffer_scale(scale as i32);
+        surface.damage_buffer(0, 0, pw, ph);
+        open.frame_pending = true;
+        open.dirty = false;
+        let epoch = self.media.panel.epoch();
+        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(16)), move |_, _, shell: &mut Shell| {
+            if shell.media.panel.epoch() == epoch {
+                shell.player_frame();
+            }
+            TimeoutAction::Drop
+        });
+        let _ = buffer.attach_to(&surface);
+        surface.commit();
+        if !self.status.media_open {
+            self.draw_status(); // without the pill, now that this is over it
+        }
+    }
+
+    fn player_frame(&mut self) {
+        let Some(open) = &mut self.media.panel.open else { return };
+        open.frame_pending = false;
+        let dirty = open.dirty;
+        let animating = self.media.panel.animating();
+        if animating && self.media.panel.tick() {
+            self.player_gone();
+        } else if animating || dirty {
+            self.draw_player();
+            self.update_bars();
+        }
+    }
+
+    /// How far the song is, every second while a player is open.
+    fn run_media_clock(&mut self) {
+        if self.media_clock.is_some() {
+            return;
+        }
+        let tick = |_: Instant, _: &mut (), shell: &mut Shell| {
+            let wide = shell.center.open.as_ref().is_some_and(|o| o.wide);
+            if shell.media.panel.open.is_none() && !wide {
+                shell.media_clock = None;
+                return TimeoutAction::Drop;
+            }
+            if shell.media.playing() {
+                shell.draw_player();
+                if wide {
+                    shell.draw_center();
+                }
+            }
+            TimeoutAction::ToDuration(Duration::from_secs(1))
+        };
+        self.media_clock = self.handle.insert_source(Timer::from_duration(Duration::from_secs(1)), tick).ok();
+    }
+
+    /// The desktop's widgets run only while there are any.
+    fn update_widgets(&mut self) {
+        if self.placed {
+            let output = self.placed_on.clone().or_else(|| self.bar_output.clone());
+            self.widgets.update(output.as_deref());
+        }
     }
 
     fn redraw_if_visible(&mut self) {
@@ -1844,6 +2189,13 @@ impl CompositorHandler for Shell {
                 return;
             }
         }
+        if surface == self.status_layer.wl_surface() {
+            self.bars_frame();
+            return;
+        }
+        if surface != self.layer.wl_surface() {
+            return;
+        }
         self.frame_pending = false;
         self.draw();
     }
@@ -1851,6 +2203,7 @@ impl CompositorHandler for Shell {
     fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, output: &wl_output::WlOutput) {
         if surface == self.status_layer.wl_surface() {
             self.bar_output = self.outputs.info(output).and_then(|i| i.name);
+            self.update_widgets();
             self.update_bar();
         }
     }
@@ -1993,6 +2346,16 @@ impl KeyboardHandler for Shell {
             self.note_act(act);
             return;
         }
+        if self.media.panel.is_shown() {
+            match event.keysym {
+                Keysym::Escape => self.toggle_player(None),
+                Keysym::space => self.media.press(media::Btn::Toggle, 0.),
+                Keysym::Left => self.media.press(media::Btn::Prev, 0.),
+                Keysym::Right => self.media.press(media::Btn::Next, 0.),
+                _ => {}
+            }
+            return;
+        }
         let Some(grid) = &mut self.app_grid else { return };
         let outcome = grid.key(event.keysym, event.utf8.as_deref());
         self.grid_outcome(outcome);
@@ -2089,6 +2452,35 @@ impl PointerHandler for Shell {
                 self.quick_act(act);
                 continue;
             }
+            if self.media.panel.open.as_ref().is_some_and(|o| &ev.surface == o.popup.wl_surface()) {
+                let (x, y) = ev.position;
+                let panel = &mut self.media.panel;
+                let redraw = match ev.kind {
+                    PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                        if let (PointerEventKind::Enter { .. }, Some(p)) = (&ev.kind, &self.pointer) {
+                            let _ = p.set_cursor(conn, CursorIcon::Default);
+                        }
+                        panel.motion(x, y)
+                    }
+                    PointerEventKind::Leave { .. } => panel.leave(),
+                    PointerEventKind::Press { button: BTN_LEFT, .. } => {
+                        panel.press(x, y);
+                        false
+                    }
+                    PointerEventKind::Release { button: BTN_LEFT, .. } => match panel.release(x, y) {
+                        Some((btn, at)) => {
+                            self.media.press(btn, at);
+                            true
+                        }
+                        None => false,
+                    },
+                    _ => false,
+                };
+                if redraw {
+                    self.draw_player();
+                }
+                continue;
+            }
             if self.center.open.as_ref().is_some_and(|o| &ev.surface == o.popup.wl_surface()) {
                 let (x, y) = ev.position;
                 let act = match ev.kind {
@@ -2155,6 +2547,12 @@ impl PointerHandler for Shell {
                     }
                     PointerEventKind::Press { button, serial, .. } => match hover {
                         Some(seg @ (status::Seg::Record | status::Seg::Share)) => self.status.click(seg, button),
+                        Some(status::Seg::Media) => match button {
+                            BTN_LEFT => self.toggle_player(Some(serial)),
+                            BTN_MIDDLE => self.media.press(media::Btn::Toggle, 0.),
+                            BTN_RIGHT => ipc::action(niri_ipc::Action::SpawnSh { command: "lnome-settings --page nowplaying".into() }),
+                            _ => {}
+                        },
                         Some(seg @ (status::Seg::Clock | status::Seg::Notify)) if button == BTN_LEFT => {
                             self.toggle_center(Some(serial), seg);
                         }
@@ -2265,6 +2663,13 @@ impl WindowHandler for Shell {
 
 impl PopupHandler for Shell {
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, popup: &Popup, _: PopupConfigure) {
+        if let Some(open) = &mut self.media.panel.open {
+            if open.popup.wl_surface() == popup.wl_surface() {
+                open.configured = true;
+                self.draw_player();
+                return;
+            }
+        }
         if let Some(open) = &mut self.center.open {
             if open.popup.wl_surface() == popup.wl_surface() {
                 open.configured = true;
@@ -2288,6 +2693,10 @@ impl PopupHandler for Shell {
     }
 
     fn done(&mut self, _: &Connection, _: &QueueHandle<Self>, popup: &Popup) {
+        if self.media.panel.open.as_ref().is_some_and(|o| o.popup.wl_surface() == popup.wl_surface()) {
+            self.player_gone();
+            return;
+        }
         if self.center.open.as_ref().is_some_and(|o| o.popup.wl_surface() == popup.wl_surface()) {
             self.center_gone();
             return;

@@ -29,6 +29,7 @@ use tracing::{debug, info};
 
 use crate::dock::{paint, rounded_rect};
 use crate::icons::IconCache;
+use crate::media;
 use crate::status::Seg;
 use crate::text;
 use crate::style;
@@ -58,6 +59,8 @@ const TOAST_OUT: f32 = 0.32;
 
 // The list panel.
 const PANEL_W: f32 = 400.;
+/// On both sides of what's playing.
+const SIDE_GAP: f32 = 20.;
 const PANEL_PAD: f32 = 12.;
 const HEADER_H: f32 = 28.;
 const TOP: f32 = HEADER_H + 12.;
@@ -391,6 +394,8 @@ pub enum NoteAct {
     /// Send a command, then close the list.
     SendClose(String),
     Close,
+    /// A button of the player on the right, and where along it.
+    Media(media::Btn, f32),
 }
 
 // ---- cards ---------------------------------------------------------------------------------------
@@ -1030,6 +1035,7 @@ enum Hit {
     Card(CardHit),
     Clear,
     Dnd,
+    Media(media::Btn),
 }
 
 pub struct CenterOpen {
@@ -1040,6 +1046,11 @@ pub struct CenterOpen {
     /// The pill it grows out of: its width, and which one (the clock or the bell).
     pill_w: f32,
     pub which: Seg,
+    /// What's playing is on its right side (media.rs), and whether the visualiser had a place to
+    /// draw in: that's drawn over `still`, the last frame without it.
+    pub wide: bool,
+    pub bars: Option<Rect>,
+    pub still: Option<Pixmap>,
 }
 
 pub struct Center {
@@ -1090,12 +1101,13 @@ impl Center {
         self.epoch
     }
 
-    pub fn popup_size(pill_w: f32) -> (i32, i32) {
+    pub fn popup_size(pill_w: f32, wide: bool) -> (i32, i32) {
         let h = TOP + TITLE_H + LIST_MAX + 10. + BOTTOM_H + PANEL_PAD;
-        (PANEL_W.max(pill_w).ceil() as i32, h.ceil() as i32)
+        let w = PANEL_W + if wide { SIDE_GAP + media::SIDE_W + SIDE_GAP } else { 0. };
+        (w.max(pill_w).ceil() as i32, h.ceil() as i32)
     }
 
-    pub fn begin(&mut self, popup: Popup, pill_w: f32, which: Seg, dnd: bool) {
+    pub fn begin(&mut self, popup: Popup, pill_w: f32, which: Seg, dnd: bool, wide: bool) {
         self.epoch += 1;
         self.open = Some(CenterOpen {
             popup,
@@ -1104,6 +1116,9 @@ impl Center {
             dirty: false,
             pill_w,
             which,
+            wide,
+            bars: None,
+            still: None,
         });
         self.open_p = 0.;
         self.open_target = 1.;
@@ -1170,16 +1185,23 @@ impl Center {
         icons: &mut IconCache,
         scale: u32,
         header: Option<Pixmap>,
+        player: &media::Media,
     ) -> Option<(Pixmap, Rect)> {
-        let pill_w = self.open.as_ref()?.pill_w;
+        let open = self.open.as_ref()?;
+        let (pill_w, wide) = (open.pill_w, open.wide);
         let s = scale as f32;
-        let (pw, ph) = Self::popup_size(pill_w);
+        let (pw, ph) = Self::popup_size(pill_w, wide);
         let (pw, ph) = (pw as f32, ph as f32);
+        // The notifications' part of it.
+        let lw = if wide { PANEL_W } else { pw };
         let mut pm = Pixmap::new((pw * s) as u32, (ph * s) as u32)?;
         let t = Transform::from_scale(s, s);
         let e = ease_out_cubic(self.open_p);
 
-        let full_h = self.body_height(notes, s, pw).min(ph);
+        let mut full_h = self.body_height(notes, s, lw).min(ph);
+        if wide {
+            full_h = full_h.max(TOP + media::side_height(player.cfg.look) + PANEL_PAD).min(ph);
+        }
         let pill = Rect::from_xywh((pw - pill_w) / 2., 0., pill_w, HEADER_H)?;
         let full = Rect::from_xywh(0., 0., pw, full_h)?;
         let panel = lerp_rect(pill, full, e);
@@ -1189,11 +1211,18 @@ impl Center {
         style::popup(&mut pm, t, full, panel, radius);
         self.hits.clear();
         let alpha = ((e - 0.35) / 0.65).clamp(0., 1.);
+        let mut bars = None;
         if e >= 1. {
-            self.draw_body(&mut pm, notes, icons, s, pw);
+            self.draw_body(&mut pm, notes, icons, s, lw, full_h);
+            if wide {
+                bars = self.draw_player(&mut pm, icons, player, s, full_h);
+            }
         } else if alpha > 0. {
             let mut body = Pixmap::new((pw * s) as u32, (ph * s) as u32)?;
-            self.draw_body(&mut body, notes, icons, s, pw);
+            self.draw_body(&mut body, notes, icons, s, lw, full_h);
+            if wide {
+                self.draw_player(&mut body, icons, player, s, full_h);
+            }
             if let Some(mut mask) = Mask::new(pm.width(), pm.height()) {
                 mask.fill_path(&path, FillRule::Winding, true, t);
                 let dy = ((1. - e) * -10. * s).round() as i32;
@@ -1230,7 +1259,28 @@ impl Center {
             let x = (pw - h.width() as f32 / s) / 2.;
             blit(&mut pm, &h, x, 0., s, 1.);
         }
+        if let Some(open) = &mut self.open {
+            open.bars = bars;
+            open.still = bars.map(|_| pm.clone());
+        }
         Some((pm, panel))
+    }
+
+    /// The right side: what's playing. Returns the visualiser's place.
+    fn draw_player(&mut self, pm: &mut Pixmap, icons: &mut IconCache, player: &media::Media, s: f32, full_h: f32) -> Option<Rect> {
+        let line = Rect::from_xywh(PANEL_W, TOP + 4., 1., full_h - TOP - PANEL_PAD - 8.)?;
+        pm.fill_rect(line, &paint(style::ink_tint(26)), Transform::from_scale(s, s), None);
+        // In the middle when the list is the taller one.
+        let h = media::side_height(player.cfg.look);
+        let y = TOP + ((full_h - TOP - PANEL_PAD - h) / 2.).max(0.);
+        let r = Rect::from_xywh(PANEL_W + SIDE_GAP, y, media::SIDE_W, h)?;
+        let hover = match self.hover {
+            Some(Hit::Media(b)) => Some(b),
+            _ => None,
+        };
+        let drawn = player.draw_side(pm, icons, s, r, hover);
+        self.hits.extend(drawn.hits.into_iter().map(|(r, b)| (r, Hit::Media(b))));
+        drawn.bars
     }
 
     fn cards_height(notes: &Notes, s: f32, w: f32) -> f32 {
@@ -1258,6 +1308,7 @@ impl Center {
         icons: &mut IconCache,
         s: f32,
         pw: f32,
+        full_h: f32,
     ) {
         let t = Transform::from_scale(s, s);
         let mut y = TOP;
@@ -1290,7 +1341,6 @@ impl Center {
                 blit(pm, &l.pixmap, (pw - l.width) / 2., y + 62., s, 1.);
             }
             self.max_scroll = 0.;
-            y += EMPTY_H;
         } else {
             let content = Self::cards_height(notes, s, w);
             let list_h = content.min(LIST_MAX);
@@ -1346,9 +1396,8 @@ impl Center {
                     );
                 }
             }
-            y += list_h;
         }
-        y += 10.;
+        y = full_h - PANEL_PAD - BOTTOM_H;
 
         // Do Not Disturb switch, Clear all.
         let row = Rect::from_xywh(PANEL_PAD, y, 200., BOTTOM_H).unwrap();
@@ -1485,6 +1534,10 @@ impl Center {
                 } else {
                     NoteAct::Send(format!("dismiss {id}"))
                 }
+            }
+            Some(Hit::Media(btn)) => {
+                let at = self.hits.iter().find(|(_, h)| *h == Hit::Media(btn)).map_or(0., |(r, _)| (x as f32 - r.left()) / r.width());
+                NoteAct::Media(btn, at)
             }
             None => NoteAct::None,
         }

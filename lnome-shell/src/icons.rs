@@ -275,6 +275,22 @@ fn builtin(name: &str) -> Option<&'static str> {
             r##"<path fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" "##,
             r##"d="M6.5 6 8.25 4.75v6.5"/></svg>"##
         )),
+        // The player's buttons (media.rs), which not every theme has.
+        "lnome-shuffle-symbolic" => Some(concat!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">"##,
+            r##"<path fill="none" stroke="#000" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" "##,
+            r##"d="M1.5 4.5h2c3.5 0 4.500 7 8 7h2.500M1.500 11.500h2c1.200 0 2-.8 2.700-1.900M8.800 6.400c.7-1.100 1.500-1.900 2.700-1.900H14M12 2.500l2 2-2 2M12 9.500l2 2-2 2"/></svg>"##
+        )),
+        "lnome-repeat-symbolic" => Some(concat!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">"##,
+            r##"<path fill="none" stroke="#000" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" "##,
+            r##"d="M2 7.500V6.500a2.500 2.500 0 0 1 2.500-2.500H13.500M11.500 2l2 2-2 2M14 8.500v1a2.500 2.500 0 0 1-2.500 2.500H2.500M4.500 14l-2-2 2-2"/></svg>"##
+        )),
+        "lnome-repeat-one-symbolic" => Some(concat!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">"##,
+            r##"<path fill="none" stroke="#000" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" "##,
+            r##"d="M2 7.500V6.500a2.500 2.500 0 0 1 2.500-2.500H13.500M11.500 2l2 2-2 2M14 8.500v1a2.500 2.500 0 0 1-2.500 2.500H2.500M4.500 14l-2-2 2-2M7.300 7.200l1-.7v3.200"/></svg>"##
+        )),
         _ => None,
     }
 }

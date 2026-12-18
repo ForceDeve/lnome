@@ -102,6 +102,21 @@ ninja -C "$TARGET/lnome-wallpaper"
 install -m755 "$TARGET/lnome-wallpaper/lnome-wallpaper" "$BIN/.lnome-wallpaper.new" && mv -f "$BIN/.lnome-wallpaper.new" "$BIN/lnome-wallpaper"
 mkdir -p "$(dirname "$BIN")/share/lnome" && install -m644 "$REPO/resources/hands.png" "$(dirname "$BIN")/share/lnome/"
 
+echo "==> lnome-media, lnome-widgets (C): what's playing, and widgets on the desktop"
+# Both run only when something uses them: the pill or the notification menu; a widget on the desktop.
+for p in lnome-media lnome-widgets; do
+    cmake -S "$REPO/$p" -B "$TARGET/$p" -G Ninja -DCMAKE_C_FLAGS="-march=native" >/dev/null
+    ninja -C "$TARGET/$p"
+    install -m755 "$TARGET/$p/$p" "$BIN/.$p.new" && mv -f "$BIN/.$p.new" "$BIN/$p"
+done
+# The widgets that come with lnome (built above, with the packages).
+WIDGETS="$PREFIX/lib/lnome/widgets"
+mkdir -p "$WIDGETS"
+for f in "$TARGET"/lnome-packages/widgets/*.so "$TARGET"/lnome-packages/widgets/*.widget; do
+    n=$(basename "$f")
+    install -m644 "$f" "$WIDGETS/.$n.new" && mv -f "$WIDGETS/.$n.new" "$WIDGETS/$n"
+done
+
 echo "==> systemd user units in $UNITS"
 install -m644 "$REPO/resources/lnome.service" "$REPO/resources/lnome-shutdown.target" \
     "$REPO/resources/lnome-portal.service" "$UNITS/"

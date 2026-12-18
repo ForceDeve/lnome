@@ -1,5 +1,6 @@
-# Optional parts of lnome, each a Debian package of its own. They add a page to lnome Settings
-# (lnome-settings/page.h); installing or removing one shows or hides its page right away.
+# Optional parts of lnome, each a Debian package of its own. Some add a page to lnome Settings
+# (lnome-settings/page.h), some a widget for the desktop (lnome-widgets/widget.h); installing or removing
+# one shows or hides it right away.
 #
 #   cmake -S lnome-packages -B target/lnome-packages -G Ninja && ninja -C target/lnome-packages
 #   (cd target/lnome-packages && cpack)      # → lnome-<name>_<version>_<arch>.deb
@@ -53,6 +54,37 @@ endfunction()
 
 lnome_package(tablet SOURCES tablet/tablet.c SUMMARY "Drawing tablets for lnome
  Adds a Drawing Tablet page to lnome Settings.")
+
+# lnome_widget(<type> SOURCES <file>… SUMMARY <text> [LIBS <imported targets>] [DEPENDS <Debian packages>])
+#   → widget-<type>/<type>.widget and <type>.so in lib/lnome/widgets, in the package lnome-widget-<type>
+pkg_check_modules(WIDGET REQUIRED IMPORTED_TARGET gio-2.0 gmodule-no-export-2.0 cairo)
+pkg_check_modules(MEDIA REQUIRED IMPORTED_TARGET gio-unix-2.0 gdk-pixbuf-2.0 libpipewire-0.3)
+function(lnome_widget type)
+	cmake_parse_arguments(P "" "SUMMARY;DEPENDS" "SOURCES;LIBS" ${ARGN})
+	set(name widget-${type})
+	add_library(${name} MODULE ${P_SOURCES})
+	set_target_properties(${name} PROPERTIES PREFIX "" OUTPUT_NAME ${type} LIBRARY_OUTPUT_DIRECTORY widgets C_VISIBILITY_PRESET hidden)
+	target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../lnome-widgets ${CMAKE_CURRENT_SOURCE_DIR}/../lnome-common)
+	target_compile_options(${name} PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -fcx-limited-range)
+	target_link_libraries(${name} PRIVATE PkgConfig::WIDGET ${P_LIBS} m)
+	configure_file(${name}/${type}.widget widgets/${type}.widget COPYONLY)
+	install(TARGETS ${name} LIBRARY DESTINATION lib/lnome/widgets COMPONENT ${name})
+	install(FILES ${name}/${type}.widget DESTINATION lib/lnome/widgets COMPONENT ${name})
+	string(TOUPPER ${name} upper)
+	set(depends "libcairo2, libglib2.0-0")
+	if(P_DEPENDS)
+		string(APPEND depends ", ${P_DEPENDS}")
+	endif()
+	set(CPACK_DEBIAN_${upper}_PACKAGE_NAME lnome-${name} PARENT_SCOPE)
+	set(CPACK_DEBIAN_${upper}_PACKAGE_DEPENDS "${depends}" PARENT_SCOPE)
+	set(CPACK_COMPONENT_${upper}_DESCRIPTION "${P_SUMMARY}" PARENT_SCOPE)
+endfunction()
+
+lnome_widget(clock SOURCES widget-clock/clock.c SUMMARY "Clock widget for lnome's desktop")
+lnome_widget(nowplaying SOURCES widget-nowplaying/nowplaying.c ../lnome-common/media.c ../lnome-common/spectrum.c
+	LIBS PkgConfig::MEDIA DEPENDS "libpipewire-0.3-0, libgdk-pixbuf-2.0-0, curl"
+	SUMMARY "Now-playing widget for lnome's desktop
+ The song, its cover, buttons and a visualiser.")
 
 get_cmake_property(CPACK_COMPONENTS_ALL COMPONENTS)
 set(CPACK_COMPONENTS_GROUPING ONE_PER_GROUP)

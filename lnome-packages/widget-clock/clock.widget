@@ -1,0 +1,28 @@
+[Widget]
+Name=Clock
+Description=The time and the date
+Icon=preferences-system-time-symbolic
+Sizes=small:2x2:Small;wide:4x2:Wide;bar:4x1:Bar;
+Options=style;background;seconds;h12;date;
+
+[Option style]
+Title=Style
+Choices=digital:Digits;hands:Hands;
+
+[Option background]
+Title=Background
+Choices=card:Card;none:None;
+
+[Option seconds]
+Title=Seconds
+Subtitle=Draws it every second
+Default=false
+
+[Option h12]
+Title=12-hour time
+Default=false
+Only=style=digital
+
+[Option date]
+Title=Date
+Default=true

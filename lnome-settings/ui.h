@@ -58,6 +58,9 @@ Dialog dialog_new(const char *title, const char *text);
 GtkWidget *dialog_field(Dialog *d, const char *label, GtkWidget *control); // returns the line
 GtkWidget *dialog_button(Dialog *d, const char *label, const char *css_class, GCallback cb, gpointer data); // no cb: closes
 
+// desktop-widgets.c
+GtkWidget *widgets_page(void);
+
 // power.c
 GtkWidget *power_page(void);
 

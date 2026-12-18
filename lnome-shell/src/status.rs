@@ -25,6 +25,9 @@ const MARGIN_R: f32 = 8.;
 const SEG_GAP: f32 = 14.;
 const ICON: f32 = 16.;
 const FONT: f32 = 13.;
+/// The song's pill: where its name starts, and its small visualiser's width.
+const MEDIA_TEXT_X: f32 = 33.;
+const MEDIA_BARS_W: f32 = 34.;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Seg {
@@ -42,6 +45,8 @@ pub enum Seg {
     Record,
     /// Left of the clock while an app captures the screen (screen sharing). Click: stop it.
     Share,
+    /// What's playing, in the left corner (media.rs).
+    Media,
     /// First in the status pill while Caffeine is on (a cup). Right click: turn it off.
     Caffeine,
 }
@@ -107,6 +112,11 @@ pub struct Status {
     recording_since: Option<std::time::Instant>,
     /// Caffeine is on (caffeine.rs): a cup first in the status pill.
     pub caffeine: Level,
+    /// The song in the left corner's pill (`None`: no pill), and where its visualiser goes.
+    pub media: Option<crate::media::Track>,
+    pub media_bars: Option<Rect>,
+    /// Its panel is open, in its place: the pill isn't drawn under it.
+    pub media_open: bool,
 }
 
 impl Status {
@@ -132,6 +142,9 @@ impl Status {
             recording_since: None,
             caffeine: crate::caffeine::level(),
             pointer: None,
+            media: None,
+            media_bars: None,
+            media_open: false,
         }
     }
 
@@ -253,7 +266,7 @@ impl Status {
 
     /// The pills' outlines, for the input region.
     pub fn pill_rects(&self) -> Vec<Rect> {
-        let centre = |s: &Seg| matches!(s, Seg::Clock | Seg::Notify | Seg::Record | Seg::Share);
+        let centre = |s: &Seg| matches!(s, Seg::Clock | Seg::Notify | Seg::Record | Seg::Share | Seg::Media);
         let mut out: Vec<(Rect, bool)> = Vec::new();
         for (r, s) in &self.segs {
             // Segments of the status pill share one outline; the clock and the bell are their own.
@@ -350,6 +363,50 @@ impl Status {
         }
     }
 
+    /// The song: a tiny cover and its name (media.rs draws the panel it grows into).
+    fn draw_media(&mut self, pm: &mut Pixmap, s: f32, track: &crate::media::Track, room: f32) {
+        let bars = self.cfg.nowplaying.pill_bars && self.cfg.nowplaying.look != crate::media::Look::Off;
+        let Some(text) = self.media_text(s, track, room) else { return };
+        let w = MEDIA_TEXT_X + text.width + if bars { 8. + MEDIA_BARS_W } else { 0. } + PILL_PAD;
+        let rect = Rect::from_xywh(MARGIN_R, PILL_Y, w, PILL_H).unwrap();
+        self.segs.push((rect, Seg::Media));
+        if self.media_open {
+            return;
+        }
+        self.pill(pm, Transform::from_scale(s, s), rect, self.hover == Some(Seg::Media));
+        let side = crate::media::PILL_ART;
+        let art = Rect::from_xywh(MARGIN_R + crate::media::PILL_ART_X, PILL_Y + (PILL_H - side) / 2., side, side).unwrap();
+        crate::media::draw_art(pm, track, &mut self.icons, s, art, 5., 1.);
+        let opacity = if track.playing { 1. } else { 0.55 };
+        let p = PixmapPaint { opacity, ..Default::default() };
+        let (tx, ty) = (MARGIN_R + MEDIA_TEXT_X, PILL_Y + (PILL_H - text.height) / 2.);
+        pm.draw_pixmap((tx * s).round() as i32, (ty * s).round() as i32, text.pixmap.as_ref(), &p, Transform::identity(), None);
+        if bars {
+            self.media_bars = Rect::from_xywh(tx + text.width + 8., PILL_Y + 7., MEDIA_BARS_W, PILL_H - 14.);
+        }
+    }
+
+    fn media_text(&self, s: f32, track: &crate::media::Track, room: f32) -> Option<Rc<text::Line>> {
+        let cfg = &self.cfg.nowplaying;
+        let name = if cfg.pill_artist && !track.artist.is_empty() {
+            format!("{} · {}", track.title, track.artist)
+        } else {
+            track.title.clone()
+        };
+        let extra = MEDIA_TEXT_X + PILL_PAD + if cfg.pill_bars { 8. + MEDIA_BARS_W } else { 0. };
+        crate::media::fit(&name, FONT, style::ink(), false, s, cfg.pill_width.min(room - extra).max(40.))
+    }
+
+    /// The song's pill without its background and cover, for the panel growing out of it.
+    pub fn render_media(&self, scale: u32) -> Option<Pixmap> {
+        let s = scale as f32;
+        let pill = self.pill_of(Seg::Media)?;
+        let text = self.media_text(s, self.media.as_ref()?, f32::MAX)?;
+        let mut pm = Pixmap::new((pill.width() * s).ceil() as u32, (PILL_H * s).ceil() as u32)?;
+        blit(&mut pm, &text.pixmap, MEDIA_TEXT_X, (PILL_H - text.height) / 2., s);
+        Some(pm)
+    }
+
     fn record_label(&self, s: f32) -> Option<Rc<text::Line>> {
         let secs = self.recording_since?.elapsed().as_secs();
         let t = if secs >= 3600 {
@@ -424,7 +481,7 @@ impl Status {
             }),
             (Seg::Battery, _) => spawn("lnome-settings --page power"),
             (Seg::Cpu | Seg::Ram | Seg::Disk, _) => spawn("gnome-system-monitor"),
-            (Seg::Clock | Seg::Notify, _) => {} // the notification list (main.rs)
+            (Seg::Clock | Seg::Notify | Seg::Media, _) => {} // their panels (main.rs)
             (Seg::Record, _) => spawn("lnome-recorder --stop"),
             (Seg::Caffeine, _) => {
                 self.caffeine = Level::Off;
@@ -476,6 +533,7 @@ impl Status {
         let t = Transform::from_scale(s, s);
         self.segs.clear();
         self.pill_rect = None;
+        self.media_bars = None;
         if !self.cfg.topbar {
             return;
         }
@@ -490,6 +548,12 @@ impl Status {
         };
         // Recording and screen sharing: left of the clock, so it stays centred.
         let mut lx = x - 8.;
+        if let Some(track) = self.media.take() {
+            // Never into the clock, nor what may come up left of it.
+            let room = if x > 0. { x - 8. - 90. } else { width as f32 / 2. };
+            self.draw_media(pm, s, &track, room);
+            self.media = Some(track);
+        }
         if let Some(w) = self.record_width(s) {
             lx -= w;
             let rect = Rect::from_xywh(lx, PILL_Y, w, PILL_H).unwrap();
