@@ -45,6 +45,14 @@ uniform vec4 g4; // ASCII: cell w, h; grid origin x, y
 uniform vec4 g5; // ASCII: flags (1 tinted, 2 palette colours), fixed colour rgb (0 = own)
 uniform vec4 g6; // ASCII: columns, rows; dither spread (0..255)
 
+// lnome: ASCII and dithered are worked out once per character or block, only when the wallpaper
+// sends a new frame, into a small texture (render_helpers/gen_cells.rs, the CELL_PASS build of
+// this file); on screen they're then just looked up.
+uniform sampler2D cells;
+uniform float cells_on;   // 0 = work it out here, 1 = ASCII keys (rgb5 / 31, glyph / 255), 2 = dithered colours
+uniform vec2 cells_size;  // that texture's size in texels
+uniform float cells_base; // dithered: texel of block 0 (blocks move a little with the drift)
+
 vec4 texel(vec2 t) {
     return texture2D(tex, (t + 0.5) / tex_size);
 }
@@ -124,7 +132,7 @@ float fbm(vec2 p) {
 }
 
 // Scattered twinkling stars, `density` 1 = normal. q in screen px.
-float stars(vec2 q, float density) {
+float stars_px(vec2 q, float density) {
     vec2 c = floor(q / 7.0);
     float h = hash2(c + 0.37);
     if (h > density * 0.035)
@@ -133,6 +141,28 @@ float stars(vec2 q, float density) {
     float d = length(q - c * 7.0 - o);
     float tw = 0.75 + 0.25 * sin(g0.y * (0.8 + h * 20.0) + h * 300.0);
     return exp(-d * d * 0.9) * (0.25 + 0.75 * hash2(c + 5.1)) * tw;
+}
+
+// ASCII: a star is much smaller than a character and would fall between the points the scene
+// is worked out at, so a character shows the brightest star inside it. q = its centre.
+float stars(vec2 q, float density) {
+    if (g0.w < 1.5)
+        return stars_px(q, density);
+    float best = 0.0;
+    vec2 c0 = floor((q - 0.5 * g4.xy) / 7.0);
+    for (int j = 0; j < 8; j++) {
+        for (int i = 0; i < 8; i++) {
+            vec2 c = c0 + vec2(float(i), float(j));
+            if (c.x * 7.0 > q.x + 0.5 * g4.x || c.y * 7.0 > q.y + 0.5 * g4.y)
+                continue;
+            float h = hash2(c + 0.37);
+            if (h > density * 0.035)
+                continue;
+            float tw = 0.75 + 0.25 * sin(g0.y * (0.8 + h * 20.0) + h * 300.0);
+            best = max(best, (0.25 + 0.75 * hash2(c + 5.1)) * tw);
+        }
+    }
+    return best;
 }
 
 // Black hole disk texture at angle a (0..1) and radius r: streaks, rings, and big bright clumps
@@ -273,7 +303,8 @@ vec3 gen_starfield(vec2 q) {
         if (h < 0.35 * g2.z) {
             vec2 o = (vec2(hash2(id + 3.1), hash2(id + 7.7)) - 0.5) * 0.7;
             float d = length(gv - o) / scale * elem_size.y; // in px
-            float size = mix(0.9, 3.2, depth);
+            // ASCII: at least half a character, or it falls between the characters.
+            float size = max(mix(0.9, 3.2, depth), g0.w > 1.5 ? 0.5 * g4.y : 0.0);
             float b = fade * (1.4 * exp(-d * d / (size * size)) + 0.25 * exp(-d / (size * 2.5)));
             vec3 tint = mix(vec3(0.75, 0.85, 1.0), vec3(1.0, 0.85, 0.7), hash2(id + 1.9));
             col += tint * b;
@@ -743,21 +774,32 @@ vec3 generated() {
     } else if (g0.w > 0.5) {
         at = (b + 0.5) * k;
     }
-    vec3 col = generate(at);
+    if (cells_on > 1.5)
+        return texture2D(cells, (b + cells_base + 0.5) / cells_size).rgb;
+    vec3 col;
+    float gi = 0.0;
+    if (cells_on > 0.5) {
+        vec4 key = texture2D(cells, (c + 0.5) / cells_size);
+        gi = floor(key.a * 255.0 + 0.5);
+        col = floor(key.rgb * 31.0 + 0.5) / 31.0;
+    } else {
+        col = generate(at);
+        if (g0.w > 1.5) {
+            col = clamp(col, 0.0, 1.0);
+            if (g5.x > 1.5 && g3.z > 0.5)
+                col = nearest(col);
+            // Generated scenes are mostly dark: a brightness curve that lifts the dim parts, so
+            // they get real characters instead of the faintest ones.
+            gi = min(floor(pow(luma3(col), 0.55) * g3.w), g3.w - 1.0);
+        }
+    }
 
     if (g0.w > 1.5) {
-        col = clamp(col, 0.0, 1.0);
-        float flags = g5.x;
-        if (flags > 1.5 && g3.z > 0.5)
-            col = nearest(col);
-        // Generated scenes are mostly dark: a brightness curve that lifts the dim parts, so
-        // they get real characters instead of the faintest ones.
-        float gi = min(floor(pow(luma3(col), 0.55) * g3.w), g3.w - 1.0);
         vec2 ip = pp - c * g4.xy;
         float cov = texel(vec2(gi * g4.x + ip.x, 1.0 + grid.y + ip.y)).r;
         vec3 fg;
         vec3 bg = vec3(0.0);
-        bool tint_bg = mod(flags, 2.0) > 0.5;
+        bool tint_bg = mod(g5.x, 2.0) > 0.5;
         if (g5.y + g5.z + g5.w > 0.0) {
             fg = g5.yzw;
             if (tint_bg)
@@ -781,6 +823,52 @@ vec3 generated() {
 }
 #endif
 
+#if defined(CELL_PASS)
+// One texel per character (ASCII) or block (dithered), rendered by gen_cells.rs. ASCII chooses
+// the character like a text terminal would (lnome-wallpaper/cells.c, text_grid_update): a
+// brightness level, held back by the steadiness so edges don't flicker, never held when the
+// cell goes dark.
+uniform sampler2D prev; // last frame's keys
+uniform float fresh;    // 1 = there's no last frame
+uniform float steady;   // 0..0.5 of a level
+
+void main() {
+    vec2 c = floor(gl_FragCoord.xy);
+    bool ascii = g0.w > 1.5;
+    float k = max(g3.x, 1.0);
+    vec2 b = c - cells_base;
+    vec3 col = clamp(generate(ascii ? g4.zw + (c + 0.5) * g4.xy : (b + 0.5) * k), 0.0, 1.0);
+    if (!ascii) {
+        if (g3.y > 6.0)
+            col += (bayer8(b) - 0.5) * g6.z / 255.0;
+        else if (g3.y > 2.0)
+            col += (bayer4(b) - 0.5) * g6.z / 255.0;
+        gl_FragColor = vec4(nearest(clamp(col, 0.0, 1.0)), 1.0);
+        return;
+    }
+    vec3 c8 = floor(col * 255.0 + 0.5);
+    if (g5.x > 1.5 && g3.z > 0.5)
+        c8 = floor(nearest(c8 / 255.0) * 255.0 + 0.5);
+    float n = g3.w;
+    float v = pow(floor(dot(c8, vec3(54.0, 183.0, 19.0)) / 64.0) / 1020.0, 0.55) * n;
+    float gi = min(floor(v), n - 1.0);
+    vec3 c5 = floor(c8 / 8.0);
+    bool dark = gi < 0.5 || c5.r + c5.g + c5.b < 0.5;
+    if (fresh < 0.5 && !dark && steady > 0.0) {
+        vec4 old = texture2D(prev, (c + 0.5) / cells_size);
+        float ogi = floor(old.a * 255.0 + 0.5);
+        vec3 o5 = floor(old.rgb * 31.0 + 0.5);
+        if (ogi != gi && abs(v - (ogi + 0.5)) < 0.5 + steady)
+            gi = ogi;
+        vec3 d = abs(c5 - o5);
+        if (max(d.r, max(d.g, d.b)) < 1.5)
+            c5 = o5; // the same colour, give or take a step
+    }
+    if (g5.y + g5.z + g5.w > 0.0)
+        c5 = vec3(0.0); // one fixed colour: only the character matters
+    gl_FragColor = vec4(c5 / 31.0, gi / 255.0);
+}
+#else
 void main() {
     vec4 color;
     if (mode > 2.5) {
@@ -807,3 +895,4 @@ void main() {
 
     gl_FragColor = color;
 }
+#endif

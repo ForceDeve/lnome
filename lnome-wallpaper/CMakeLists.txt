@@ -15,7 +15,7 @@ endif()
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(DEPS REQUIRED IMPORTED_TARGET wayland-client gio-2.0 gio-unix-2.0 cairo gstreamer-1.0
-	gstreamer-app-1.0 gstreamer-video-1.0 gstreamer-pbutils-1.0 zlib)
+	gstreamer-app-1.0 gstreamer-video-1.0 gstreamer-pbutils-1.0 zlib egl glesv2)
 pkg_get_variable(WL_PROTOCOLS wayland-protocols pkgdatadir)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 
@@ -37,7 +37,16 @@ foreach(xml ${PROTOS})
 		${CMAKE_CURRENT_BINARY_DIR}/${name}-client-protocol.h)
 endforeach()
 
-add_executable(lnome-wallpaper main.c video.c effects.c blackhole.c ${PROTO_SRCS})
+# ASCII text mode (cells.c) runs the scenes from niri's own shader: cut out its "generated pictures"
+# section into a C string at build time, so there is only one copy of each scene.
+set(LNOME_FRAG "${CMAKE_CURRENT_SOURCE_DIR}/../src/render_helpers/shaders/scaled_surface.frag")
+add_custom_command(
+	OUTPUT scene-glsl.h
+	COMMAND ${CMAKE_COMMAND} -DIN=${LNOME_FRAG} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/scene-glsl.h
+		-P ${CMAKE_CURRENT_SOURCE_DIR}/scene-glsl.cmake
+	DEPENDS ${LNOME_FRAG} scene-glsl.cmake)
+
+add_executable(lnome-wallpaper main.c video.c effects.c blackhole.c cells.c scene-glsl.h ${PROTO_SRCS})
 target_include_directories(lnome-wallpaper PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_compile_definitions(lnome-wallpaper PRIVATE LNOME_RESOURCES="${CMAKE_CURRENT_SOURCE_DIR}/../resources")
 target_compile_options(lnome-wallpaper PRIVATE -Wall -Wextra -Wno-unused-parameter)

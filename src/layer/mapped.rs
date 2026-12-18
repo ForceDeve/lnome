@@ -228,6 +228,7 @@ impl MappedLayer {
             } else {
                 ScaledSurfaceRenderElement::shader(ctx.renderer)
             };
+            let mut elems = Vec::new();
             push_elements_from_surface_tree(
                 ctx.renderer,
                 surface,
@@ -235,13 +236,22 @@ impl MappedLayer {
                 scale,
                 alpha,
                 Kind::ScanoutCandidate,
-                &mut |elem| {
-                    match ScaledSurfaceRenderElement::new(elem, program.clone(), scaling, scale) {
-                        Ok(scaled) => push(scaled.into()),
-                        Err(elem) => push(elem.into()),
-                    }
-                },
+                &mut |elem| elems.push(elem),
             );
+            for elem in elems {
+                let scaled = ScaledSurfaceRenderElement::new(
+                    elem,
+                    program.clone(),
+                    scaling,
+                    scale,
+                    ctx.renderer,
+                    surface,
+                );
+                match scaled {
+                    Ok(scaled) => push(scaled.into()),
+                    Err(elem) => push(elem.into()),
+                }
+            }
         }
 
         let location = location.to_physical_precise_round(scale).to_logical(scale);

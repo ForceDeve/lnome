@@ -11,10 +11,12 @@ use smithay::backend::renderer::gles::{
     GlesError, GlesFrame, GlesRenderer, GlesTexProgram, Uniform,
 };
 use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions};
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::user_data::UserDataMap;
 use smithay::utils::{Buffer, Physical, Point, Rectangle, Scale, Size, Transform};
 use smithay::wayland::shm::with_buffer_contents;
 
+use super::gen_cells::{self, Cells};
 use super::renderer::{AsGlesFrame as _, NiriRenderer};
 use super::shaders::{mat3_uniform, Shaders};
 use crate::backend::tty::{TtyFrame, TtyRenderer, TtyRendererError};
@@ -178,6 +180,8 @@ pub struct ScaledSurfaceRenderElement<R: NiriRenderer> {
     scaling: WallpaperScaling,
     text: Option<TextLayout>,
     generated: Option<GenLayout>,
+    /// ASCII / dithered, worked out once per character or block (gen_cells.rs).
+    cells: Option<Cells>,
     scale: Scale<f64>,
 }
 
@@ -189,6 +193,8 @@ impl<R: NiriRenderer> ScaledSurfaceRenderElement<R> {
         program: Option<GlesTexProgram>,
         scaling: WallpaperScaling,
         scale: Scale<f64>,
+        renderer: &mut R,
+        surface: &WlSurface,
     ) -> Result<Self, WaylandSurfaceRenderElement<R>> {
         if scaling == WallpaperScaling::Smooth {
             return Err(elem);
@@ -212,12 +218,25 @@ impl<R: NiriRenderer> ScaledSurfaceRenderElement<R> {
         } else {
             None
         };
+        let cells = match &generated {
+            Some(g) if Id::from_wayland_resource(surface) == *elem.id() => gen_cells::prepare(
+                renderer.as_gles_renderer(),
+                surface,
+                elem.buffer(),
+                elem.current_commit(),
+                &g.h,
+                g.uniforms(),
+                elem.geometry(scale).size,
+            ),
+            _ => None,
+        };
         Ok(Self {
             inner: elem,
             program,
             scaling,
             text,
             generated,
+            cells,
             scale,
         })
     }
@@ -297,6 +316,15 @@ impl<R: NiriRenderer> ScaledSurfaceRenderElement<R> {
             const NAMES: [&str; 7] = ["g0", "g1", "g2", "g3", "g4", "g5", "g6"];
             uniforms.push(Uniform::new(NAMES[i], (v[0], v[1], v[2], v[3])));
         }
+        // Always unit 1: never the same unit as tex, which can be another kind of sampler.
+        uniforms.push(Uniform::new("cells", 1i32));
+        let (on, size, base) = match &self.cells {
+            Some(c) => (c.on, c.size, c.base),
+            None => (0., (1., 1.), 0.),
+        };
+        uniforms.push(Uniform::new("cells_on", on));
+        uniforms.push(Uniform::new("cells_size", size));
+        uniforms.push(Uniform::new("cells_base", base));
         uniforms
     }
 
@@ -415,6 +443,8 @@ impl RenderElement<GlesRenderer> for ScaledSurfaceRenderElement<GlesRenderer> {
         opaque_regions: &[Rectangle<i32, Physical>],
         cache: Option<&UserDataMap>,
     ) -> Result<(), GlesError> {
+        let cells = self.cells.as_ref();
+        let _ = frame.with_context(|gl| unsafe { gen_cells::bind_for_draw(gl, cells) });
         frame.override_default_tex_program(self.program.clone(), self.compute_uniforms());
         let res = RenderElement::<GlesRenderer>::draw(
             &self.inner,
@@ -426,6 +456,7 @@ impl RenderElement<GlesRenderer> for ScaledSurfaceRenderElement<GlesRenderer> {
             cache,
         );
         frame.clear_tex_program_override();
+        let _ = frame.with_context(|gl| unsafe { gen_cells::unbind_after_draw(gl, cells) });
         res
     }
 
@@ -446,11 +477,18 @@ impl<'render> RenderElement<TtyRenderer<'render>>
         opaque_regions: &[Rectangle<i32, Physical>],
         cache: Option<&UserDataMap>,
     ) -> Result<(), TtyRendererError<'render>> {
+        let cells = self.cells.as_ref();
+        let _ = frame
+            .as_gles_frame()
+            .with_context(|gl| unsafe { gen_cells::bind_for_draw(gl, cells) });
         frame
             .as_gles_frame()
             .override_default_tex_program(self.program.clone(), self.compute_uniforms());
         let res = RenderElement::draw(&self.inner, frame, src, dst, damage, opaque_regions, cache);
         frame.as_gles_frame().clear_tex_program_override();
+        let _ = frame
+            .as_gles_frame()
+            .with_context(|gl| unsafe { gen_cells::unbind_after_draw(gl, cells) });
         res
     }
 

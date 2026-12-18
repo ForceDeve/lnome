@@ -22,6 +22,9 @@ GtkWidget *option_row_of(const char *group, const char *key);
 char *ui_get(const char *group, const char *key);
 void ui_set(const char *group, const char *key, const char *value);
 
+// wpcost.c: the Wallpaper page's "What it costs" box
+void wallpaper_cost(GtkWidget *column);
+
 // displays.c
 GtkWidget *displays_page(void);
 

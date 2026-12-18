@@ -47,6 +47,8 @@ typedef struct {
 	char *custom_palette; // dither, custom: "#rrggbb;#rrggbb;…"
 	char *dither;         // dither: bayer4 bayer8 diffusion none
 	int columns;    // ASCII: characters across the screen (a character is twice as tall as wide)
+	int ascii_steady; // ASCII on a generated scene: % of a step a character holds on before changing (0 = none)
+	int ascii_fps;  // ASCII on a generated scene: frames a second (text mode: only changed characters are redrawn)
 	int pixel_size; // dither: screen pixels per dithered pixel (always crisp)
 	char *charset;  // ASCII: classic detailed blocks binary
 	char *ascii_color; // ASCII: true green amber white
@@ -78,6 +80,7 @@ Palette *palette_parse(const char *list); // "#rrggbb;#rrggbb;…", NULL if empt
 void palette_free(Palette *p);
 int palette_colors(const Palette *p, const uint32_t **colors);
 int palette_spread(const Palette *p); // ordered dither strength (0..255)
+uint32_t palette_snap(const Palette *p, int r, int g, int b); // the nearest colour, 0xRRGGBB
 
 // Colour histogram of frames, for building a palette from the picture (median cut).
 typedef struct Hist Hist;
@@ -154,3 +157,41 @@ uint32_t *bh_trace(int w, int h, const BhParams *p);
 // The picture at time t (seconds), on the CPU: `map` (mw × mh) scaled to `dst`. variant: 0 gold,
 // 1 white-hot, 2 blue, 3 ember.
 void bh_shade(const uint32_t *map, int mw, int mh, double t, int variant, double speed, Image *dst);
+
+// ---- cells.c ----
+
+// ASCII on a generated scene, as a text terminal: the scene once per character on the GPU (niri's
+// own shader code), read back; then only changed characters are sent.
+struct wl_display;
+typedef struct GpuCells GpuCells;
+GpuCells *gpu_cells_new(struct wl_display *dpy); // NULL: no GPU here
+void gpu_cells_free(GpuCells *g);
+// The black hole's or the hands' map (0xAARRGGBB, w × h), or NULL; sent again when `key` changes.
+void gpu_cells_set_map(GpuCells *g, const uint32_t *map, int w, int h, guint key);
+// Asks the GPU for one pixel per character, and returns TRUE with the previous ask's result in
+// `rgba` once it's ready (one frame late: the CPU never waits) (cols × rows × 4, row 0 = the top row): the scene at each
+// character's centre, origin (ox, oy) + (x + ½, y + ½) × (cw, ch) in screen px. `u`: the shader's
+// uniforms g0..g6 for this frame.
+gboolean gpu_cells_render(GpuCells *g, const float u[7][4], float pw, float ph, int cols, int rows, float ox, float oy,
+	float cw, float ch, uint8_t *rgba);
+
+// Milliseconds the GPU worked for us per frame, on average since the last call; -1 if this GPU
+// can't tell (or no frame was timed).
+double gpu_cells_take_gpu_ms(GpuCells *g);
+
+// One screen's characters.
+typedef struct {
+	int cols, rows;
+	int glyphs;          // characters in the ramp, darkest first
+	float steady;        // hold-on, in steps of the ramp (cells.c)
+	gboolean mono;       // one fixed colour: only the character counts
+	const Palette *snap; // or NULL: snap colours to this palette first
+	uint8_t *rgba;       // the scene, one pixel per character (gpu_cells_render fills it)
+	uint32_t *keys;      // glyph << 15 | rgb555, per character
+	float *level;        // brightness in ramp steps when last chosen, < 0 = never
+	uint32_t *seen;      // the scene's colour when last chosen
+} TextGrid;
+void text_grid_init(TextGrid *g, int cols, int rows);
+void text_grid_free(TextGrid *g);
+// Chooses each character from `rgba`; returns how many changed.
+int text_grid_update(TextGrid *g);

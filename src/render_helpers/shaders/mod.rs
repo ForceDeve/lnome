@@ -126,6 +126,10 @@ impl Shaders {
                     UniformName::new("g4", UniformType::_4f),
                     UniformName::new("g5", UniformType::_4f),
                     UniformName::new("g6", UniformType::_4f),
+                    UniformName::new("cells", UniformType::_1i),
+                    UniformName::new("cells_on", UniformType::_1f),
+                    UniformName::new("cells_size", UniformType::_2f),
+                    UniformName::new("cells_base", UniformType::_1f),
                 ],
             )
             .map_err(|err| {

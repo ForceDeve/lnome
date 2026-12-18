@@ -148,11 +148,13 @@ static const Option OPTIONS[] = {
 
 	// [wallpaper]: read by lnome-wallpaper (it watches this file). "file" is set by the chooser
 	// on the Wallpaper page; no file = GNOME's wallpaper.
-	// Generated wallpapers: drawn by niri's GPU from a few numbers (lnome-wallpaper sends only
-	// the time each frame). Each one's settings show up when it's picked.
+	// Generated wallpapers: worked out from a few numbers on the graphics card, by niri (Normal,
+	// Dithered) or, in ASCII, by lnome-wallpaper once per character (text mode). Each one's
+	// settings show up when it's picked.
 	{"wallpaper", "generated", OPT_CHOICE, "none", 0, 0, 0, "Generated wallpaper",
-	 "Instead of the picture above. Drawn by the graphics card: almost no CPU, and always moving (kind to "
-	 "OLED screens). Works with the styles below", NULL, "Generated", NULL,
+	 "Instead of the picture above. Worked out by the graphics card, and always moving (kind to OLED screens). "
+	 "Every frame costs the compositor about the same, so the frame rate is what decides the cost; ASCII is "
+	 "the lightest style. See What it costs at the bottom", NULL, "Generated", NULL,
 	 "none=Off (show the picture above)|blackhole=Black hole|aurora=Aurora|nebula=Nebula|starfield=Starfield|"
 	 "plasma=Plasma|meadow=Grassy field|hands=Creation of Adam"},
 	{"wallpaper", "hands-random", OPT_BOOL, "false", 0, 0, 0, "Random angle",
@@ -207,8 +209,8 @@ static const Option OPTIONS[] = {
 	{"wallpaper", "style", OPT_CHOICE, "normal", 0, 0, 0, "Style", NULL, NULL, "Look", NULL,
 	 "normal=Normal|dither=Dithered (limited palette)|ascii=ASCII, true colour"},
 	{"wallpaper", "fps", OPT_INT, "30", 0, 120, 1, "Frame rate",
-	 "Animations, videos and generated wallpapers. 0 = the video's own rate. Every frame costs some GPU in "
-	 "the compositor",
+	 "Animations, videos and generated wallpapers (ASCII has its own below). 0 = the video's own rate. Every "
+	 "frame costs the compositor about the same, however little changed",
 	 "fps", "Look", NULL},
 	{"wallpaper", "fit", OPT_CHOICE, "fill", 0, 0, 0, "Fit", NULL, NULL, "Look", "wallpaper.generated=none",
 	 "fill=Fill the screen (crop)|fit=Whole picture (black bars)|stretch=Stretch"},
@@ -231,8 +233,9 @@ static const Option OPTIONS[] = {
 	 "Quality and cost", NULL},
 
 	{"wallpaper", "pixel-size", OPT_INT, "3", 1, 32, 1, "Pixel size",
-	 "How big each dithered pixel is, in screen pixels. Bigger = chunkier and cheaper (the work shrinks with the "
-	 "square of this)", "px", "Dithered style", "wallpaper.style=dither"},
+	 "How big each dithered pixel is, in screen pixels. For pictures and videos, bigger is cheaper (the work "
+	 "shrinks with the square of this). A generated scene costs the same at every size for now", "px",
+	 "Dithered style", "wallpaper.style=dither"},
 	{"wallpaper", "dither", OPT_CHOICE, "bayer8", 0, 0, 0, "Pattern", NULL, NULL, "Dithered style", "wallpaper.style=dither",
 	 "bayer8=Ordered 8×8 (steady in motion)|bayer4=Ordered 4×4 (coarser)|diffusion=Error diffusion (best "
 	 "for still pictures, busy in motion)|none=None (posterize, cheapest in motion)"},
@@ -254,7 +257,7 @@ static const Option OPTIONS[] = {
 
 	{"wallpaper", "columns", OPT_INT, "160", 20, 400, 10, "Characters across",
 	 "How many characters fit across the screen; each is twice as tall as wide. Fewer = bigger letters and "
-	 "less work (it decodes one pixel per character)", "characters", "ASCII style", "wallpaper.style=ascii"},
+	 "less work (the picture is worked out once per character)", "characters", "ASCII style", "wallpaper.style=ascii"},
 	{"wallpaper", "charset", OPT_CHOICE, "classic", 0, 0, 0, "Characters", NULL, NULL, "ASCII style", "wallpaper.style=ascii",
 	 "classic=Classic  . : - = + * # @|detailed=Detailed (70 characters)|blocks=Shaded blocks ░ ▒ ▓ █|"
 	 "binary=Binary 0 1"},
@@ -262,6 +265,15 @@ static const Option OPTIONS[] = {
 	 "true=True colour|palette=Palette (see Palette above)|green=Green phosphor|amber=Amber phosphor|white=White"},
 	{"wallpaper", "ascii-bg", OPT_BOOL, "false", 0, 0, 0, "Tinted background",
 	 "Fill each character's cell with a dark shade of its colour", NULL, "ASCII style", "wallpaper.style=ascii"},
+	// Text mode (lnome-wallpaper cells.c): a generated scene in ASCII, like a real text terminal.
+	{"wallpaper", "ascii-fps", OPT_INT, "12", 1, 60, 1, "Frame rate of a generated scene",
+	 "Characters move in steps, so a dozen a second looks as smooth as more. Each frame costs the compositor "
+	 "about the same however few characters changed: this is the biggest saving. Power Saver caps it at 24",
+	 "fps", "ASCII style", "wallpaper.style=ascii&wallpaper.generated!=none"},
+	{"wallpaper", "ascii-steadiness", OPT_INT, "20", 0, 50, 5, "Steadiness",
+	 "How far a character's brightness must move past the next one before it changes, in % of a step. Higher "
+	 "= calmer and fewer redraws; 0 = every change shows. Fading to black always shows", "%", "ASCII style",
+	 "wallpaper.style=ascii&wallpaper.generated!=none"},
 
 	// Read by lnome-recorder each time a recording starts (Print, then Record).
 	{"recording", "format", OPT_CHOICE, "webm", 0, 0, 0, "Format",
@@ -577,7 +589,8 @@ void settings_choices(const Option *o, char ***ids, char ***labels) {
 
 // What a look is made of: not how much work the wallpaper may be.
 static gboolean in_look(const char *group, const char *key) {
-	static const char *const cost[] = {"fps", "resolution", "sharp", "hardware-decode", "pause-on-battery", "slow-in-saver", "stop-below", NULL};
+	static const char *const cost[] = {"fps", "ascii-fps", "ascii-steadiness", "resolution", "sharp", "hardware-decode",
+		"pause-on-battery", "slow-in-saver", "stop-below", NULL};
 	return !strcmp(group, "appearance") ? !strcmp(key, "theme") : !strcmp(group, "wallpaper") && !g_strv_contains(cost, key);
 }
 

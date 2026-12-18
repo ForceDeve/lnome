@@ -487,6 +487,7 @@ GtkWidget *make_row(const char *title, const char *subtitle, GtkWidget *control)
 		gtk_label_set_wrap(GTK_LABEL(s), TRUE);
 		gtk_widget_add_css_class(s, "subtitle");
 		gtk_box_append(GTK_BOX(v), s);
+		g_object_set_data(G_OBJECT(row), "subtitle", s); // for rows whose subtitle changes
 	}
 	gtk_box_append(GTK_BOX(h), v);
 	if (control) {
@@ -1098,10 +1099,6 @@ static void on_dark(GObject *sw, GParamSpec *ps, gpointer data) {
 
 static struct {
 	GtkWidget *file_label;
-	GtkWidget *cost;
-	guint64 wp_ticks, niri_ticks;
-	int wp_pid, niri_pid;
-	gint64 when;
 } wp;
 
 static void ensure_wallpaper(void) {
@@ -1413,82 +1410,6 @@ static void on_choose_wallpaper(GtkButton *b, gpointer _) {
 		G_VARIANT_TYPE("(o)"), G_DBUS_CALL_FLAGS_NONE, -1, NULL, on_portal_called, NULL);
 }
 
-// A process of ours by name (for niri: the session one).
-static int find_pid(const char *comm) {
-	GDir *d = g_dir_open("/proc", 0, NULL);
-	if (!d)
-		return 0;
-	int found = 0;
-	const char *n;
-	while ((n = g_dir_read_name(d))) {
-		if (!g_ascii_isdigit(n[0]))
-			continue;
-		g_autofree char *p = g_build_filename("/proc", n, "comm", NULL);
-		g_autofree char *c = NULL;
-		if (!g_file_get_contents(p, &c, NULL, NULL) || strcmp(g_strchomp(c), comm))
-			continue;
-		GStatBuf st;
-		g_autofree char *dir = g_build_filename("/proc", n, NULL);
-		if (g_stat(dir, &st) != 0 || st.st_uid != getuid())
-			continue;
-		found = atoi(n);
-		g_autofree char *cp = g_build_filename("/proc", n, "cmdline", NULL);
-		g_autofree char *cmd = NULL;
-		gsize len = 0;
-		if (g_file_get_contents(cp, &cmd, &len, NULL) && memmem(cmd, len, "--session", 9))
-			break;
-	}
-	g_dir_close(d);
-	return found;
-}
-
-static guint64 proc_ticks(int pid) {
-	g_autofree char *p = g_strdup_printf("/proc/%d/stat", pid);
-	g_autofree char *s = NULL;
-	if (!pid || !g_file_get_contents(p, &s, NULL, NULL))
-		return 0;
-	const char *rest = strrchr(s, ')'); // the name can contain spaces
-	if (!rest)
-		return 0;
-	g_auto(GStrv) f = g_strsplit(rest + 2, " ", 0);
-	if (g_strv_length(f) < 13)
-		return 0;
-	return g_ascii_strtoull(f[11], NULL, 10) + g_ascii_strtoull(f[12], NULL, 10); // utime + stime
-}
-
-static long proc_rss_mb(int pid) {
-	g_autofree char *p = g_strdup_printf("/proc/%d/status", pid);
-	g_autofree char *s = NULL;
-	if (!g_file_get_contents(p, &s, NULL, NULL))
-		return 0;
-	const char *r = strstr(s, "VmRSS:");
-	return r ? atol(r + 6) / 1024 : 0;
-}
-
-static gboolean update_cost(gpointer _) {
-	if (!wp.cost || !gtk_widget_get_mapped(wp.cost))
-		return G_SOURCE_CONTINUE;
-	int wpid = find_pid("lnome-wallpaper"), npid = find_pid("niri");
-	guint64 wt = proc_ticks(wpid), nt = proc_ticks(npid);
-	gint64 now = g_get_monotonic_time();
-	double secs = (now - wp.when) / 1e6, hz = (double)sysconf(_SC_CLK_TCK);
-	if (!wpid) {
-		gtk_label_set_text(GTK_LABEL(wp.cost), "lnome-wallpaper isn't running");
-	} else if (wpid == wp.wp_pid && npid == wp.niri_pid && secs > 0.5) {
-		double wcpu = 100.0 * (double)(wt - wp.wp_ticks) / hz / secs;
-		double ncpu = 100.0 * (double)(nt - wp.niri_ticks) / hz / secs;
-		g_autofree char *t = g_strdup_printf("Wallpaper: %.1f%% CPU, %ld MB memory\n"
-						     "Compositor (niri, everything it draws): %.1f%% CPU\n"
-						     "Percent of one CPU core, measured over the last 2 seconds.",
-			wcpu, proc_rss_mb(wpid), ncpu);
-		gtk_label_set_text(GTK_LABEL(wp.cost), t);
-	} else {
-		gtk_label_set_text(GTK_LABEL(wp.cost), "Measuring…");
-	}
-	wp.wp_pid = wpid, wp.niri_pid = npid, wp.wp_ticks = wt, wp.niri_ticks = nt, wp.when = now;
-	return G_SOURCE_CONTINUE;
-}
-
 // "My palette": colour swatches saved as [wallpaper] custom-palette = #rrggbb;#rrggbb;…
 static struct {
 	GtkWidget *flow;
@@ -1770,17 +1691,7 @@ static GtkWidget *wallpaper_page(void) {
 	options_into(column, "wallpaper");
 	palette_editor(column);
 
-	add_heading(column, "What it costs");
-	list = new_list();
-	gtk_box_append(GTK_BOX(column), list);
-	wp.cost = gtk_label_new("Measuring…");
-	gtk_label_set_xalign(GTK_LABEL(wp.cost), 0);
-	gtk_label_set_wrap(GTK_LABEL(wp.cost), TRUE);
-	GtkWidget *crow = gtk_list_box_row_new();
-	gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(crow), FALSE);
-	gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(crow), wp.cost);
-	gtk_list_box_append(GTK_LIST_BOX(list), crow);
-	g_timeout_add_seconds(2, update_cost, NULL);
+	wallpaper_cost(column);
 	return scroll;
 }
 

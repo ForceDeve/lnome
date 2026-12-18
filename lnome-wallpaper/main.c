@@ -2,6 +2,10 @@
 //
 //   lnome-wallpaper            run (one per Wayland display; a second start exits quietly)
 //   LNOME_WALLPAPER_DEBUG=1    print what it costs, once a second
+//   SIGUSR1                    write what it costs to $XDG_RUNTIME_DIR/lnome-wallpaper.stats, once
+//                              a second for the next 5 seconds (Settings' "What it costs")
+//   SIGUSR2                    hold still for 12 seconds: no new frames (Settings measures the
+//                              difference)
 #define _GNU_SOURCE
 #include "video.h"
 #include "wallpaper.h"
@@ -159,6 +163,8 @@ void config_load(Config *c) {
 	c->custom_palette = kf_str(kf, "custom-palette", NULL);
 	c->dither = kf_str(kf, "dither", "bayer8");
 	c->columns = kf_int(kf, "columns", 160, 20, 400);
+	c->ascii_fps = kf_int(kf, "ascii-fps", 12, 1, 60);
+	c->ascii_steady = kf_int(kf, "ascii-steadiness", 20, 0, 50);
 	c->pixel_size = kf_int(kf, "pixel-size", 3, 1, 32);
 	c->charset = kf_str(kf, "charset", "classic");
 	c->ascii_color = kf_str(kf, "ascii-color", "true");
@@ -191,7 +197,7 @@ gboolean config_equal(const Config *a, const Config *b) {
 	       a->bh_tilt == b->bh_tilt && a->fit == b->fit && a->style == b->style && a->resolution == b->resolution &&
 	       a->sharp == b->sharp && a->fps == b->fps && !g_strcmp0(a->palette, b->palette) && !g_strcmp0(a->palette_source, b->palette_source) &&
 	       a->colors == b->colors && !g_strcmp0(a->custom_palette, b->custom_palette) &&
-	       !g_strcmp0(a->dither, b->dither) && a->columns == b->columns && a->pixel_size == b->pixel_size && !g_strcmp0(a->charset, b->charset) &&
+	       !g_strcmp0(a->dither, b->dither) && a->columns == b->columns && a->ascii_fps == b->ascii_fps && a->ascii_steady == b->ascii_steady && a->pixel_size == b->pixel_size && !g_strcmp0(a->charset, b->charset) &&
 	       !g_strcmp0(a->ascii_color, b->ascii_color) && a->ascii_bg == b->ascii_bg &&
 	       a->pause_on_battery == b->pause_on_battery && a->slow_in_saver == b->slow_in_saver && a->stop_below == b->stop_below && a->hw_decode == b->hw_decode;
 }
@@ -228,6 +234,8 @@ typedef struct {
 	int scaling;    // lnome_wallpaper_v1 scaling asked for this surface
 	gboolean cropped; // viewport source set (sharp pixel-size blocks)
 	gboolean drawn;   // has had a picture at all
+	// ASCII on a generated scene (text mode): this screen's characters (scenes.c).
+	TextGrid text;
 } Output;
 
 static struct {
@@ -264,10 +272,15 @@ static struct {
 	guint bh_wait_timer;
 	GSettings *gnome_bg;
 
-	// LNOME_WALLPAPER_DEBUG
+	// LNOME_WALLPAPER_DEBUG, and what Settings is shown (SIGUSR1)
 	gboolean debug;
+	gint64 report_until, stats_at;
+	guint stats_id;
+	gint64 held_until; // SIGUSR2: no frames until then
+	guint held_id;
 	int st_frames, st_commits;
-	gint64 st_render_us;
+	gint64 st_render_us, st_scene_us; // st_scene_us: text mode, working out the scene
+	long st_cells; // text mode: cells looked at
 	long st_damage_px, st_screen_px;
 	// Loop cache: the first time through an animation, keep a copy of every frame; when it wraps
 	// around, stop GStreamer and play the copies (no decoding at all from then on). ASCII frames
@@ -285,6 +298,7 @@ static struct {
 	guint loop_idx;
 	guint ascii_gen;    // new font/grid each reload (GPU text cells re-send the font)
 	guint lw_version;
+	GpuCells *cells; // ASCII on a generated scene: our GPU context (only while one is shown)
 	// Generated (black hole): where each pixel's light ray ends, traced once in a thread.
 	uint32_t *bh_map;
 	int bh_w, bh_h;
@@ -406,6 +420,8 @@ static Output *primary(void) {
 
 static gboolean on_tick(gpointer data);
 static gboolean gen_ready(void);
+static gboolean gen_text(void);
+static int gen_fps(void);
 
 static void frame_done(void *data, struct wl_callback *cb, uint32_t t) {
 	Output *o = data;
@@ -421,7 +437,7 @@ static void frame_done(void *data, struct wl_callback *cb, uint32_t t) {
 				W.tick = g_idle_add(on_tick, NULL);
 		}
 		if (W.cfg.generated && gen_ready() && !W.tick && !W.on_battery)
-			W.tick = g_timeout_add(MAX(1000 / fps_now(30), 4), on_tick, NULL);
+			W.tick = g_timeout_add(MAX(1000 / gen_fps(), 4), on_tick, NULL);
 	}
 }
 static const struct wl_callback_listener frame_listener = {frame_done};
@@ -559,20 +575,24 @@ static long blit_changed(Output *o, Buffer *b, const Image *canvas, int f) {
 	return px;
 }
 
+// Unchanged characters in a row that split its damage in two. Splitting saves screen pixels but
+// costs niri more than it saves (measured: niri's CPU went from 14 % to 20 % at a gap of 12), so
+// only very long gaps do.
+#define DAMAGE_GAP 120
+
 // ASCII on lnome's niri: like a text-mode video card. The buffer holds one texel per character
 // cell (glyph << 15 | rgb555), a header and the font; niri's shader draws the characters. A
 // frame costs a few kB of upload instead of a full screen of pixels. Returns damaged screen px.
-static long draw_text_cells(Output *o, int pw, int ph, const char *color, gboolean *ok) {
+static long draw_text_cells(Output *o, const uint32_t *keys, int gw, int gh, int ox, int oy, int pw, int ph,
+	const char *color, gboolean *ok) {
 	const Ascii *a = W.ascii;
 	int cw = ascii_cell_w(a), ch = ascii_cell_h(a), n = ascii_glyph_count(a);
-	int gw = W.keys_w, gh = W.keys_h;
 	int bw = MAX(MAX(gw, n * cw), 9), bh = 1 + gh + ch;
 	Buffer *b = get_buffer(o, bw, bh);
 	if (!b) {
 		*ok = FALSE;
 		return 0;
 	}
-	int ox = (pw - gw * cw) / 2, oy = (ph - gh * ch) / 2;
 	uint32_t mono = !g_strcmp0(color, "green")   ? 0x33ff66
 			: !g_strcmp0(color, "amber") ? 0xffb000
 			: !g_strcmp0(color, "white") ? 0xe8e8e8
@@ -609,8 +629,14 @@ static long draw_text_cells(Output *o, int pw, int ph, const char *color, gboole
 		cells_reset(&o->shown, &o->nshown, ncells);
 
 	long cells = 0;
+	// One rectangle around all the changes, or one per changed row (DAMAGE_ROWS, for comparing):
+	// niri pays a fixed cost per rectangle (an upload and a draw each), so fewer is cheaper.
+	static int per_row = -1;
+	if (per_row < 0)
+		per_row = g_getenv("LNOME_WALLPAPER_DAMAGE_ROWS") != NULL;
+	int bx0 = gw, by0 = gh, bx1 = -1, by1 = -1;
 	for (int gy = 0; gy < gh; gy++) {
-		const uint32_t *src = W.keys + (size_t)gy * gw;
+		const uint32_t *src = keys + (size_t)gy * gw;
 		uint32_t *row = (uint32_t *)(b->data + (size_t)(1 + gy) * b->stride);
 		uint32_t *held = b->cells + (size_t)gy * gw, *shown = o->shown + (size_t)gy * gw;
 		int first = -1, last = -1;
@@ -627,15 +653,29 @@ static long draw_text_cells(Output *o, int pw, int ph, const char *color, gboole
 				differs = TRUE;
 			}
 			if (differs) {
+				// A long enough stretch that stayed the same splits the row's damage.
+				if (first >= 0 && gx - last > DAMAGE_GAP) {
+					if (!full && per_row)
+						wl_surface_damage_buffer(o->surface, first, 1 + gy, last - first + 1, 1);
+					cells += last - first + 1;
+					bx0 = MIN(bx0, first), bx1 = MAX(bx1, last), by0 = MIN(by0, gy), by1 = MAX(by1, gy);
+					first = -1;
+				}
 				if (first < 0)
 					first = gx;
 				last = gx;
 			}
 		}
-		if (first >= 0 && !full) {
-			wl_surface_damage_buffer(o->surface, first, 1 + gy, last - first + 1, 1);
+		if (first >= 0) {
+			if (!full && per_row)
+				wl_surface_damage_buffer(o->surface, first, 1 + gy, last - first + 1, 1);
 			cells += last - first + 1;
+			bx0 = MIN(bx0, first), bx1 = MAX(bx1, last), by0 = MIN(by0, gy), by1 = MAX(by1, gy);
 		}
+	}
+	if (!full && !per_row && bx1 >= 0) {
+		wl_surface_damage_buffer(o->surface, bx0, 1 + by0, bx1 - bx0 + 1, by1 - by0 + 1);
+		cells = (long)(bx1 - bx0 + 1) * (by1 - by0 + 1);
 	}
 	if (full) {
 		commit(o, b, TRUE);
@@ -656,7 +696,7 @@ static gboolean gen_on_gpu(void) {
 
 // Ready to draw: the black hole once its map is traced, the hands once they're read; the others straight away.
 static gboolean gen_ready(void) {
-	return W.cfg.gen_program && ((W.cfg.gen_program != 1 && W.cfg.gen_program != HANDS) || W.bh_map || (W.cfg.gen_program == HANDS && !gen_on_gpu()));
+	return W.cfg.gen_program && ((W.cfg.gen_program != 1 && W.cfg.gen_program != HANDS) || W.bh_map || (W.cfg.gen_program == HANDS && !gen_on_gpu() && !gen_text()));
 }
 
 static void gen_layout(int pw, int ph, int *cols, int *rows, int *ox, int *oy) {
@@ -671,6 +711,54 @@ static double meadow_hour(void) {
 		return W.cfg.meadow_hour;
 	g_autoptr(GDateTime) now = g_date_time_new_now_local();
 	return g_date_time_get_hour(now) + g_date_time_get_minute(now) / 60.0 + g_date_time_get_seconds(now) / 3600.0;
+}
+
+// The generated header (row 0 of the buffer niri reads; resources/lnome-wallpaper-v1.xml): the
+// program, its parameters, the style, and this frame's time. Text mode turns the same numbers
+// into the shader's uniforms (gen_uniforms), so both ways draw the same scene.
+static void gen_header(uint32_t vals[GEN_HEADER], int pw, int ph, int npal, int map_w, int map_h) {
+	gboolean ascii = W.cfg.style == STYLE_ASCII && W.ascii;
+	gboolean dither = W.cfg.style == STYLE_DITHER && W.pal;
+	int cw = ascii ? ascii_cell_w(W.ascii) : 0, ch = ascii ? ascii_cell_h(W.ascii) : 0;
+	int nglyph = ascii ? ascii_glyph_count(W.ascii) : 0;
+	int cols = 0, rows = 0, ox = 0, oy = 0;
+	uint32_t mono = 0;
+	if (ascii) {
+		gen_layout(pw, ph, &cols, &rows, &ox, &oy);
+		const char *color = W.cfg.ascii_color;
+		mono = !g_strcmp0(color, "green") ? 0x33ff66 : !g_strcmp0(color, "amber") ? 0xffb000
+			: !g_strcmp0(color, "white") ? 0xe8e8e8 : 0;
+	}
+	const char *dm = W.cfg.dither;
+	uint32_t matrix = !g_strcmp0(dm, "none") ? 0 : !g_strcmp0(dm, "bayer4") ? 4 : 8; // diffusion: 8 (per pixel only)
+	// Bits 8-15: steadiness in hundredths of a level (version 3: niri chooses the characters).
+	uint32_t flags = (W.cfg.ascii_bg ? 1u : 0u) | (ascii && npal ? 2u : 0u) | (uint32_t)CLAMP(W.cfg.ascii_steady, 0, 255) << 8;
+	uint32_t ms = (uint32_t)((g_get_monotonic_time() - W.gen_t0) / 1000) & 0xffffff;
+	uint32_t v[GEN_HEADER] = {
+		GEN_MAGIC, (uint32_t)W.cfg.gen_program, ms, (uint32_t)map_w, (uint32_t)map_h,
+		(uint32_t)lround(BH_R_IN * 1000), (uint32_t)lround(BH_R_OUT * 1000),
+		(uint32_t)lround(BH_SPEED * W.cfg.gen_speed * 1000), (uint32_t)lround(BH_BEAMING * 1000),
+		(uint32_t)lround(BH_EXPOSURE * 1000), (uint32_t)W.cfg.gen_variant, (uint32_t)(W.cfg.gen_stars * 10),
+		(uint32_t)(W.cfg.gen_scale * 10), W.cfg.gen_drift ? 6u : 0u,
+		ascii ? 2u : dither ? 1u : 0u, (uint32_t)MAX(W.cfg.pixel_size, 1), matrix, (uint32_t)npal, (uint32_t)nglyph,
+		(uint32_t)cw, (uint32_t)ch, (uint32_t)ox & 0xffffff, (uint32_t)oy & 0xffffff, (uint32_t)cols, (uint32_t)rows,
+		flags, mono, W.pal ? (uint32_t)CLAMP(palette_spread(W.pal), 0, 255) : 0};
+	if (W.cfg.gen_program == MEADOW) {
+		v[5] = (uint32_t)lround(meadow_hour() * 1000);
+		v[6] = (uint32_t)W.cfg.meadow_wind * 10;
+		v[7] = (uint32_t)W.cfg.gen_speed * 1000;
+		v[8] = (uint32_t)W.cfg.meadow_clouds * 10;
+		v[10] = W.cfg.meadow_grass;
+	}
+	if (W.cfg.gen_program == HANDS) {
+		v[5] = (uint32_t)W.cfg.hands_angle * 1000;
+		v[6] = W.cfg.hands_random ? 1000 : 0;
+		v[7] = (uint32_t)W.cfg.gen_speed * 1000;
+		v[9] = (uint32_t)W.hands_ph * 1000;
+		v[11] = (uint32_t)W.hands_pw * 1000;
+		v[10] = W.cfg.hands_color;
+	}
+	memcpy(vals, v, sizeof v);
 }
 
 // Generated, on lnome's niri: the header (program, parameters, style), the black hole's map, and
@@ -693,54 +781,21 @@ static gboolean draw_generated_gpu(Output *o, int pw, int ph) {
 		return FALSE;
 	set_scaling(o, LNOME_WALLPAPER_V1_SCALING_GENERATED, 0, 0);
 	uint32_t *hdr = (uint32_t *)b->data;
-	uint32_t ms = (uint32_t)((g_get_monotonic_time() - W.gen_t0) / 1000) & 0xffffff;
+	uint32_t vals[GEN_HEADER];
+	gen_header(vals, pw, ph, npal, map_w, map_h);
 	uint64_t layout = (uint64_t)W.bh_gen << 32 | 3;
 	gboolean full = b->layout != layout;
 	if (full) {
 		memset(b->data, 0, b->size);
 		for (int y = 0; y < map_h; y++)
 			memcpy(b->data + (size_t)(y + 1) * b->stride, W.bh_map + (size_t)y * W.bh_w, (size_t)W.bh_w * 4);
-		int cols = 0, rows = 0, ox = 0, oy = 0;
-		uint32_t mono = 0;
-		if (ascii) {
-			gen_layout(pw, ph, &cols, &rows, &ox, &oy);
-			const char *color = W.cfg.ascii_color;
-			mono = !g_strcmp0(color, "green") ? 0x33ff66 : !g_strcmp0(color, "amber") ? 0xffb000
-				: !g_strcmp0(color, "white") ? 0xe8e8e8 : 0;
-			for (int i = 0; i < nglyph; i++) {
-				const uint8_t *g = ascii_glyph(W.ascii, i);
-				for (int y = 0; y < ch; y++) {
-					uint32_t *row = (uint32_t *)(b->data + (size_t)(1 + map_h + y) * b->stride) + i * cw;
-					for (int x = 0; x < cw; x++)
-						row[x] = 0xff000000 | (uint32_t)g[y * cw + x] << 16;
-				}
+		for (int i = 0; ascii && i < nglyph; i++) {
+			const uint8_t *g = ascii_glyph(W.ascii, i);
+			for (int y = 0; y < ch; y++) {
+				uint32_t *row = (uint32_t *)(b->data + (size_t)(1 + map_h + y) * b->stride) + i * cw;
+				for (int x = 0; x < cw; x++)
+					row[x] = 0xff000000 | (uint32_t)g[y * cw + x] << 16;
 			}
-		}
-		const char *dm = W.cfg.dither;
-		uint32_t matrix = !g_strcmp0(dm, "none") ? 0 : !g_strcmp0(dm, "bayer4") ? 4 : 8; // diffusion: 8 (per pixel only)
-		uint32_t flags = (W.cfg.ascii_bg ? 1u : 0u) | (ascii && npal ? 2u : 0u);
-		uint32_t vals[GEN_HEADER] = {
-			GEN_MAGIC, (uint32_t)W.cfg.gen_program, ms, (uint32_t)map_w, (uint32_t)map_h,
-			(uint32_t)lround(BH_R_IN * 1000), (uint32_t)lround(BH_R_OUT * 1000),
-			(uint32_t)lround(BH_SPEED * W.cfg.gen_speed * 1000), (uint32_t)lround(BH_BEAMING * 1000),
-			(uint32_t)lround(BH_EXPOSURE * 1000), (uint32_t)W.cfg.gen_variant, (uint32_t)(W.cfg.gen_stars * 10),
-			(uint32_t)(W.cfg.gen_scale * 10), W.cfg.gen_drift ? 6u : 0u,
-			ascii ? 2u : dither ? 1u : 0u, (uint32_t)MAX(W.cfg.pixel_size, 1), matrix, (uint32_t)npal, (uint32_t)nglyph,
-			(uint32_t)cw, (uint32_t)ch, (uint32_t)ox & 0xffffff, (uint32_t)oy & 0xffffff, (uint32_t)cols, (uint32_t)rows,
-			flags, mono, W.pal ? (uint32_t)CLAMP(palette_spread(W.pal), 0, 255) : 0};
-		if (W.cfg.gen_program == MEADOW) {
-			vals[6] = (uint32_t)W.cfg.meadow_wind * 10;
-			vals[7] = (uint32_t)W.cfg.gen_speed * 1000;
-			vals[8] = (uint32_t)W.cfg.meadow_clouds * 10;
-			vals[10] = W.cfg.meadow_grass;
-		}
-		if (W.cfg.gen_program == HANDS) {
-			vals[5] = (uint32_t)W.cfg.hands_angle * 1000;
-			vals[6] = W.cfg.hands_random ? 1000 : 0;
-			vals[7] = (uint32_t)W.cfg.gen_speed * 1000;
-			vals[9] = (uint32_t)W.hands_ph * 1000;
-			vals[11] = (uint32_t)W.hands_pw * 1000;
-			vals[10] = W.cfg.hands_color;
 		}
 		for (int i = 0; i < GEN_HEADER; i++)
 			hdr[i] = vals[i] | 0xff000000;
@@ -748,14 +803,92 @@ static gboolean draw_generated_gpu(Output *o, int pw, int ph) {
 			hdr[GEN_PALETTE_AT + i] = pal[i] | 0xff000000;
 		b->layout = layout;
 	}
-	hdr[2] = ms | 0xff000000;
+	hdr[2] = vals[2] | 0xff000000;
 	if (W.cfg.gen_program == MEADOW)
-		hdr[5] = (uint32_t)lround(meadow_hour() * 1000) | 0xff000000;
+		hdr[5] = vals[5] | 0xff000000;
 	if (!full)
 		wl_surface_damage_buffer(o->surface, 0, 0, GEN_HEADER, 1);
 	commit(o, b, full);
 	W.st_damage_px += (long)pw * ph;
 	return TRUE;
+}
+
+// The shader's uniforms g0..g6 from the header: the same as niri's GenLayout::uniforms
+// (src/render_helpers/scaled_surface.rs). Keep in step.
+static void gen_uniforms(const uint32_t h[GEN_HEADER], float u[7][4]) {
+	float s21 = (float)(((int32_t)(h[21] << 8)) >> 8), s22 = (float)(((int32_t)(h[22] << 8)) >> 8);
+	uint32_t flags = h[25], mono = h[26];
+	float g[7][4] = {
+		{(float)h[1], h[2] / 1000.0f, (float)h[13], (float)h[14]},
+		{h[5] / 1000.0f, h[6] / 1000.0f, h[7] / 100000.0f, h[8] / 1000.0f},
+		{h[9] / 1000.0f, (float)h[10], h[11] / 1000.0f, h[12] / 1000.0f},
+		{(float)h[15], (float)h[16], (float)h[17], (float)h[18]},
+		{(float)h[19], (float)h[20], s21, s22},
+		{(float)(flags & 3), (mono >> 16 & 255) / 255.0f, (mono >> 8 & 255) / 255.0f, (mono & 255) / 255.0f},
+		{(float)h[23], (float)h[24], (float)h[27], 0.0f},
+	};
+	memcpy(u, g, sizeof g);
+}
+
+// ASCII on a generated scene, as a text terminal: the scene once per character on the GPU, here
+// (cells.c), and only characters that changed are sent; niri redraws just those. Needs text_cells
+// (lnome_wallpaper_v1 version 1) and a GPU for us; without one, niri does it (draw_generated_gpu).
+static gboolean gen_text(void) {
+	return W.cfg.style == STYLE_ASCII && W.ascii && W.lw && W.cells;
+}
+
+// Version 3 of lnome_wallpaper_v1: niri works ASCII out once per character itself, only when we
+// send a new time, and keeps the steadiness (src/render_helpers/gen_cells.rs): nothing for us to
+// do but the clock. LNOME_WALLPAPER_TEXT_CLIENT=1 keeps our own text mode, for comparing.
+static gboolean niri_cells(void) {
+	return W.lw && W.lw_version >= 3 && !g_getenv("LNOME_WALLPAPER_TEXT_CLIENT");
+}
+
+// Frames a second for a generated scene. Text mode has its own rate: characters move in steps,
+// so a dozen a second looks as smooth as more would.
+static int gen_fps(void) {
+	if (gen_text() || (W.cfg.style == STYLE_ASCII && W.ascii && niri_cells()))
+		return W.slow ? MIN(W.cfg.ascii_fps, SAVER_FPS) : W.cfg.ascii_fps;
+	return fps_now(30);
+}
+
+static gboolean draw_generated_text(Output *o, int pw, int ph) {
+	int cols, rows, ox, oy;
+	gen_layout(pw, ph, &cols, &rows, &ox, &oy);
+	int cw = ascii_cell_w(W.ascii), ch = ascii_cell_h(W.ascii);
+	TextGrid *g = &o->text;
+	if (g->cols != cols || g->rows != rows) {
+		text_grid_free(g);
+		text_grid_init(g, cols, rows);
+	}
+	const char *color = W.cfg.ascii_color;
+	gboolean snap = !g_strcmp0(color, "palette") && W.pal;
+	g->glyphs = ascii_glyph_count(W.ascii);
+	g->steady = W.cfg.ascii_steady / 100.0f;
+	g->mono = !g_strcmp0(color, "green") || !g_strcmp0(color, "amber") || !g_strcmp0(color, "white");
+	g->snap = snap ? W.pal : NULL;
+
+	gboolean map = W.bh_map && (W.cfg.gen_program == 1 || W.cfg.gen_program == HANDS);
+	uint32_t vals[GEN_HEADER];
+	gen_header(vals, pw, ph, 0, map ? W.bh_w : 0, map ? W.bh_h : 0);
+	float u[7][4];
+	gen_uniforms(vals, u);
+	gint64 t0 = g_get_monotonic_time();
+	gpu_cells_set_map(W.cells, map ? W.bh_map : NULL, W.bh_w, W.bh_h, map ? W.bh_gen : 0);
+	if (!gpu_cells_render(W.cells, u, (float)pw, (float)ph, cols, rows, (float)ox, (float)oy, (float)cw, (float)ch, g->rgba))
+		return TRUE; // nothing new this time
+	W.st_cells += text_grid_update(g);
+	W.st_scene_us += g_get_monotonic_time() - t0;
+
+	// OLED care: the whole grid wanders a few pixels, slowly (a full redraw when it moves).
+	if (W.cfg.gen_drift) {
+		float time = vals[2] / 1000.0f;
+		ox -= (int)floor(6.0 * sin(time * 0.011) + 0.5);
+		oy -= (int)floor(6.0 * sin(time * 0.017 + 1.3) + 0.5);
+	}
+	gboolean ok = TRUE;
+	W.st_damage_px += draw_text_cells(o, g->keys, cols, rows, ox, oy, pw, ph, snap ? "true" : color, &ok);
+	return ok;
 }
 
 // Generated, anywhere else: the black hole as one still frame drawn on the CPU (a frame costs
@@ -791,7 +924,7 @@ static gboolean draw_output(Output *o) {
 		phys_size(o, &pw, &ph);
 		W.st_screen_px += (long)pw * ph;
 		gint64 t0 = g_get_monotonic_time();
-		gboolean ok = gen_on_gpu() ? draw_generated_gpu(o, pw, ph) : draw_generated_cpu(o, pw, ph);
+		gboolean ok = gen_text() ? draw_generated_text(o, pw, ph) : gen_on_gpu() ? draw_generated_gpu(o, pw, ph) : draw_generated_cpu(o, pw, ph);
 		W.st_render_us += g_get_monotonic_time() - t0;
 		if (ok) {
 			W.st_frames++;
@@ -827,7 +960,7 @@ static gboolean draw_output(Output *o) {
 		// Palette colours are already in the keys.
 		const char *color = !g_strcmp0(W.cfg.ascii_color, "palette") ? "true" : W.cfg.ascii_color;
 		if (W.lw) {
-			W.st_damage_px += draw_text_cells(o, pw, ph, color, &ok);
+			W.st_damage_px += draw_text_cells(o, W.keys, W.keys_w, W.keys_h, (pw - W.keys_w * cw) / 2, (ph - W.keys_h * ch) / 2, pw, ph, color, &ok);
 			goto counted;
 		}
 		set_scaling(o, LNOME_WALLPAPER_V1_SCALING_SMOOTH, 0, 0);
@@ -929,6 +1062,8 @@ out:
 }
 
 static void draw_dirty(void) {
+	if (W.held_until)
+		return; // held still (SIGUSR2): drawn when it ends
 	for (GList *l = W.outputs; l; l = l->next) {
 		Output *o = l->data;
 		if (o->configured && o->dirty && !o->frame_cb)
@@ -1172,11 +1307,11 @@ static gboolean on_tick(gpointer _) {
 		// A frame where the last one was shown; still pictures don't tick.
 		for (GList *l = W.outputs; l; l = l->next) {
 			Output *o = l->data;
-			if (o->configured && !o->frame_cb && gen_on_gpu())
+			if (o->configured && !o->frame_cb && (gen_on_gpu() || gen_text()))
 				o->dirty = TRUE;
 		}
 		draw_dirty();
-		if (!gen_on_gpu()) {
+		if (!gen_on_gpu() && !gen_text()) {
 			W.tick = 0;
 			return G_SOURCE_REMOVE;
 		}
@@ -1482,8 +1617,8 @@ typedef struct {
 static void gen_go(void) {
 	mark_all_dirty();
 	draw_dirty();
-	if (!W.tick && !W.on_battery && gen_on_gpu()) {
-		W.tick = g_timeout_add(MAX(1000 / fps_now(30), 4), on_tick, NULL);
+	if (!W.tick && !W.on_battery && (gen_on_gpu() || gen_text())) {
+		W.tick = g_timeout_add(MAX(1000 / gen_fps(), 4), on_tick, NULL);
 	}
 }
 
@@ -1614,6 +1749,7 @@ static void gen_setup_style(int pw) {
 	if (W.cfg.style == STYLE_ASCII) {
 		int cw = MAX(2, (pw + W.cfg.columns / 2) / W.cfg.columns);
 		W.ascii = ascii_new(2 * cw, W.cfg.charset);
+		W.ascii_gen++; // text mode sends the new font
 	}
 	gboolean wants = W.cfg.style == STYLE_DITHER || (W.cfg.style == STYLE_ASCII && !g_strcmp0(W.cfg.ascii_color, "palette"));
 	if (!wants)
@@ -1730,8 +1866,16 @@ static void start_generated(Output *p) {
 	phys_size(p, &pw, &ph);
 	W.gen_t0 = g_get_monotonic_time();
 	W.bh_gen++;
+	for (GList *l = W.outputs; l; l = l->next) // text mode: start from a clean grid
+		text_grid_free(&((Output *)l->data)->text);
 	gen_setup_style(pw);
-	gboolean hands = W.cfg.gen_program == HANDS && gen_on_gpu();
+	// Text mode needs our own small GPU context; nothing else does.
+	gboolean want_cells = W.cfg.style == STYLE_ASCII && W.lw && !niri_cells();
+	if (want_cells && !W.cells && !(W.cells = gpu_cells_new(W.dpy)))
+		g_warning("ASCII: no GPU here for text mode, niri draws it instead");
+	if (!want_cells)
+		g_clear_pointer(&W.cells, gpu_cells_free);
+	gboolean hands = W.cfg.gen_program == HANDS && (gen_on_gpu() || gen_text());
 	if (!hands)
 		hands_forget();
 	if (W.cfg.gen_program != 1) {
@@ -1776,6 +1920,7 @@ static gboolean reload(gpointer _) {
 		return G_SOURCE_REMOVE;
 	}
 	hands_forget();
+	g_clear_pointer(&W.cells, gpu_cells_free);
 	g_clear_pointer(&W.bh_map, g_free);
 	W.bh_gen++;
 	video_set_hw_decode(W.cfg.hw_decode);
@@ -1928,6 +2073,7 @@ static void output_destroy_surface(Output *o) {
 	if (o->surface)
 		wl_surface_destroy(o->surface);
 	g_free(o->shown);
+	text_grid_free(&o->text);
 	o->shown = NULL, o->nshown = 0;
 	o->frame_cb = NULL, o->viewport = NULL, o->layer = NULL, o->surface = NULL, o->configured = FALSE;
 }
@@ -1986,7 +2132,7 @@ static void registry_global(void *data, struct wl_registry *r, uint32_t name, co
 	} else if (!strcmp(iface, wp_viewporter_interface.name)) {
 		W.viewporter = wl_registry_bind(r, name, &wp_viewporter_interface, 1);
 	} else if (!strcmp(iface, lnome_wallpaper_v1_interface.name) && !g_getenv("LNOME_WALLPAPER_NO_GPU")) {
-		W.lw_version = MIN(version, 2u);
+		W.lw_version = MIN(version, 3u);
 		W.lw = wl_registry_bind(r, name, &lnome_wallpaper_v1_interface, W.lw_version);
 	} else if (!strcmp(iface, wl_output_interface.name)) {
 		Output *o = g_new0(Output, 1);
@@ -2149,13 +2295,86 @@ static gboolean on_power_tick(gpointer _) {
 	return G_SOURCE_CONTINUE;
 }
 
+// What it's doing, for Settings: how niri shows it decides most of the cost.
+static const char *stats_mode(void) {
+	if (W.held_until)
+		return "held";
+	if (W.on_battery)
+		return "paused";
+	if (W.hidden)
+		return "hidden";
+	if (W.cfg.generated)
+		return gen_text() ? "text" : !gen_on_gpu() ? "cpu"
+			: niri_cells() && W.cfg.style != STYLE_NORMAL ? "niri-cells" : "shader";
+	return W.video ? "video" : W.cached ? "loop" : "still";
+}
+
 static gboolean on_stats(gpointer _) {
-	g_printerr("lnome-wallpaper: %d frames drawn, %d commits, %.2f ms/frame, damage %.1f%% of the screen%s\n",
-		W.st_frames, W.st_commits, W.st_frames ? W.st_render_us / 1000.0 / W.st_frames : 0.0,
-		W.st_screen_px ? 100.0 * W.st_damage_px / W.st_screen_px : 0.0, W.hidden ? " (hidden: paused)" : "");
+	gint64 now = g_get_monotonic_time();
+	double secs = W.stats_at ? (now - W.stats_at) / 1e6 : 1.0;
+	W.stats_at = now;
+	double gpu_ms = gen_text() ? gpu_cells_take_gpu_ms(W.cells) : -1;
+	double fps = W.st_commits / MAX(secs, 0.001);
+	double cpu_ms = W.st_frames ? W.st_render_us / 1000.0 / W.st_frames : 0.0;
+	double damage = W.st_screen_px ? 100.0 * W.st_damage_px / W.st_screen_px : 0.0;
+	long cells = W.st_frames ? W.st_cells / W.st_frames : 0;
+	if (W.debug) {
+		g_autofree char *gpu = gpu_ms >= 0 ? g_strdup_printf(", GPU %.2f ms", gpu_ms) : g_strdup("");
+		g_printerr("lnome-wallpaper: %d frames drawn, %d commits, %.2f ms/frame (scene %.2f ms%s, %ld cells changed), "
+			   "damage %.1f%% of the screen [%s]\n",
+			W.st_frames, W.st_commits, cpu_ms, W.st_frames ? W.st_scene_us / 1000.0 / W.st_frames : 0.0, gpu,
+			cells, damage, stats_mode());
+	}
+	if (now < W.report_until) {
+		g_autofree char *path = g_build_filename(g_get_user_runtime_dir(), "lnome-wallpaper.stats", NULL);
+		g_autofree char *text = g_strdup_printf("mode=%s\nfps=%.1f\ncpu_ms=%.2f\ngpu_ms=%.3f\ncells=%ld\ncols=%d\nrows=%d\n"
+							"damage=%.1f\n",
+			stats_mode(), fps, cpu_ms, gpu_ms, cells, W.outputs ? ((Output *)W.outputs->data)->text.cols : 0,
+			W.outputs ? ((Output *)W.outputs->data)->text.rows : 0, damage);
+		g_file_set_contents(path, text, -1, NULL);
+	}
 	W.st_frames = W.st_commits = 0;
-	W.st_render_us = 0;
+	W.st_render_us = W.st_scene_us = 0;
+	W.st_cells = 0;
 	W.st_damage_px = W.st_screen_px = 0;
+	if (!W.debug && now >= W.report_until) {
+		W.stats_id = 0;
+		W.stats_at = 0;
+		return G_SOURCE_REMOVE;
+	}
+	return G_SOURCE_CONTINUE;
+}
+
+static gboolean on_report(gpointer _) {
+	W.report_until = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+	if (!W.stats_id) {
+		W.stats_at = g_get_monotonic_time();
+		W.st_frames = W.st_commits = 0;
+		W.st_render_us = W.st_scene_us = 0;
+		W.st_cells = 0;
+		W.st_damage_px = W.st_screen_px = 0;
+		gpu_cells_take_gpu_ms(W.cells);
+		W.stats_id = g_timeout_add_seconds(1, on_stats, NULL);
+	}
+	return G_SOURCE_CONTINUE;
+}
+
+static gboolean on_hold_end(gpointer _) {
+	W.held_id = 0;
+	W.held_until = 0;
+	if (W.video && !W.on_battery && !W.hidden)
+		video_set_paused(W.video, FALSE);
+	draw_dirty();
+	return G_SOURCE_REMOVE;
+}
+
+static gboolean on_hold(gpointer _) {
+	W.held_until = g_get_monotonic_time() + 12 * G_USEC_PER_SEC;
+	if (W.video)
+		video_set_paused(W.video, TRUE);
+	if (W.held_id)
+		g_source_remove(W.held_id);
+	W.held_id = g_timeout_add_seconds(12, on_hold_end, NULL);
 	return G_SOURCE_CONTINUE;
 }
 
@@ -2226,7 +2445,9 @@ int main(int argc, char **argv) {
 	W.slow = W.cfg.slow_in_saver && in_saver();
 	g_timeout_add_seconds(10, on_power_tick, NULL);
 	if (W.debug)
-		g_timeout_add_seconds(1, on_stats, NULL);
+		W.stats_id = g_timeout_add_seconds(1, on_stats, NULL);
+	g_unix_signal_add(SIGUSR1, on_report, NULL);
+	g_unix_signal_add(SIGUSR2, on_hold, NULL);
 	g_unix_signal_add(SIGTERM, on_signal, NULL);
 	g_unix_signal_add(SIGINT, on_signal, NULL);
 

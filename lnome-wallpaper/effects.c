@@ -265,6 +265,10 @@ static inline uint32_t nearest(const Palette *p, int r, int g, int b) {
 	return p->colors[p->lut[(clamp8(r) >> 3) << 10 | (clamp8(g) >> 3) << 5 | (clamp8(b) >> 3)]];
 }
 
+uint32_t palette_snap(const Palette *p, int r, int g, int b) {
+	return nearest(p, r, g, b);
+}
+
 static inline void put(uint8_t *px, uint32_t c) {
 	px[0] = c & 0xff, px[1] = (c >> 8) & 0xff, px[2] = (c >> 16) & 0xff, px[3] = 255;
 }

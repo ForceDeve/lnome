@@ -9,7 +9,7 @@ use smithay::wayland::compositor::{with_states, Cacheable};
 
 use super::raw::lnome_wallpaper::v1::server::lnome_wallpaper_v1::{self, LnomeWallpaperV1};
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// How a surface's buffer is scaled; double-buffered surface state.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

@@ -10,7 +10,7 @@
     one. The global's presence tells the client the compositor can do it.
   </description>
 
-  <interface name="lnome_wallpaper_v1" version="2">
+  <interface name="lnome_wallpaper_v1" version="3">
     <request name="destroy" type="destructor"/>
 
     <enum name="scaling">
@@ -44,7 +44,9 @@
         [15] dithered pixel size, [16] dither matrix (0, 4, 8), [17] palette size, [18] glyphs,
         [19] cell width, [20] cell height, [21] grid x, [22] grid y (signed 24-bit), [23] columns,
         [24] rows, [25] flags (bit 0 tinted cell background, bit 1 characters in palette
-        colours), [26] fixed character colour (0 = own), [27] dither spread (0..255);
+        colours, bits 8-15 since version 3: steadiness, how far past a character's brightness
+        level a cell must go before it changes, in hundredths of a level; never held when the
+        cell goes dark), [26] fixed character colour (0 = own), [27] dither spread (0..255);
         [32 + i] palette colour i.
         The meadow has its own meaning for [5] hour of the day * 1000, [6] wind * 1000, [8]
         clouds * 1000, [10] the grass's colour. So have the hands: [5] angle they come in at
@@ -57,7 +59,9 @@
         ASCII: the next cell-height rows hold the font, glyph i at x = i * cell width, coverage
         in red.
         Any commit redraws the whole surface: a client typically rewrites the time and damages
-        row 0 only, so the map is uploaded once.
+        row 0 only, so the map is uploaded once. Since version 3 the compositor works dithered
+        and ASCII pictures out once per block or character on each commit and keeps them, so a
+        client needs no text mode of its own for them.
       </description>
       <arg name="surface" type="object" interface="wl_surface"/>
       <arg name="scaling" type="uint" enum="scaling"/>
