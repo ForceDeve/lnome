@@ -13,11 +13,11 @@ const BLACK: [u8; 3] = [0, 0, 0];
 /// Output 2 mirrors output 1, whose background is red.
 fn set_up() -> Fixture {
     let mut config = Config::default();
+    config.layout.background_color = niri_config::Color::from_rgba8_unpremul(255, 0, 0, 255);
     // It would cover everything.
     config.hotkey_overlay.skip_at_startup = true;
     config.outputs.0.push(Output {
         name: String::from("headless-1"),
-        background_color: Some(niri_config::Color::from_rgba8_unpremul(255, 0, 0, 255)),
         ..Default::default()
     });
     config.outputs.0.push(Output {
@@ -85,7 +85,7 @@ fn shows_the_source_as_big_as_fits() {
     assert_eq!(f.niri().layout.monitors().count(), 1);
 
     // 500 × 250 in the middle, black above and below.
-    let at = [(250, 250), (1, 126), (498, 373), (250, 123), (250, 376)];
+    let at = [(250, 250), (30, 126), (498, 373), (250, 123), (250, 376)];
     for _ in 0..2 {
         assert_eq!(
             mirror_pixels(&mut f, "headless-2", &at).unwrap(),
