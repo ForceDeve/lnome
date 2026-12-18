@@ -61,6 +61,15 @@ fn write_atomic(name: &str, text: &str) {
     }
 }
 
+/// How often the computer has slept (or tried to) since it started.
+pub fn sleep_count() -> u64 {
+    ["success", "fail"]
+        .iter()
+        .filter_map(|f| std::fs::read_to_string(format!("/sys/power/suspend_stats/{f}")).ok())
+        .filter_map(|s| s.trim().parse::<u64>().ok())
+        .sum()
+}
+
 /// Before the session pauses: what's open, as (app id, pid).
 pub fn save_apps(apps: impl IntoIterator<Item = (String, Option<i32>)>) {
     let mut seen = std::collections::HashSet::new();

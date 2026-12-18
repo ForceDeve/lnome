@@ -83,6 +83,10 @@ pub struct Tty {
     udev_dispatcher: Dispatcher<'static, UdevBackend, State>,
     libinput: Libinput,
     gpu_manager: GpuManager<GbmGlesBackend<GlesRenderer, DrmDeviceFd>>,
+    /// lnome, for waking up (watch_display).
+    frames_presented: u64,
+    sleeps_before_pause: u64,
+    display_watch: u64,
     // DRM node corresponding to the primary GPU. May or may not be the same as
     // primary_render_node.
     primary_node: DrmNode,
@@ -498,6 +502,9 @@ impl Tty {
             udev_dispatcher,
             libinput,
             gpu_manager,
+            frames_presented: 0,
+            sleeps_before_pause: crate::utils::wake_guard::sleep_count(),
+            display_watch: 0,
             primary_node,
             primary_render_node,
             ignored_nodes: HashSet::new(),
@@ -548,6 +555,13 @@ impl Tty {
                 warn!("error adding device: {err:?}");
             }
         }
+
+        // lnome: started on a GPU that has lost its memory, as the login screen is after a wake
+        // that went wrong. See to it that there's a picture.
+        if smithay::backend::drm::compositor::nvidia_memory_lost() {
+            info!("the GPU has slept without its memory being kept; watching the display");
+            self.watch_display(niri);
+        }
     }
 
     fn on_udev_event(&mut self, niri: &mut Niri, event: UdevEvent) {
@@ -596,6 +610,7 @@ impl Tty {
 
                 // lnome: what's open, in case the GPU doesn't come back (utils/wake_guard.rs).
                 crate::utils::wake_guard::disarm();
+                self.sleeps_before_pause = crate::utils::wake_guard::sleep_count();
                 crate::utils::wake_guard::save_apps(niri.layout.windows().map(|(_, mapped)| {
                     let app_id = crate::utils::with_toplevel_role(mapped.toplevel(), |role| role.app_id.clone());
                     (app_id.unwrap_or_default(), mapped.credentials().map(|c| c.pid))
@@ -632,8 +647,16 @@ impl Tty {
                 if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
                     if std::fs::remove_file(Path::new(&dir).join("lnome-test-gpu-rebuild")).is_ok() {
                         warn!("rebuilding the GPU because a test asked for it");
+                        smithay::backend::drm::compositor::assume_nvidia_memory_lost();
                         reset_nodes.extend(self.devices.values().filter_map(|d| d.render_node));
                     }
+                }
+                // The GPU's own word can't be trusted right after waking: it has said "fine" and
+                // failed seconds later. If it slept without its memory, rebuild in any case.
+                let slept = crate::utils::wake_guard::sleep_count() != self.sleeps_before_pause;
+                if slept && smithay::backend::drm::compositor::nvidia_memory_lost() {
+                    info!("slept without the GPU's memory being kept");
+                    reset_nodes.extend(self.devices.values().filter_map(|d| d.render_node));
                 }
                 let lost: HashSet<DrmNode> = self
                     .devices
@@ -755,7 +778,11 @@ impl Tty {
                 }
 
                 if !lost.is_empty() {
-                    self.check_rebuilt_later(niri, lost, 1);
+                    // What the rebuild itself sets off (a mode switch counts as a purge).
+                    let _ = self.reset_render_nodes();
+                }
+                if slept || !lost.is_empty() {
+                    self.watch_display(niri);
                 }
 
                 if self.update_output_config_on_resume {
@@ -772,89 +799,127 @@ impl Tty {
         }
     }
 
-    /// Looks at rebuilt GPUs again in a moment, when the driver has finished waking.
+    /// For a while after waking: do frames get drawn, and do they reach the screen?
     ///
-    /// A reset report alone doesn't mean the rebuild failed: NVIDIA also reports a purge for mode
-    /// switches, and the rebuild does one. What counts is whether the GPU draws.
-    fn check_rebuilt_later(&mut self, niri: &mut Niri, nodes: HashSet<DrmNode>, attempt: u32) {
-        let delay = Duration::from_millis(500 * u64::from(attempt));
-        let res = niri.event_loop.insert_source(Timer::from_duration(delay), move |_, _, state| {
-            state.backend.tty().check_rebuilt(&mut state.niri, nodes.clone(), attempt);
-            TimeoutAction::Drop
+    /// NVIDIA can accept a frame, show nothing and never say so, with no error anywhere; niri
+    /// would wait for that frame for ever. So what counts is frames presented.
+    fn watch_display(&mut self, niri: &mut Niri) {
+        const TICK: Duration = Duration::from_secs(1);
+        const TICKS: u32 = 40;
+        /// A frame that isn't on the screen after this many ticks never will be.
+        const STALLED: u32 = 3;
+        /// Rebuilds before giving up, and those for a mere report that memory was purged.
+        const REBUILDS: u32 = 4;
+        const PURGE_REBUILDS: u32 = 1;
+
+        self.display_watch = self.display_watch.wrapping_add(1);
+        let watch = self.display_watch;
+        let (mut tick, mut stalled, mut rebuilds, mut purge_rebuilds) = (0, 0, 0, 0);
+        let mut presented = self.frames_presented;
+        let first = presented;
+
+        // Something to show, even if nothing on the screen moves.
+        niri.queue_redraw_all();
+
+        let res = niri.event_loop.insert_source(Timer::from_duration(TICK), move |_, _, state| {
+            let tty = state.backend.tty();
+            let niri = &mut state.niri;
+            // Asleep or on another VT (the next activation starts anew), or watched anew.
+            if tty.display_watch != watch || !tty.session.is_active() {
+                return TimeoutAction::Drop;
+            }
+            tick += 1;
+
+            let waiting = niri
+                .output_state
+                .values()
+                .any(|o| matches!(o.redraw_state, RedrawState::WaitingForVBlank { .. }));
+            if waiting && tty.frames_presented == presented {
+                stalled += 1;
+            } else {
+                stalled = 0;
+            }
+            presented = tty.frames_presented;
+
+            let mut why = None;
+            if stalled >= STALLED {
+                why = Some("frames don't reach the screen".to_owned());
+            }
+            let nodes: Vec<_> = tty.devices.iter().map(|(n, d)| (*n, d.render_node)).collect();
+            if niri.output_state.is_empty() && tty.devices.is_empty() {
+                why = Some("there's no GPU".to_owned());
+            }
+            for (node, render_node) in nodes {
+                let Some(render_node) = render_node else { continue };
+                let res = match tty.gpu_manager.single_renderer(&render_node) {
+                    Ok(mut renderer) => renderer
+                        .as_gles_renderer()
+                        .with_context(|gl| unsafe { (gpu_reset_status(gl), gpu_draws(gl)) })
+                        .map_err(|err| format!("{err:?}")),
+                    Err(err) => Err(format!("{err}")),
+                };
+                match res {
+                    Ok((0, true)) => (),
+                    Ok((PURGED, true)) if purge_rebuilds >= PURGE_REBUILDS => (),
+                    Ok((PURGED, true)) => {
+                        purge_rebuilds += 1;
+                        why = Some(format!("{node} reports its memory was purged"));
+                    }
+                    res => why = Some(format!("{node} doesn't draw: {res:?}")),
+                }
+            }
+
+            if let Some(why) = why {
+                if rebuilds >= REBUILDS {
+                    crate::utils::wake_guard::give_up(&format!("no picture after waking: {why}"));
+                }
+                rebuilds += 1;
+                warn!("after waking, {why}: rebuilding (try {rebuilds})");
+                tty.rebuild_all(niri);
+                stalled = 0;
+                presented = tty.frames_presented;
+                tick = 0;
+            }
+
+            if tick >= TICKS {
+                info!(
+                    "the screen works after waking: {} frames shown, {rebuilds} more rebuilds",
+                    presented.wrapping_sub(first)
+                );
+                return TimeoutAction::Drop;
+            }
+            TimeoutAction::ToDuration(TICK)
         });
         if let Err(err) = res {
-            warn!("couldn't schedule the check of the rebuilt GPU: {err}");
+            warn!("couldn't watch the display after waking: {err}");
         }
     }
 
-    fn check_rebuilt(&mut self, niri: &mut Niri, nodes: HashSet<DrmNode>, attempt: u32) {
-        const ATTEMPTS: u32 = 5;
+    /// Every GPU, as if unplugged and plugged back in.
+    fn rebuild_all(&mut self, niri: &mut Niri) {
+        let mut paths: Vec<_> = self
+            .udev_dispatcher
+            .as_source_ref()
+            .device_list()
+            .map(|(device_id, path)| (device_id, path.to_owned()))
+            .collect();
+        // The primary one first: the others may depend on it.
+        let primary = self.primary_node.dev_id();
+        paths.sort_by_key(|(id, _)| *id != primary);
 
-        // Asleep or on another VT again: the next activation looks for itself.
-        if !self.session.is_active() {
-            return;
-        }
-
-        let mut broken = HashSet::new();
+        let nodes: Vec<_> = self.devices.keys().copied().collect();
         for node in nodes {
-            let Some(render_node) = self.devices.get(&node).map(|d| d.render_node) else {
-                warn!("GPU {node} wasn't added again (attempt {attempt})");
-                broken.insert(node);
-                continue;
-            };
-            let Some(render_node) = render_node else {
-                warn!("GPU {node} has no renderer (attempt {attempt})");
-                broken.insert(node);
-                continue;
-            };
-            let res = match self.gpu_manager.single_renderer(&render_node) {
-                Ok(mut renderer) => renderer
-                    .as_gles_renderer()
-                    .with_context(|gl| unsafe { (gpu_reset_status(gl), gpu_draws(gl)) })
-                    .map_err(|err| format!("{err:?}")),
-                Err(err) => Err(format!("{err}")),
-            };
-            match res {
-                Ok((status, true)) => {
-                    info!("GPU {node} draws after the rebuild (attempt {attempt}, reset status {status:#x})");
-                }
-                res => {
-                    warn!("GPU {node} doesn't draw after the rebuild (attempt {attempt}): {res:?}");
-                    broken.insert(node);
-                }
+            self.device_removed(node.dev_id(), niri);
+        }
+        for (device_id, path) in paths {
+            if let Err(err) = self.device_added(device_id, &path, niri) {
+                warn!("error adding device: {err:?}");
             }
         }
+        let _ = self.reset_render_nodes();
 
-        if !broken.is_empty() {
-            if attempt >= ATTEMPTS {
-                crate::utils::wake_guard::give_up("couldn't rebuild the GPU after waking");
-            }
-
-            let mut paths = self
-                .udev_dispatcher
-                .as_source_ref()
-                .device_list()
-                .map(|(device_id, path)| (device_id, path.to_owned()))
-                .collect::<HashMap<_, _>>();
-            let mut order: Vec<_> = broken.iter().copied().collect();
-            order.sort_by_key(|node| *node != self.primary_node);
-            for node in &order {
-                if self.devices.contains_key(node) {
-                    self.device_removed(node.dev_id(), niri);
-                }
-            }
-            for node in &order {
-                let Some(path) = paths.remove(&node.dev_id()) else {
-                    continue;
-                };
-                if let Err(err) = self.device_added(node.dev_id(), &path, niri) {
-                    warn!("error adding device: {err:?}");
-                }
-            }
-            self.refresh_ipc_outputs(niri);
-            self.check_rebuilt_later(niri, broken, attempt + 1);
-        }
-
+        self.refresh_ipc_outputs(niri);
+        niri.monitors_active = true;
         self.set_monitors_active(true);
         niri.queue_redraw_all();
     }
@@ -1781,6 +1846,7 @@ impl Tty {
         let span = tracy_client::span!("Tty::on_vblank");
 
         let now = get_monotonic_time();
+        self.frames_presented = self.frames_presented.wrapping_add(1);
 
         let Some(device) = self.devices.get_mut(&node) else {
             // I've seen it happen.
@@ -3754,6 +3820,9 @@ mod tests {
         "#);
     }
 }
+
+/// GL_PURGED_CONTEXT_RESET_NV
+const PURGED: u32 = 0x92BB;
 
 /// glGetGraphicsResetStatus (OpenGL ES 3.2), or 0 (no reset) where there's no such call. A context
 /// that can't even say its version is as good as lost.

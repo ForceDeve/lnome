@@ -1203,7 +1203,8 @@ where
                     }))
                 })?
             && plane_has_property(&*surface, surface.plane(), "IN_FENCE_FD")?
-            && !(is_nvidia && nvidia_drm_version().unwrap_or((0, 0, 0)) < (560, 35, 3));
+            && !(is_nvidia && nvidia_drm_version().unwrap_or((0, 0, 0)) < (560, 35, 3))
+            && !(is_nvidia && nvidia_memory_lost());
 
         for format in color_formats {
             debug!("Testing color format: {}", format);
@@ -1386,7 +1387,8 @@ where
                     }))
                 })?
             && plane_has_property(&*surface, surface.plane(), "IN_FENCE_FD")?
-            && !(is_nvidia && nvidia_drm_version().unwrap_or((0, 0, 0)) < (560, 35, 3));
+            && !(is_nvidia && nvidia_drm_version().unwrap_or((0, 0, 0)) < (560, 35, 3))
+            && !(is_nvidia && nvidia_memory_lost());
 
         let (swapchain, is_opaque) = Self::test_format(
             &surface,
@@ -4411,6 +4413,44 @@ impl<
             FrameError::FramebufferExport(err) => SwapBuffersError::ContextLost(Box::new(err)),
         }
     }
+}
+
+static NVIDIA_MEMORY_LOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// lnome: acts as if NVIDIA had lost its video memory, to try that path without sleeping.
+pub fn assume_nvidia_memory_lost() {
+    NVIDIA_MEMORY_LOST.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// lnome: whether the computer has slept since it started with an NVIDIA driver that doesn't keep
+/// video memory meanwhile.
+///
+/// The display semaphores nvidia-drm uses for `IN_FENCE_FD` are in that memory. Afterwards they
+/// all look taken (`tryInitDisplaySemaphore` fails), so a commit with a fence is dropped, *after*
+/// the point where nvidia-drm may still report an error: the commit "succeeds", nothing is shown
+/// and no flip event ever comes. Without a fence the semaphores aren't used; the compositor waits
+/// for the frame itself.
+pub fn nvidia_memory_lost() -> bool {
+    if NVIDIA_MEMORY_LOST.load(std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
+    let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+    // The open kernel modules always keep it; the proprietary one only when asked to.
+    let version = read("/proc/driver/nvidia/version");
+    if version.is_empty() || version.contains("Open Kernel Module") {
+        return false;
+    }
+    let keeps = read("/proc/driver/nvidia/params")
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .any(|(k, v)| k.trim() == "PreserveVideoMemoryAllocations" && v.trim() == "1");
+    if keeps {
+        return false;
+    }
+    // Failed tries count too: the driver had been put to sleep by then.
+    ["success", "fail"].iter().any(|f| {
+        read(&format!("/sys/power/suspend_stats/{f}")).trim().parse::<u64>().unwrap_or(0) > 0
+    })
 }
 
 fn nvidia_drm_version() -> Option<(u32, u32, u32)> {
