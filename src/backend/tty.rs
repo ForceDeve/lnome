@@ -1899,7 +1899,9 @@ impl Tty {
             target: RenderTarget::Output,
             xray: None,
         };
+        let elements_timer = crate::frame_stats::stage(crate::frame_stats::Stage::Elements);
         let mut elements = niri.render_to_vec(ctx, output, true);
+        drop(elements_timer);
 
         // Visualize the damage, if enabled.
         if niri.debug_draw_damage {
@@ -1941,7 +1943,10 @@ impl Tty {
 
         // Hand them over to the DRM.
         let drm_compositor = &mut surface.compositor;
-        match drm_compositor.render_frame::<_, _>(&mut renderer, &elements, [0.; 4], flags) {
+        let draw_timer = crate::frame_stats::stage(crate::frame_stats::Stage::Draw);
+        let drawn = drm_compositor.render_frame::<_, _>(&mut renderer, &elements, [0.; 4], flags);
+        drop(draw_timer);
+        match drawn {
             Ok(res) => {
                 let needs_sync = res.needs_sync()
                     || self
@@ -1952,6 +1957,7 @@ impl Tty {
                 if needs_sync {
                     if let PrimaryPlaneElement::Swapchain(element) = res.primary_element {
                         let _span = tracy_client::span!("wait for completion");
+                        let _t = crate::frame_stats::stage(crate::frame_stats::Stage::SyncWait);
                         if let Err(err) = element.sync.wait() {
                             warn!("error waiting for frame completion: {err:?}");
                         }
@@ -1968,7 +1974,10 @@ impl Tty {
                         niri.take_presentation_feedbacks(output, &res.states);
                     let data = (presentation_feedbacks, target_presentation_time);
 
-                    match drm_compositor.queue_frame(data) {
+                    let queue_timer = crate::frame_stats::stage(crate::frame_stats::Stage::Queue);
+                    let queued = drm_compositor.queue_frame(data);
+                    drop(queue_timer);
+                    match queued {
                         Ok(()) => {
                             let output_state = niri.output_state.get_mut(output).unwrap();
                             let new_state = RedrawState::WaitingForVBlank {

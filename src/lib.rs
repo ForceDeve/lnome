@@ -11,6 +11,7 @@ pub mod cursor_fx;
 #[cfg(feature = "dbus")]
 pub mod dbus;
 pub mod frame_clock;
+pub mod frame_stats;
 pub mod handlers;
 pub mod input;
 pub mod ipc;

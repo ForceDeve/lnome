@@ -217,3 +217,9 @@ assets = [
     ["resources/niri.service", "/usr/lib/systemd/user/", "644"],
     ["resources/niri-shutdown.target", "/usr/lib/systemd/user/", "644"],
 ]
+
+# lnome: smithay with per-step frame timing (vendor/smithay/src/lnome_prof.rs) and lnome's own
+# changes to the frame path.
+[patch."https://github.com/Smithay/smithay.git"]
+smithay = { path = "vendor/smithay" }
+smithay-drm-extras = { path = "vendor/smithay/smithay-drm-extras" }

@@ -810,17 +810,22 @@ impl State {
     pub fn refresh_and_flush_clients(&mut self) {
         let _span = tracy_client::span!("State::refresh_and_flush_clients");
 
+        let _loop = smithay::lnome_prof::scope("nr_loop_turn");
         self.refresh();
 
         // Advance animations to the current time (not target render time) before rendering outputs
         // in order to clear completed animations and render elements. Even if we're not rendering,
         // it's good to advance every now and then so the workspace clean-up and animations don't
         // build up (the 1 second frame callback timer will call this line).
-        self.niri.advance_animations();
+        {
+            let _t = smithay::lnome_prof::scope("nr_advance_animations");
+            self.niri.advance_animations();
+        }
 
         self.niri.redraw_queued_outputs(&mut self.backend);
 
         {
+            let _t = smithay::lnome_prof::scope("nr_flush_clients");
             let _span = tracy_client::span!("flush_clients");
             self.niri.display_handle.flush_clients().unwrap();
         }
@@ -848,45 +853,46 @@ impl State {
 
     fn refresh(&mut self) {
         let _span = tracy_client::span!("State::refresh");
+        let _refresh = smithay::lnome_prof::scope("nr_refresh_total");
 
         // Handle commits for surfaces whose blockers cleared this cycle. This should happen before
         // layout.refresh() since this is where these surfaces handle commits.
-        self.notify_blocker_cleared();
+        { let _t = smithay::lnome_prof::scope("nr_notify_blocker_cleared"); self.notify_blocker_cleared(); }
 
         // These should be called periodically, before flushing the clients.
-        self.niri.popups.cleanup();
-        self.refresh_popup_grab();
-        self.update_keyboard_focus();
+        { let _t = smithay::lnome_prof::scope("nr_popupscleanup"); self.niri.popups.cleanup(); }
+        { let _t = smithay::lnome_prof::scope("nr_refresh_popup_grab"); self.refresh_popup_grab(); }
+        { let _t = smithay::lnome_prof::scope("nr_update_keyboard_focus"); self.update_keyboard_focus(); }
 
         // Should be called before refresh_layout() because that one will refresh other window
         // states and then send a pending configure.
-        self.niri.refresh_window_states();
+        { let _t = smithay::lnome_prof::scope("nr_refresh_window_states"); self.niri.refresh_window_states(); }
 
         // Needs to be called after updating the keyboard focus.
-        self.niri.refresh_layout();
+        { let _t = smithay::lnome_prof::scope("nr_refresh_layout"); self.niri.refresh_layout(); }
 
-        self.niri.cursor_manager.check_cursor_image_surface_alive();
-        self.niri.refresh_pointer_outputs();
-        self.niri.global_space.refresh();
-        self.niri.refresh_idle_inhibit();
-        self.refresh_interactive_screenshot();
-        self.refresh_pointer_contents();
-        foreign_toplevel::refresh(self);
-        ext_workspace::refresh(self);
+        { let _t = smithay::lnome_prof::scope("nr_cursor_managercheck_cursor_image_surface_alive"); self.niri.cursor_manager.check_cursor_image_surface_alive(); }
+        { let _t = smithay::lnome_prof::scope("nr_refresh_pointer_outputs"); self.niri.refresh_pointer_outputs(); }
+        { let _t = smithay::lnome_prof::scope("nr_global_spacerefresh"); self.niri.global_space.refresh(); }
+        { let _t = smithay::lnome_prof::scope("nr_refresh_idle_inhibit"); self.niri.refresh_idle_inhibit(); }
+        { let _t = smithay::lnome_prof::scope("nr_refresh_interactive_screenshot"); self.refresh_interactive_screenshot(); }
+        { let _t = smithay::lnome_prof::scope("nr_refresh_pointer_contents"); self.refresh_pointer_contents(); }
+        { let _t = smithay::lnome_prof::scope("nr_foreign_toplevel"); foreign_toplevel::refresh(self); }
+        { let _t = smithay::lnome_prof::scope("nr_ext_workspace"); ext_workspace::refresh(self); }
 
         #[cfg(feature = "xdp-gnome-screencast")]
-        self.niri.refresh_mapped_cast_outputs();
+        { let _t = smithay::lnome_prof::scope("nr_refresh_mapped_cast_outputs"); self.niri.refresh_mapped_cast_outputs(); }
         // Should happen before refresh_window_rules(), but after anything that can start or stop
         // screencasts.
         #[cfg(feature = "xdp-gnome-screencast")]
-        self.niri.refresh_mapped_cast_window_rules();
-        self.ipc_refresh_casts();
+        { let _t = smithay::lnome_prof::scope("nr_refresh_mapped_cast_window_rules"); self.niri.refresh_mapped_cast_window_rules(); }
+        { let _t = smithay::lnome_prof::scope("nr_ipc_refresh_casts"); self.ipc_refresh_casts(); }
 
-        self.niri.refresh_window_rules();
-        self.refresh_ipc_outputs();
-        self.ipc_refresh_layout();
-        self.ipc_refresh_keyboard_layout_index();
-        self.ipc_refresh_keyboard_locks();
+        { let _t = smithay::lnome_prof::scope("nr_refresh_window_rules"); self.niri.refresh_window_rules(); }
+        { let _t = smithay::lnome_prof::scope("nr_refresh_ipc_outputs"); self.refresh_ipc_outputs(); }
+        { let _t = smithay::lnome_prof::scope("nr_ipc_refresh_layout"); self.ipc_refresh_layout(); }
+        { let _t = smithay::lnome_prof::scope("nr_ipc_refresh_keyboard_layout_index"); self.ipc_refresh_keyboard_layout_index(); }
+        { let _t = smithay::lnome_prof::scope("nr_ipc_refresh_keyboard_locks"); self.ipc_refresh_keyboard_locks(); }
 
         // Needs to be called after updating the keyboard focus.
         #[cfg(feature = "dbus")]
@@ -4794,6 +4800,7 @@ impl Niri {
 
     fn redraw(&mut self, backend: &mut Backend, output: &Output) {
         let _span = tracy_client::span!("Niri::redraw");
+        let _frame_timer = crate::frame_stats::redraw();
 
         // Verify our invariant.
         let state = self.output_state.get_mut(output).unwrap();
@@ -4807,7 +4814,10 @@ impl Niri {
         // Freeze the clock at the target time.
         self.clock.set_unadjusted(target_presentation_time);
 
-        self.update_render_elements(Some(output));
+        {
+            let _t = crate::frame_stats::stage(crate::frame_stats::Stage::Update);
+            self.update_render_elements(Some(output));
+        }
 
         let mut res = RenderResult::Skipped;
         if self.monitors_active {
@@ -4836,6 +4846,12 @@ impl Niri {
             // Render.
             res = backend.render(self, output, target_presentation_time);
         }
+
+        crate::frame_stats::outcome(match res {
+            RenderResult::Submitted => crate::frame_stats::Outcome::Submitted,
+            RenderResult::NoDamage => crate::frame_stats::Outcome::NoDamage,
+            RenderResult::Skipped => crate::frame_stats::Outcome::Skipped,
+        });
 
         let is_locked = self.is_locked();
         let state = self.output_state.get_mut(output).unwrap();
@@ -4903,7 +4919,11 @@ impl Niri {
         //
         // However, this should probably be restricted to sending frame callbacks to more surfaces,
         // to err on the safe side.
-        self.send_frame_callbacks(output);
+        {
+            let _t = crate::frame_stats::stage(crate::frame_stats::Stage::Callbacks);
+            self.send_frame_callbacks(output);
+        }
+        let _capture_timer = crate::frame_stats::stage(crate::frame_stats::Stage::Capture);
         backend.with_primary_renderer(|renderer| {
             #[cfg(feature = "xdp-gnome-screencast")]
             {

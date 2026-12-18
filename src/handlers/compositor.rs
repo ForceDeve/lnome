@@ -55,9 +55,20 @@ impl CompositorHandler for State {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        let _commit_timer = crate::frame_stats::stage(crate::frame_stats::Stage::Commit);
         let _span = tracy_client::span!("CompositorHandler::commit");
         let _span = trace_span!("commit", surface = %surface.id()).entered();
         trace!("commit");
+        crate::frame_stats::commit(surface);
+
+        // lnome: many small damage rectangles cost more than a few bigger ones (utils/damage_merge.rs).
+        let (before, after) = smithay::wayland::compositor::with_states(surface, |states| {
+            let mut attrs = states
+                .cached_state
+                .get::<smithay::wayland::compositor::SurfaceAttributes>();
+            crate::utils::damage_merge::merge_damage(&mut attrs.current().damage)
+        });
+        crate::frame_stats::damage_rects(before, after);
 
         on_commit_buffer_handler::<Self>(surface);
         self.backend.early_import(surface);
