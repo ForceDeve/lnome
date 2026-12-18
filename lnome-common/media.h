@@ -26,6 +26,7 @@ typedef struct {
 	int shuffle;      // -1: it can't; 0, 1
 	int loop;         // -1: it can't; 0: no, 1: this song, 2: the list
 	int players;      // how many there are
+	int volume;       // the player's own, 0..100; -1: not known (see "level")
 } MediaState;
 
 #define MEDIA_ART 360
@@ -37,4 +38,9 @@ void media_free(Media *m);
 const MediaState *media_state(Media *m);
 gint64 media_position(const MediaState *s); // now
 // toggle, next, prev, seek <µs>, shuffle, loop, raise (its window), player (the next player)
+// volume =N, volume +N, volume -N: the player's, in %. One that has none or doesn't obey (browsers): its
+//   sound's in PipeWire. level: find that one out, if it isn't known yet.
+// browsers 0, browsers 1: whether web browsers count as players (they do to begin with)
 void media_command(Media *m, const char *command);
+// Called when "volume" found nothing to change.
+void media_on_no_volume(Media *m, void (*none)(gpointer data));

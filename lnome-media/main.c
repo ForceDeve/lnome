@@ -3,7 +3,8 @@
 //
 //   out:  {"title":…}   the song, one JSON object a line, whenever something changes ({} = nothing)
 //         =0a1f…        the visualiser's bars, two hex digits each
-//   in:   toggle, next, prev, seek <µs>, shuffle, loop, raise, player   (media.h)
+//         !             the volume couldn't be changed: the player has none
+//   in:   media.h's commands, and
 //         bars <frames a second> <how many>    the visualiser on; "bars 0 0": off (and not listening)
 #include "media.h"
 #include "spectrum.h"
@@ -46,10 +47,10 @@ static void on_media(const MediaState *m, gpointer _) {
 			g_string_append_printf(s, "\"color\":[%d,%d,%d],", m->color[0], m->color[1], m->color[2]);
 		g_string_append_printf(s,
 			"\"playing\":%s,\"length\":%lld,\"position\":%lld,\"rate\":%d,\"toggle\":%s,\"next\":%s,\"prev\":%s,"
-			"\"seek\":%s,\"shuffle\":%d,\"loop\":%d,\"players\":%d",
+			"\"seek\":%s,\"shuffle\":%d,\"loop\":%d,\"players\":%d,\"volume\":%d",
 			m->playing ? "true" : "false", (long long)m->length, (long long)media_position(m), (int)(m->rate * 100),
 			m->can_toggle ? "true" : "false", m->can_next ? "true" : "false", m->can_prev ? "true" : "false",
-			m->can_seek ? "true" : "false", m->shuffle, m->loop, m->players);
+			m->can_seek ? "true" : "false", m->shuffle, m->loop, m->players, m->volume);
 	}
 	g_string_append(s, "}");
 	if (g_strcmp0(last, s->str)) {
@@ -58,6 +59,11 @@ static void on_media(const MediaState *m, gpointer _) {
 	}
 	g_free(last);
 	last = g_string_free(s, FALSE);
+}
+
+static void on_no_volume(gpointer _) {
+	puts("!");
+	fflush(stdout);
 }
 
 static gboolean on_bars(gpointer _) {
@@ -111,6 +117,7 @@ int main(void) {
 	g_setenv("GIO_USE_VFS", "local", TRUE); // only plain files: no need for gvfs
 	loop = g_main_loop_new(NULL, FALSE);
 	media = media_new(on_media, NULL);
+	media_on_no_volume(media, on_no_volume);
 	GIOChannel *in = g_io_channel_unix_new(STDIN_FILENO);
 	g_io_add_watch(in, G_IO_IN | G_IO_HUP | G_IO_ERR, on_input, NULL);
 	g_main_loop_run(loop);

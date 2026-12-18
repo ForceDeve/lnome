@@ -41,6 +41,8 @@ pub enum Look {
     Mirror,
     Dots,
     Wave,
+    /// Around the cover (in the pill: bars).
+    Ring,
     Off,
 }
 
@@ -49,6 +51,34 @@ pub enum Tint {
     Cover,
     Accent,
     Text,
+}
+
+/// How the cover is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cover {
+    Square,
+    Round,
+    /// A record with the cover in the middle, turning.
+    Record,
+    None,
+}
+
+/// Names too long for their place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Long {
+    Cut,
+    /// They slide under the pointer (and in what's opened).
+    Hover,
+    Always,
+}
+
+/// What the wheel does over the pill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wheel {
+    Volume,
+    System,
+    Song,
+    Nothing,
 }
 
 /// `[nowplaying]` in settings.ini.
@@ -63,6 +93,15 @@ pub struct Config {
     pub look: Look,
     pub tint: Tint,
     pub fps: u32,
+    pub pill_cover: Cover,
+    pub wheel: Wheel,
+    pub long: Long,
+    pub cover: Cover,
+    /// The panel: the cover above the rest, not beside it.
+    pub tall: bool,
+    /// The player's volume in it.
+    pub volume: bool,
+    pub browsers: bool,
 }
 
 impl Config {
@@ -80,6 +119,7 @@ impl Config {
                 Some("mirror") => Look::Mirror,
                 Some("dots") => Look::Dots,
                 Some("wave") => Look::Wave,
+                Some("ring") => Look::Ring,
                 Some("off") => Look::Off,
                 _ => Look::Bars,
             },
@@ -89,7 +129,41 @@ impl Config {
                 _ => Tint::Cover,
             },
             fps: if get("visualiser-fps") == Some("60") { 60 } else { 30 },
+            pill_cover: match get("pill-cover") {
+                Some("record") => Cover::Record,
+                Some("none") => Cover::None,
+                _ => Cover::Square,
+            },
+            wheel: match get("pill-wheel") {
+                Some("system") => Wheel::System,
+                Some("song") => Wheel::Song,
+                Some("nothing") => Wheel::Nothing,
+                _ => Wheel::Volume,
+            },
+            long: match get("long-names") {
+                Some("cut") => Long::Cut,
+                Some("always") => Long::Always,
+                _ => Long::Hover,
+            },
+            cover: if get("cover") == Some("record") { Cover::Record } else { Cover::Square },
+            tall: get("layout") == Some("tall"),
+            volume: b("volume", true),
+            browsers: b("browsers", true),
         }
+    }
+
+    /// The opened player's cover; the ring goes around a round one.
+    fn open_cover(&self) -> Cover {
+        if self.look == Look::Ring && self.cover == Cover::Square {
+            Cover::Round
+        } else {
+            self.cover
+        }
+    }
+
+    /// Whether the visualiser has a place of its own under the names.
+    fn has_bars(&self) -> bool {
+        !matches!(self.look, Look::Off | Look::Ring)
     }
 }
 
@@ -117,6 +191,8 @@ pub struct Track {
     shuffle: Option<bool>,
     repeat: Option<u8>,
     players: u32,
+    /// The player's own, 0..1, once known.
+    pub volume: Option<f32>,
 }
 
 impl Track {
@@ -134,6 +210,8 @@ impl Track {
 pub enum Event {
     Track(Option<Track>),
     Bars(Vec<f32>),
+    /// The player has no volume to change.
+    NoVolume,
 }
 
 fn parse(line: &str, last: &Option<Track>) -> Option<Track> {
@@ -174,6 +252,7 @@ fn parse(line: &str, last: &Option<Track>) -> Option<Track> {
         shuffle: (n("shuffle") >= 0).then(|| n("shuffle") == 1),
         repeat: (n("loop") >= 0).then(|| n("loop") as u8),
         players: n("players").max(0) as u32,
+        volume: (n("volume") >= 0).then(|| n("volume").min(100) as f32 / 100.),
     })
 }
 
@@ -183,16 +262,18 @@ struct Helper {
     stop: Arc<AtomicBool>,
     /// What it was last told of the visualiser, told again if it had to be started anew.
     bars: Arc<Mutex<String>>,
+    browsers: Arc<AtomicBool>,
 }
 
 impl Helper {
-    fn start(tx: channel::Sender<Event>) -> Self {
+    fn start(tx: channel::Sender<Event>, browsers: bool) -> Self {
         let me = Self {
             input: Arc::default(),
             stop: Arc::default(),
             bars: Arc::new(Mutex::new("bars 0 0\n".to_owned())),
+            browsers: Arc::new(AtomicBool::new(browsers)),
         };
-        let (input, stop, bars) = (me.input.clone(), me.stop.clone(), me.bars.clone());
+        let (input, stop, bars, browsers) = (me.input.clone(), me.stop.clone(), me.bars.clone(), me.browsers.clone());
         let run = move || {
             let mut failed = 0;
             while !stop.load(Ordering::SeqCst) && failed < 5 {
@@ -205,6 +286,7 @@ impl Helper {
                             if stop.load(Ordering::SeqCst) {
                                 *slot = None;
                             } else if let Some(i) = slot.as_mut() {
+                                let _ = i.write_all(browsers_line(browsers.load(Ordering::SeqCst)).as_bytes());
                                 let _ = i.write_all(bars.lock().unwrap_or_else(|e| e.into_inner()).as_bytes());
                             }
                         }
@@ -231,6 +313,14 @@ impl Helper {
         if let Some(i) = self.input.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             let _ = i.write_all(line.as_bytes());
         }
+    }
+}
+
+fn browsers_line(on: bool) -> &'static str {
+    if on {
+        "browsers 1\n"
+    } else {
+        "browsers 0\n"
     }
 }
 
@@ -262,6 +352,8 @@ fn read(child: &mut Child, tx: &channel::Sender<Event>) {
         let event = if let Some(hex) = line.strip_prefix('=') {
             let digit = |b: u8| (b as char).to_digit(16).unwrap_or(0);
             Event::Bars(hex.as_bytes().chunks_exact(2).map(|c| (digit(c[0]) * 16 + digit(c[1])) as f32 / 255.).collect())
+        } else if line == "!" {
+            Event::NoVolume
         } else {
             last = parse(&line, &last);
             Event::Track(last.clone())
@@ -283,6 +375,7 @@ pub enum Btn {
     Shuffle,
     Repeat,
     Seek,
+    Volume,
     /// The cover: the player's window.
     Raise,
     /// The player's name, when there are several: the next one.
@@ -298,6 +391,15 @@ pub struct Media {
     /// The visualiser's frames a second now (0: off).
     fps: u32,
     pub panel: Panel,
+    /// How far the record has turned, in degrees, and when that was.
+    angle: f32,
+    turned_at: Option<Instant>,
+    /// Since when long names slide.
+    slide_from: Instant,
+    /// The volume last sent, and when: a drag tells every few ms.
+    volume_sent: Option<(u32, Instant)>,
+    /// The song whose player's volume was asked for.
+    level_of: Option<(String, String, bool)>,
 }
 
 impl Media {
@@ -310,6 +412,11 @@ impl Media {
             bars: vec![0.; BARS],
             fps: 0,
             panel: Panel::new(),
+            angle: 0.,
+            turned_at: None,
+            slide_from: Instant::now(),
+            volume_sent: None,
+            level_of: None,
         }
     }
 
@@ -317,11 +424,16 @@ impl Media {
     pub fn run(&mut self, on: bool) {
         if on && self.helper.is_none() {
             info!("now playing: on");
-            self.helper = Some(Helper::start(self.tx.clone()));
+            self.helper = Some(Helper::start(self.tx.clone(), self.cfg.browsers));
         } else if !on && self.helper.take().is_some() {
             info!("now playing: off");
             self.track = None;
             self.fps = 0;
+        }
+        if let Some(h) = &self.helper {
+            if h.browsers.swap(self.cfg.browsers, Ordering::SeqCst) != self.cfg.browsers {
+                h.send(browsers_line(self.cfg.browsers));
+            }
         }
     }
 
@@ -364,7 +476,76 @@ impl Media {
                 track.at = Instant::now();
                 format!("seek {}\n", (track.position * 1e6) as i64)
             }
+            Btn::Volume => {
+                let to = (at.clamp(0., 1.) * 100.).round() as u32;
+                track.volume = Some(to as f32 / 100.);
+                self.volume_sent = Some((to, Instant::now()));
+                format!("volume ={to}\n")
+            }
         });
+    }
+
+    /// The volume slider, while it's dragged.
+    pub fn drag_volume(&mut self, at: f32) {
+        let to = (at.clamp(0., 1.) * 100.).round() as u32;
+        match self.volume_sent {
+            Some((v, _)) if v == to => {}
+            Some((_, t)) if t.elapsed() < Duration::from_millis(40) => {
+                if let Some(track) = &mut self.track {
+                    track.volume = Some(to as f32 / 100.); // told at the next move, or when let go
+                }
+            }
+            _ => self.press(Btn::Volume, at),
+        }
+    }
+
+    /// The player's volume a step up or down.
+    pub fn nudge_volume(&self, up: bool) {
+        if let Some(h) = &self.helper {
+            h.send(if up { "volume +5\n" } else { "volume -5\n" });
+        }
+    }
+
+    /// Finds out the player's volume if it isn't known: something that shows it is open.
+    pub fn want_level(&mut self) {
+        let (Some(h), Some(t)) = (&self.helper, &self.track) else { return };
+        let song = (t.app.clone(), t.title.clone(), t.playing);
+        if self.cfg.volume && t.volume.is_none() && self.level_of.as_ref() != Some(&song) {
+            h.send("level\n");
+            self.level_of = Some(song);
+        }
+    }
+
+    /// A new song, or its state. Returns whether the volume is another.
+    pub fn set_track(&mut self, track: Option<Track>) -> bool {
+        let key = |t: &Option<Track>| t.as_ref().map(|t| (t.title.clone(), t.artist.clone()));
+        if key(&self.track) != key(&track) {
+            self.slide_from = Instant::now();
+        }
+        let volume = |t: &Option<Track>| t.as_ref().and_then(|t| t.volume);
+        let other = volume(&self.track) != volume(&track);
+        self.track = track;
+        other
+    }
+
+    /// Long names start from their beginning.
+    pub fn slide_again(&mut self) {
+        self.slide_from = Instant::now();
+    }
+
+    /// Turns the record by the time since the last call.
+    pub fn turn(&mut self) {
+        let now = Instant::now();
+        if let (Some(at), true) = (self.turned_at, self.playing()) {
+            // Half of 33⅓ a minute: calmer.
+            self.angle = (self.angle + (now - at).as_secs_f32().min(0.2) * 100.) % 360.;
+        }
+        self.turned_at = Some(now);
+    }
+
+    /// No longer turning; on from here next time.
+    pub fn rest(&mut self) {
+        self.turned_at = None;
     }
 
     pub fn color(&self) -> [u8; 4] {
@@ -388,10 +569,14 @@ impl Media {
 
 // ---- drawing -------------------------------------------------------------------------------------
 
+/// Titles come from anywhere: no line breaks, and not the whole of a very long one.
+fn plain(t: &str) -> String {
+    t.chars().take(200).map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
 /// `t` in at most `max_w`, with an ellipsis if it's longer.
 pub fn fit(t: &str, size: f32, rgba: [u8; 4], bold: bool, s: f32, max_w: f32) -> Option<std::rc::Rc<text::Line>> {
-    // Titles come from anywhere: no line breaks, and not the whole of a very long one.
-    let t: String = t.chars().take(200).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let t = plain(t);
     let whole = text::cached(&t, size, rgba, bold, s)?;
     if whole.width <= max_w {
         return Some(whole);
@@ -406,6 +591,15 @@ pub fn fit(t: &str, size: f32, rgba: [u8; 4], bold: bool, s: f32, max_w: f32) ->
         }
         n -= 1 + n / 24;
     }
+}
+
+/// All of `t`, in one line.
+fn whole(t: &str, size: f32, rgba: [u8; 4], bold: bool, s: f32) -> Option<std::rc::Rc<text::Line>> {
+    text::cached(&plain(t), size, rgba, bold, s)
+}
+
+fn disc(r: Rect, len: f32) -> Disc {
+    Disc { x: r.left() + r.width() / 2., y: r.top() + r.height() / 2., r: r.width() / 2., len }
 }
 
 fn blit(pm: &mut Pixmap, src: &Pixmap, x: f32, y: f32, s: f32, opacity: f32) {
@@ -426,7 +620,7 @@ pub fn draw_art(pm: &mut Pixmap, track: &Track, icons: &mut IconCache, s: f32, r
             // Small ones from a picture averaged down first: bicubic alone would alias.
             let small = small_art(art, (r.width() * s) as u32);
             let (src, k) = match &small {
-                Some(m) => (m.as_ref(), r.width() / m.width() as f32),
+                Some(m) => (m.as_ref().as_ref(), r.width() / m.width() as f32),
                 None => (art.as_ref().as_ref(), k),
             };
             pm.draw_pixmap(0, 0, src, &p, Transform::from_row(k * s, 0., 0., k * s, r.left() * s, r.top() * s), Some(&mask));
@@ -442,22 +636,25 @@ pub fn draw_art(pm: &mut Pixmap, track: &Track, icons: &mut IconCache, s: f32, r
 }
 
 thread_local! {
-    static SMALL: std::cell::RefCell<Option<(usize, u32, Pixmap)>> = const { std::cell::RefCell::new(None) };
+    /// The last cover, averaged down by each factor that was needed.
+    static SMALL: std::cell::RefCell<Option<(Arc<Pixmap>, Vec<(u32, std::rc::Rc<Pixmap>)>)>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// `art` averaged down to no less than `px` across; `None` if it's about that size already.
-fn small_art(art: &Arc<Pixmap>, px: u32) -> Option<Pixmap> {
+fn small_art(art: &Arc<Pixmap>, px: u32) -> Option<std::rc::Rc<Pixmap>> {
     let f = art.width() / px.max(1);
     if f < 2 {
         return None;
     }
-    let id = Arc::as_ptr(art) as usize;
     SMALL.with(|c| {
         let mut c = c.borrow_mut();
-        if let Some((i, g, pm)) = &*c {
-            if (*i, *g) == (id, f) {
-                return Some(pm.clone());
-            }
+        if c.as_ref().is_none_or(|(a, _)| !Arc::ptr_eq(a, art)) {
+            *c = Some((art.clone(), Vec::new()));
+        }
+        let made = &mut c.as_mut()?.1;
+        if let Some((_, pm)) = made.iter().find(|(g, _)| *g == f) {
+            return Some(pm.clone());
         }
         let n = art.width() / f;
         let mut out = Pixmap::new(n, art.height() / f)?;
@@ -478,10 +675,8 @@ fn small_art(art: &Arc<Pixmap>, px: u32) -> Option<Pixmap> {
                 *p = (a / (f * f)) as u8;
             }
         }
-        // Only the pill's: it's drawn again and again; the panels' sizes change while they open.
-        if px < 64 {
-            *c = Some((id, f, out.clone()));
-        }
+        let out = std::rc::Rc::new(out);
+        made.push((f, out.clone()));
         Some(out)
     })
 }
@@ -538,21 +733,22 @@ pub fn draw_bars(pm: &mut PixmapMut, s: f32, r: Rect, bars: &[f32], n: usize, lo
             }
         }
         Look::Wave => {
-            let mut line = PathBuilder::new();
             let at = |i: usize| {
                 let v = value(i.min(n - 1));
                 (r.left() + r.width() * i as f32 / (n - 1).max(1) as f32, r.bottom() - 1.5 - (r.height() - 3.) * v)
             };
+            // The same line twice: alone, and as the top of the area under it.
+            let (mut line, mut area) = (PathBuilder::new(), PathBuilder::new());
             let (x0, y0) = at(0);
-            line.move_to(x0, y0);
-            for i in 1..n {
-                let ((px, py), (x, y)) = (at(i - 1), at(i));
-                let mx = (px + x) / 2.;
-                line.cubic_to(mx, py, mx, y, x, y);
+            for pb in [&mut line, &mut area] {
+                pb.move_to(x0, y0);
+                for i in 1..n {
+                    let ((px, py), (x, y)) = (at(i - 1), at(i));
+                    let mx = (px + x) / 2.;
+                    pb.cubic_to(mx, py, mx, y, x, y);
+                }
             }
             let Some(top) = line.finish() else { return };
-            let mut area = PathBuilder::new();
-            area.push_path(&top);
             area.line_to(r.right(), r.bottom());
             area.line_to(r.left(), r.bottom());
             area.close();
@@ -562,7 +758,183 @@ pub fn draw_bars(pm: &mut PixmapMut, s: f32, r: Rect, bars: &[f32], n: usize, lo
             let stroke = Stroke { width: 2., ..Default::default() };
             pm.stroke_path(&top, &color(0.95), &stroke, t, None);
         }
-        Look::Off => {}
+        Look::Ring | Look::Off => {}
+    }
+}
+
+/// The visualiser as a ring of spokes around `d`.
+fn draw_ring(pm: &mut PixmapMut, s: f32, d: Disc, bars: &[f32], rgba: [u8; 4]) {
+    if bars.is_empty() {
+        return;
+    }
+    const N: usize = 72;
+    let w = (d.r * std::f32::consts::TAU / N as f32 * 0.52).max(1.);
+    let mut pb = PathBuilder::new();
+    for i in 0..N {
+        // The low notes at the bottom, up both sides alike.
+        let side = if i <= N / 2 { i } else { N - i };
+        let v = bars[(side * (bars.len() - 1)) / (N / 2)];
+        let (sin, cos) = (i as f32 / N as f32 * std::f32::consts::TAU).sin_cos();
+        let (a, b) = (d.r + 2. + w / 2., d.r + 2.5 + w / 2. + (d.len - 3. - w).max(0.) * v);
+        pb.move_to(d.x - sin * a, d.y + cos * a);
+        pb.line_to(d.x - sin * b, d.y + cos * b);
+    }
+    if let Some(p) = pb.finish() {
+        let stroke = Stroke { width: w, line_cap: tiny_skia::LineCap::Round, ..Default::default() };
+        pm.stroke_path(&p, &paint(Color::from_rgba8(rgba[0], rgba[1], rgba[2], 235)), &stroke, Transform::from_scale(s, s), None);
+    }
+}
+
+/// A record in `r`, but for its middle.
+fn draw_record(pm: &mut Pixmap, s: f32, r: Rect, opacity: f32) {
+    let t = Transform::from_scale(s, s);
+    let (cx, cy, rad) = (r.left() + r.width() / 2., r.top() + r.height() / 2., r.width() / 2.);
+    let black = |v: u8, a: f32| paint(Color::from_rgba8(v, v, v, (a * opacity * 255.) as u8));
+    if let Some(c) = PathBuilder::from_circle(cx, cy, rad) {
+        pm.fill_path(&c, &black(17, 1.), FillRule::Winding, t, None);
+    }
+    if rad < 24. {
+        return;
+    }
+    // The light on it, in two wedges.
+    let mut pb = PathBuilder::new();
+    for start in [-60f32, 120.] {
+        pb.move_to(cx, cy);
+        for i in 0..=8 {
+            let (sin, cos) = (start + i as f32 * 30. / 8.).to_radians().sin_cos();
+            pb.line_to(cx + cos * (rad - 1.), cy + sin * (rad - 1.));
+        }
+        pb.close();
+    }
+    if let Some(p) = pb.finish() {
+        pm.fill_path(&p, &black(255, 0.06), FillRule::Winding, t, None);
+    }
+    let mut pb = PathBuilder::new();
+    let mut g = rad * 0.54;
+    while g < rad - 2. {
+        pb.push_circle(cx, cy, g);
+        g += 2.6;
+    }
+    if let Some(p) = pb.finish() {
+        pm.stroke_path(&p, &black(255, 0.05), &Stroke { width: 0.8, ..Default::default() }, t, None);
+    }
+}
+
+/// The middle of a record `d`, turned: the cover, with the hole in it.
+fn draw_label(pm: &mut PixmapMut, s: f32, d: Disc, track: &Track, angle: f32, rgba: [u8; 4], opacity: f32) {
+    let l = d.r * if d.r < 24. { 0.64 } else { 0.5 };
+    let (cx, cy) = (d.x * s, d.y * s);
+    let Some(path) = PathBuilder::from_circle(cx, cy, l * s) else { return };
+    match &track.art {
+        Some(art) => {
+            let small = small_art(art, (2. * l * s) as u32);
+            let src = small.as_ref().map_or(art.as_ref().as_ref(), |m| m.as_ref().as_ref());
+            let k = 2. * l * s / src.width() as f32;
+            let at = Transform::from_translate(src.width() as f32 / -2., src.height() as f32 / -2.)
+                .post_scale(k, k)
+                .post_concat(Transform::from_rotate(angle))
+                .post_translate(cx, cy);
+            let shader = tiny_skia::Pattern::new(src, tiny_skia::SpreadMode::Pad, FilterQuality::Bilinear, opacity, at);
+            let p = tiny_skia::Paint { shader, anti_alias: true, ..Default::default() };
+            pm.fill_path(&path, &p, FillRule::Winding, Transform::identity(), None);
+        }
+        None => {
+            let c = Color::from_rgba8(rgba[0], rgba[1], rgba[2], (255. * opacity) as u8);
+            pm.fill_path(&path, &paint(c), FillRule::Winding, Transform::identity(), None);
+        }
+    }
+    if let Some(hole) = PathBuilder::from_circle(cx, cy, (l * 0.1).max(1.) * s) {
+        pm.fill_path(&hole, &paint(Color::from_rgba8(17, 17, 19, (255. * opacity) as u8)), FillRule::Winding, Transform::identity(), None);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Disc {
+    x: f32,
+    y: f32,
+    r: f32,
+    /// How far the ring's spokes reach out of it.
+    len: f32,
+}
+
+/// A name longer than its place.
+#[derive(Clone)]
+pub struct Slide {
+    r: Rect,
+    line: std::rc::Rc<text::Line>,
+    opacity: f32,
+}
+
+/// The gap between a sliding name's end and its beginning; px a second; how long it rests first.
+const SLIDE_GAP: f32 = 44.;
+const SLIDE_SPEED: f32 = 32.;
+const SLIDE_REST: f32 = 1.6;
+
+impl Slide {
+    fn draw(&self, pm: &mut PixmapMut, s: f32, since: f32) {
+        let turn = self.line.width + SLIDE_GAP;
+        let off = ((since % (SLIDE_REST + turn / SLIDE_SPEED) - SLIDE_REST).max(0.) * SLIDE_SPEED * s).round() as usize;
+        let turn = (turn * s).round() as usize;
+        let src = &self.line.pixmap;
+        let (sw, h) = (src.width() as usize, src.height() as usize);
+        let Some(mut part) = Pixmap::new((self.r.width() * s).ceil() as u32, src.height()) else { return };
+        let w = part.width() as usize;
+        let fade = 12. * s;
+        let (from, to) = (src.data(), part.data_mut());
+        for x in 0..w {
+            let at = (x + off) % turn;
+            if at >= sw {
+                continue;
+            }
+            let left = if off > 0 { (x as f32 + 1.) / fade } else { 1. };
+            let k = (left.min((w - x) as f32 / fade).min(1.) * 256.) as u32;
+            for y in 0..h {
+                let (i, o) = ((y * sw + at) * 4, (y * w + x) * 4);
+                for c in 0..4 {
+                    to[o + c] = (from[i + c] as u32 * k >> 8) as u8;
+                }
+            }
+        }
+        let p = PixmapPaint { opacity: self.opacity, ..Default::default() };
+        let (x, y) = ((self.r.left() * s).round() as i32, (self.r.top() * s).round() as i32);
+        pm.draw_pixmap(x, y, part.as_ref(), &p, Transform::identity(), None);
+    }
+}
+
+/// What moves in a drawn player. It's drawn over the still rest, on its own, every frame.
+#[derive(Default, Clone)]
+pub struct Moving {
+    pub bars: Option<Rect>,
+    /// How many of them; 0: all.
+    pub few: usize,
+    pub ring: Option<Disc>,
+    /// A record: its middle turns.
+    pub record: Option<Disc>,
+    pub slides: Vec<Slide>,
+}
+
+impl Moving {
+    pub fn is_empty(&self) -> bool {
+        !self.has_sound() && self.record.is_none() && self.slides.is_empty()
+    }
+
+    /// Whether it needs the sound listened to.
+    pub fn has_sound(&self) -> bool {
+        self.bars.is_some() || self.ring.is_some()
+    }
+
+    /// Whether it moves by itself, without the sound.
+    pub fn runs(&self, playing: bool) -> bool {
+        !self.slides.is_empty() || (playing && self.record.is_some())
+    }
+
+    pub fn rects(&self) -> Vec<Rect> {
+        let disc = |d: &Disc| {
+            let r = d.r + d.len;
+            Rect::from_xywh(d.x - r, d.y - r, 2. * r, 2. * r)
+        };
+        let discs = [&self.ring, &self.record].into_iter().flatten().filter_map(disc);
+        self.bars.into_iter().chain(discs).chain(self.slides.iter().map(|s| s.r)).collect()
     }
 }
 
@@ -570,8 +942,7 @@ pub fn draw_bars(pm: &mut PixmapMut, s: f32, r: Rect, bars: &[f32], n: usize, lo
 #[derive(Default)]
 pub struct Drawn {
     pub hits: Vec<(Rect, Btn)>,
-    /// The visualiser's place (drawn by `draw_bars`, on its own, every frame).
-    pub bars: Option<Rect>,
+    pub moving: Moving,
 }
 
 fn clock(secs: f64) -> String {
@@ -583,61 +954,144 @@ fn clock(secs: f64) -> String {
     }
 }
 
-/// Height of the notification menu's section.
-pub fn side_height(look: Look) -> f32 {
-    SIDE_ART + 12. + 22. + 19. + 8. + if look == Look::Off { 0. } else { 46. } + 30. + 48. + 4.
+const VOLUME_H: f32 = 28.;
+
+/// Height of the notification menu's section (and of the tall panel's insides).
+pub fn side_height(cfg: &Config) -> f32 {
+    SIDE_ART + 12. + 22. + 19. + 8. + if cfg.has_bars() { 46. } else { 0. } + 30. + 48. + 4. + if cfg.volume { VOLUME_H } else { 0. }
 }
 
-fn panel_height(look: Look) -> f32 {
-    PAD + ART + 12. + if look == Look::Off { 0. } else { 52. } + 30. + 48. + 8.
+fn panel_size(cfg: &Config) -> (f32, f32) {
+    if cfg.tall {
+        return (SIDE_W + 2. * PAD, PAD + side_height(cfg) + 6.);
+    }
+    let h = PAD + ART + 12. + if cfg.has_bars() { 52. } else { 0. } + 30. + 48. + 8. + if cfg.volume { VOLUME_H } else { 0. };
+    (PANEL_W, h)
 }
 
 impl Media {
+    /// The cover's place in an opened player, without what the ring takes.
+    fn cover_in(&self, r: Rect) -> (Rect, Option<Disc>) {
+        let ring = if self.cfg.look == Look::Ring { r.width() * 0.11 } else { 0. };
+        let inner = Rect::from_xywh(r.left() + ring, r.top() + ring, r.width() - 2. * ring, r.height() - 2. * ring).unwrap_or(r);
+        (inner, (ring > 0.).then(|| disc(inner, ring)))
+    }
+
+    /// The cover in `r`, but for a record's middle.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_cover(pm: &mut Pixmap, t: &Track, icons: &mut IconCache, s: f32, r: Rect, how: Cover, radius: f32, opacity: f32) {
+        match how {
+            Cover::Square => draw_art(pm, t, icons, s, r, radius, opacity),
+            Cover::Round => draw_art(pm, t, icons, s, r, r.width() / 2., opacity),
+            Cover::Record => draw_record(pm, s, r, opacity),
+            Cover::None => {}
+        }
+    }
+
+    /// A name in `(x, y, w)`, sliding if it's too long for it.
+    #[allow(clippy::too_many_arguments)]
+    fn name(
+        &self,
+        pm: &mut Pixmap,
+        moving: &mut Moving,
+        t: &str,
+        size: f32,
+        rgba: [u8; 4],
+        bold: bool,
+        s: f32,
+        (x, y, w): (f32, f32, f32),
+        centred: bool,
+    ) {
+        if self.cfg.long != Long::Cut {
+            if let Some((r, line)) = whole(t, size, rgba, bold, s)
+                .filter(|l| l.width > w)
+                .and_then(|l| Some((Rect::from_xywh(x, y, w, l.height)?, l)))
+            {
+                moving.slides.push(Slide { r, line, opacity: 1. });
+                return;
+            }
+        }
+        if let Some(l) = fit(t, size, rgba, bold, s, w) {
+            blit(pm, &l.pixmap, if centred { x + (w - l.width) / 2. } else { x }, y, s, 1.);
+        }
+    }
+
     /// The player in the notification menu: the cover over the rest.
     pub fn draw_side(&self, pm: &mut Pixmap, icons: &mut IconCache, s: f32, r: Rect, hover: Option<Btn>) -> Drawn {
-        let mut d = Drawn::default();
         let Some(t) = &self.track else {
             if let Some(l) = text::cached("Nothing is playing", 14., style::ink_dim(), false, s) {
                 blit(pm, &l.pixmap, r.left() + (r.width() - l.width) / 2., r.top() + r.height() / 2. - 10., s, 1.);
             }
-            return d;
+            return Drawn::default();
         };
-        let w = r.width();
-        let mut y = r.top();
-        let art = Rect::from_xywh(r.left() + (w - SIDE_ART) / 2., y, SIDE_ART, SIDE_ART).unwrap();
-        draw_art(pm, t, icons, s, art, 14., 1.);
-        d.hits.push((art, Btn::Raise));
-        y += SIDE_ART + 12.;
-        if let Some(l) = fit(&t.title, 15., style::ink(), true, s, w) {
-            blit(pm, &l.pixmap, r.left() + (w - l.width) / 2., y, s, 1.);
-        }
+        let art = Rect::from_xywh(r.left() + (r.width() - SIDE_ART) / 2., r.top(), SIDE_ART, SIDE_ART).unwrap();
+        let how = self.cfg.open_cover();
+        Self::draw_cover(pm, t, icons, s, self.cover_in(art).0, how, 14., 1.);
+        self.draw_tall(pm, icons, s, t, r, art, hover)
+    }
+
+    /// All of the tall one but the cover, which is in `art`.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_tall(&self, pm: &mut Pixmap, icons: &mut IconCache, s: f32, t: &Track, r: Rect, art: Rect, hover: Option<Btn>) -> Drawn {
+        let mut d = Drawn::default();
+        self.cover_moving(art, &mut d);
+        let (x, w) = (r.left(), r.width());
+        let mut y = r.top() + SIDE_ART + 12.;
+        self.name(pm, &mut d.moving, &t.title, 15., style::ink(), true, s, (x, y, w), true);
         y += 22.;
         let by = if t.artist.is_empty() { &t.app } else { &t.artist };
-        if let Some(l) = fit(by, 13., style::ink_soft(), false, s, w) {
-            blit(pm, &l.pixmap, r.left() + (w - l.width) / 2., y, s, 1.);
+        if t.players > 1 {
+            // Several players: this one's name after the artist, a button to the next one.
+            let rgba = if hover == Some(Btn::Player) { style::ink() } else { style::ink_dim() };
+            let app = fit(&format!("{}  ›", t.app), 12., rgba, false, s, w * 0.45);
+            let aw = app.as_ref().map_or(0., |l| l.width);
+            let by = fit(by, 13., style::ink_soft(), false, s, w - aw - 28.);
+            let bw = by.as_ref().map_or(0., |l| l.width);
+            let left = x + (w - bw - aw - 26.) / 2.;
+            if let Some(l) = &by {
+                blit(pm, &l.pixmap, left, y, s, 1.);
+            }
+            if let Some(l) = &app {
+                let chip = Rect::from_xywh(left + bw + 10., y - 2., aw + 16., 22.).unwrap();
+                let a = if hover == Some(Btn::Player) { 44 } else { 22 };
+                pm.fill_path(&rounded_rect(chip, 11.), &paint(style::ink_tint(a)), FillRule::Winding, Transform::from_scale(s, s), None);
+                blit(pm, &l.pixmap, chip.left() + 8., y, s, 1.);
+                d.hits.push((chip, Btn::Player));
+            }
+        } else {
+            self.name(pm, &mut d.moving, by, 13., style::ink_soft(), false, s, (x, y, w), true);
         }
         y += 19. + 8.;
-        if self.cfg.look != Look::Off {
-            d.bars = Rect::from_xywh(r.left() + 6., y, w - 12., 38.);
+        if self.cfg.has_bars() {
+            d.moving.bars = Rect::from_xywh(x + 6., y, w - 12., 38.);
             y += 46.;
         }
-        self.controls(pm, icons, s, t, (r.left(), y, w), hover, &mut d);
+        self.controls(pm, icons, s, t, (x, y, w), hover, &mut d);
         d
+    }
+
+    /// What moves in the cover at `art`, and the button that it is.
+    fn cover_moving(&self, art: Rect, d: &mut Drawn) {
+        let (inner, ring) = self.cover_in(art);
+        d.moving.ring = ring;
+        d.moving.record = (self.cfg.open_cover() == Cover::Record).then(|| disc(inner, 0.));
+        d.hits.push((art, Btn::Raise));
     }
 
     /// The pill's panel, without the cover (it grows out of the pill's).
     fn draw_panel(&self, pm: &mut Pixmap, icons: &mut IconCache, s: f32, t: &Track, hover: Option<Btn>) -> Drawn {
+        let art = self.panel_art();
+        if self.cfg.tall {
+            let r = Rect::from_xywh(PAD, PAD, SIDE_W, side_height(&self.cfg)).unwrap();
+            return self.draw_tall(pm, icons, s, t, r, art, hover);
+        }
         let mut d = Drawn::default();
         let x = PAD + ART + 14.;
         let w = PANEL_W - x - PAD;
         let mut y = PAD + 6.;
-        if let Some(l) = fit(&t.title, 17., style::ink(), true, s, w) {
-            blit(pm, &l.pixmap, x, y, s, 1.);
-        }
+        self.name(pm, &mut d.moving, &t.title, 17., style::ink(), true, s, (x, y, w), false);
         y += 27.;
-        if let Some(l) = fit(&t.artist, 14., style::ink_soft(), false, s, w) {
-            blit(pm, &l.pixmap, x, y, s, 1.);
-        }
+        self.name(pm, &mut d.moving, &t.artist, 14., style::ink_soft(), false, s, (x, y, w), false);
         y += 21.;
         if let Some(l) = fit(&t.album, 13., style::ink_dim(), false, s, w) {
             blit(pm, &l.pixmap, x, y, s, 1.);
@@ -658,17 +1112,64 @@ impl Media {
                 blit(pm, &l.pixmap, x, ny + 2., s, 1.);
             }
         }
-        d.hits.push((Rect::from_xywh(PAD, PAD, ART, ART).unwrap(), Btn::Raise));
+        self.cover_moving(art, &mut d);
         y = PAD + ART + 12.;
-        if self.cfg.look != Look::Off {
-            d.bars = Rect::from_xywh(PAD, y, PANEL_W - 2. * PAD, 42.);
+        if self.cfg.has_bars() {
+            d.moving.bars = Rect::from_xywh(PAD, y, PANEL_W - 2. * PAD, 42.);
             y += 52.;
         }
         self.controls(pm, icons, s, t, (PAD, y, PANEL_W - 2. * PAD), hover, &mut d);
         d
     }
 
-    /// Where the song is, and the buttons; 78 px high.
+    /// Where the cover is in the open panel.
+    fn panel_art(&self) -> Rect {
+        if self.cfg.tall {
+            Rect::from_xywh(PAD + (SIDE_W - SIDE_ART) / 2., PAD, SIDE_ART, SIDE_ART).unwrap()
+        } else {
+            Rect::from_xywh(PAD, PAD, ART, ART).unwrap()
+        }
+    }
+
+    /// The player's volume, under the buttons.
+    #[allow(clippy::too_many_arguments)]
+    fn volume(
+        &self,
+        pm: &mut Pixmap,
+        icons: &mut IconCache,
+        s: f32,
+        t: &Track,
+        (x, y, w): (f32, f32, f32),
+        hover: Option<Btn>,
+        d: &mut Drawn,
+    ) {
+        let tr = Transform::from_scale(s, s);
+        let rgba = self.color();
+        let fill = Color::from_rgba8(rgba[0], rgba[1], rgba[2], 255);
+        let v = t.volume.unwrap_or(0.);
+        let icon = crate::osd::volume_icon((v * 100.).round() as u32, false);
+        let known = t.volume.is_some();
+        if let Some(ic) = icons.get_symbolic_tinted(icon, (15. * s).round() as u32, style::ink_soft()) {
+            blit(pm, ic, x + 1., y + 1.5, s, if known { 1. } else { 0.35 });
+        }
+        let (lx, lw) = (x + 26., w - 26. - 4.);
+        let on = known && hover == Some(Btn::Volume);
+        let h = if on { 6. } else { 4. };
+        let line = Rect::from_xywh(lx, y + 9. - h / 2., lw, h).unwrap();
+        pm.fill_path(&rounded_rect(line, h / 2.), &paint(style::ink_tint(if known { 40 } else { 20 })), FillRule::Winding, tr, None);
+        if !known {
+            return;
+        }
+        if let Some(done) = Rect::from_xywh(lx, y + 9. - h / 2., (lw * v).max(h), h) {
+            pm.fill_path(&rounded_rect(done, h / 2.), &paint(fill), FillRule::Winding, tr, None);
+        }
+        if let (true, Some(c)) = (on, PathBuilder::from_circle(lx + (lw * v).max(h / 2.), y + 9., 6.)) {
+            pm.fill_path(&c, &paint(fill), FillRule::Winding, tr, None);
+        }
+        d.hits.push((Rect::from_xywh(lx, y - 1., lw, 20.).unwrap(), Btn::Volume));
+    }
+
+    /// Where the song is, and the buttons (78 px high), and the volume.
     #[allow(clippy::too_many_arguments)]
     fn controls(
         &self,
@@ -753,6 +1254,9 @@ impl Media {
             let icon = if mode == 1 { "lnome-repeat-one-symbolic" } else { "lnome-repeat-symbolic" };
             button(pm, Btn::Repeat, icon, mid + 2. * gap, 16., mode > 0, true);
         }
+        if self.cfg.volume {
+            self.volume(pm, icons, s, t, (x, y + 78., w), hover, d);
+        }
     }
 }
 
@@ -764,9 +1268,9 @@ pub struct PanelOpen {
     pub frame_pending: bool,
     pub dirty: bool,
     pill_w: f32,
-    /// The last frame without the visualiser, which is drawn over it (nothing else moves).
+    /// The last frame without what moves, which is drawn over it.
     pub still: Option<Pixmap>,
-    pub bars: Option<Rect>,
+    pub moving: Moving,
 }
 
 /// The pill's height: the panel starts as the pill.
@@ -791,14 +1295,15 @@ impl Panel {
         Self { open: None, epoch: 0, p: 0., target: 0., last_tick: None, hover: None, pressed: None, hits: Vec::new() }
     }
 
-    pub fn size(pill_w: f32, look: Look) -> (i32, i32) {
-        (PANEL_W.max(pill_w).ceil() as i32, panel_height(look).ceil() as i32)
+    pub fn size(pill_w: f32, cfg: &Config) -> (i32, i32) {
+        let (w, h) = panel_size(cfg);
+        (w.max(pill_w).ceil() as i32, h.ceil() as i32)
     }
 
     pub fn begin(&mut self, popup: Popup, pill_w: f32) {
         self.epoch += 1;
         self.open =
-            Some(PanelOpen { popup, configured: false, frame_pending: false, dirty: false, pill_w, still: None, bars: None });
+            Some(PanelOpen { popup, configured: false, frame_pending: false, dirty: false, pill_w, still: None, moving: Moving::default() });
         (self.p, self.target) = (0., 1.);
         self.last_tick = None;
         self.hover = None;
@@ -859,8 +1364,19 @@ impl Panel {
         self.pressed = self.hit(x, y).map(|(b, _)| b);
     }
 
+    /// Where along the volume the pointer is, while it's dragged (also beside it).
+    pub fn dragging(&self, x: f64) -> Option<f32> {
+        (self.pressed == Some(Btn::Volume)).then_some(())?;
+        let (r, _) = self.hits.iter().find(|(_, b)| *b == Btn::Volume)?;
+        Some(((x as f32 - r.left()) / r.width()).clamp(0., 1.))
+    }
+
     pub fn release(&mut self, x: f64, y: f64) -> Option<(Btn, f32)> {
+        let dragged = self.dragging(x);
         let pressed = self.pressed.take();
+        if let Some(at) = dragged {
+            return Some((Btn::Volume, at));
+        }
         self.hit(x, y).filter(|(b, _)| Some(*b) == pressed)
     }
 }
@@ -879,7 +1395,7 @@ impl Media {
     pub fn draw_open(&mut self, icons: &mut IconCache, scale: u32, pill: Option<Pixmap>) -> Option<(Pixmap, Rect)> {
         let pill_w = self.panel.open.as_ref()?.pill_w;
         let s = scale as f32;
-        let (w, h) = Panel::size(pill_w, self.cfg.look);
+        let (w, h) = Panel::size(pill_w, &self.cfg);
         let (w, h) = (w as f32, h as f32);
         let mut pm = Pixmap::new((w * s) as u32, (h * s) as u32)?;
         let t = Transform::from_scale(s, s);
@@ -893,11 +1409,16 @@ impl Media {
 
         let alpha = ((e - 0.35) / 0.65).clamp(0., 1.);
         self.panel.hits.clear();
-        let mut bars = None;
+        let mut moving = Moving::default();
         if let Some(track) = &self.track {
-            if alpha > 0. {
+            let body_moving = if alpha > 0. {
                 let mut body = Pixmap::new(pm.width(), pm.height())?;
-                let d = self.draw_panel(&mut body, icons, s, track, self.panel.hover);
+                let mut d = self.draw_panel(&mut body, icons, s, track, self.panel.hover);
+                if e < 1. {
+                    // Still growing: the names with the rest; the cover's parts with the cover, below.
+                    let names = Moving { slides: std::mem::take(&mut d.moving.slides), ..Default::default() };
+                    self.moving_into(&mut body.as_mut(), s, &names);
+                }
                 let mut mask = Mask::new(pm.width(), pm.height())?;
                 mask.fill_path(&path, FillRule::Winding, true, t);
                 let p = PixmapPaint { opacity: alpha, ..Default::default() };
@@ -905,17 +1426,31 @@ impl Media {
                 if self.panel.target > 0. && alpha > 0.3 {
                     self.panel.hits = d.hits;
                 }
-                if e >= 1. {
-                    bars = d.bars;
-                }
-            }
+                d.moving
+            } else {
+                Moving::default()
+            };
             if let Some(p) = pill.filter(|_| e < 0.5) {
                 blit(&mut pm, &p, 0., 0., s, 1. - 2. * e);
             }
+            // The pill's cover becomes the panel's, one fading into the other if they differ.
+            let (from, to) = (self.cfg.pill_cover, self.cfg.open_cover());
             let inset = (PILL_H - PILL_ART) / 2.;
-            let side = l(PILL_ART, ART);
-            let art = Rect::from_xywh(l(PILL_ART_X, PAD), l(inset, PAD), side, side)?;
-            draw_art(&mut pm, track, icons, s, art, l(5., 12.), 1.);
+            let end = self.cover_in(self.panel_art()).0;
+            let side = l(PILL_ART, end.width());
+            let art = Rect::from_xywh(l(PILL_ART_X, end.left()), l(inset, end.top()), side, side)?;
+            let k = if from == to { 1. } else { (2. * e).min(1.) };
+            for (how, a) in [(from, 1. - k), (to, k)] {
+                if a > 0. {
+                    Self::draw_cover(&mut pm, track, icons, s, art, how, l(5., 12.), a);
+                    if how == Cover::Record && e < 1. {
+                        draw_label(&mut pm.as_mut(), s, disc(art, 0.), track, self.angle, self.color(), a);
+                    }
+                }
+            }
+            if e >= 1. {
+                moving = body_moving;
+            }
         } else if alpha > 0. {
             if let Some(line) = text::cached("Nothing is playing", 14., style::ink_dim(), false, s) {
                 blit(&mut pm, &line.pixmap, (w - line.width) / 2., h / 2. - 10., s, alpha);
@@ -926,19 +1461,39 @@ impl Media {
             pm.stroke_path(&path, &paint(style::ink_tint((18. * alpha) as u8)), &stroke, t, None);
         }
         let open = self.panel.open.as_mut()?;
-        open.bars = bars;
+        open.moving = moving;
         open.still = (e >= 1.).then(|| pm.clone());
         Some((pm, outline))
     }
 
-    pub fn bars_into(&self, pm: &mut PixmapMut, s: f32, r: Rect) {
-        draw_bars(pm, s, r, &self.bars, BARS, self.cfg.look, self.color());
+    /// Draws what moves, as it is now.
+    pub fn moving_into(&self, pm: &mut PixmapMut, s: f32, m: &Moving) {
+        let color = self.color();
+        if let Some(r) = m.bars {
+            let look = if self.cfg.look == Look::Ring { Look::Bars } else { self.cfg.look };
+            draw_bars(pm, s, r, &self.bars, if m.few > 0 { m.few } else { BARS }, look, color);
+        }
+        if let Some(d) = m.ring {
+            draw_ring(pm, s, d, &self.bars, color);
+        }
+        if let (Some(d), Some(t)) = (m.record, &self.track) {
+            draw_label(pm, s, d, t, self.angle, color, 1.);
+        }
+        for slide in &m.slides {
+            slide.draw(pm, s, self.slide_from.elapsed().as_secs_f32());
+        }
     }
+}
 
-    /// The pill's.
-    pub fn small_bars_into(&self, pm: &mut PixmapMut, s: f32, r: Rect) {
-        draw_bars(pm, s, r, &self.bars, 8, self.cfg.look, self.color());
-    }
+/// The pill's cover, if it's a record: where it turns.
+pub fn pill_record(cfg: &Config, art: Rect) -> Option<Disc> {
+    (cfg.pill_cover == Cover::Record).then(|| disc(art, 0.))
+}
+
+/// A name too long for the pill, sliding in the place its cut one would have.
+pub fn pill_slide(name: &str, size: f32, s: f32, (x, y, w): (f32, f32, f32), opacity: f32) -> Option<Slide> {
+    let line = whole(name, size, style::ink(), false, s).filter(|l| l.width > w + 0.5)?;
+    Some(Slide { r: Rect::from_xywh(x, y, w, line.height)?, line, opacity })
 }
 
 #[cfg(test)]
@@ -958,6 +1513,37 @@ mod tests {
         assert!(parse("{}", &None).is_none());
         assert_eq!(clock(3725.), "1:02:05");
         assert_eq!(clock(65.9), "1:05");
+    }
+
+    #[test]
+    fn every_kind_draws() {
+        let line = r#"{"app":"P","title":"A very long title that does not fit in any of the places there are for it","artist":"A","album":"B","art":"","playing":true,"length":60000000,"position":1000000,"rate":100,"toggle":true,"next":true,"prev":true,"seek":true,"shuffle":0,"loop":0,"players":2,"volume":40}"#;
+        let mut icons = IconCache::new();
+        for (cover, look, layout, long) in [
+            ("cover", "bars", "wide", "cut"),
+            ("record", "ring", "tall", "always"),
+            ("record", "off", "wide", "hover"),
+            ("cover", "ring", "wide", "hover"),
+        ] {
+            let kv = [("cover", cover), ("visualiser", look), ("layout", layout), ("long-names", long)]
+                .map(|(k, v)| (format!("nowplaying.{k}"), v.to_owned()))
+                .into();
+            let mut m = Media::new(channel::channel().0, Config::parse(&kv));
+            m.set_track(parse(line, &None));
+            m.bars = (0..BARS).map(|i| i as f32 / BARS as f32).collect();
+            let (w, h) = Panel::size(100., &m.cfg);
+            let mut pm = Pixmap::new(w as u32, h as u32).unwrap();
+            let t = m.track.clone().unwrap();
+            let d = m.draw_panel(&mut pm, &mut icons, 1., &t, None);
+            m.moving_into(&mut pm.as_mut(), 1., &d.moving);
+            // Everything is inside, and the volume can be reached.
+            assert!(d.hits.iter().all(|(r, _)| r.bottom() <= h as f32 && r.right() <= w as f32), "{cover} {look}");
+            assert!(d.moving.rects().iter().all(|r| r.bottom() <= h as f32 && r.right() <= w as f32), "{cover} {look}");
+            assert!(d.hits.iter().any(|(_, b)| *b == Btn::Volume));
+            assert_eq!(d.moving.slides.is_empty(), long == "cut");
+            assert_eq!(d.moving.record.is_some(), cover == "record");
+            assert_eq!(d.moving.has_sound(), look != "off");
+        }
     }
 
     #[test]

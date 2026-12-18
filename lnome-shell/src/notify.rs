@@ -1049,7 +1049,7 @@ pub struct CenterOpen {
     /// What's playing is on its right side (media.rs), and whether the visualiser had a place to
     /// draw in: that's drawn over `still`, the last frame without it.
     pub wide: bool,
-    pub bars: Option<Rect>,
+    pub moving: media::Moving,
     pub still: Option<Pixmap>,
 }
 
@@ -1117,7 +1117,7 @@ impl Center {
             pill_w,
             which,
             wide,
-            bars: None,
+            moving: media::Moving::default(),
             still: None,
         });
         self.open_p = 0.;
@@ -1200,7 +1200,7 @@ impl Center {
 
         let mut full_h = self.body_height(notes, s, lw).min(ph);
         if wide {
-            full_h = full_h.max(TOP + media::side_height(player.cfg.look) + PANEL_PAD).min(ph);
+            full_h = full_h.max(TOP + media::side_height(&player.cfg) + PANEL_PAD).min(ph);
         }
         let pill = Rect::from_xywh((pw - pill_w) / 2., 0., pill_w, HEADER_H)?;
         let full = Rect::from_xywh(0., 0., pw, full_h)?;
@@ -1211,17 +1211,18 @@ impl Center {
         style::popup(&mut pm, t, full, panel, radius);
         self.hits.clear();
         let alpha = ((e - 0.35) / 0.65).clamp(0., 1.);
-        let mut bars = None;
+        let mut moving = media::Moving::default();
         if e >= 1. {
             self.draw_body(&mut pm, notes, icons, s, lw, full_h);
             if wide {
-                bars = self.draw_player(&mut pm, icons, player, s, full_h);
+                moving = self.draw_player(&mut pm, icons, player, s, full_h);
             }
         } else if alpha > 0. {
             let mut body = Pixmap::new((pw * s) as u32, (ph * s) as u32)?;
             self.draw_body(&mut body, notes, icons, s, lw, full_h);
             if wide {
-                self.draw_player(&mut body, icons, player, s, full_h);
+                let m = self.draw_player(&mut body, icons, player, s, full_h);
+                player.moving_into(&mut body.as_mut(), s, &m);
             }
             if let Some(mut mask) = Mask::new(pm.width(), pm.height()) {
                 mask.fill_path(&path, FillRule::Winding, true, t);
@@ -1260,27 +1261,27 @@ impl Center {
             blit(&mut pm, &h, x, 0., s, 1.);
         }
         if let Some(open) = &mut self.open {
-            open.bars = bars;
-            open.still = bars.map(|_| pm.clone());
+            open.still = (!moving.is_empty()).then(|| pm.clone());
+            open.moving = moving;
         }
         Some((pm, panel))
     }
 
-    /// The right side: what's playing. Returns the visualiser's place.
-    fn draw_player(&mut self, pm: &mut Pixmap, icons: &mut IconCache, player: &media::Media, s: f32, full_h: f32) -> Option<Rect> {
-        let line = Rect::from_xywh(PANEL_W, TOP + 4., 1., full_h - TOP - PANEL_PAD - 8.)?;
+    /// The right side: what's playing. Returns what moves in it.
+    fn draw_player(&mut self, pm: &mut Pixmap, icons: &mut IconCache, player: &media::Media, s: f32, full_h: f32) -> media::Moving {
+        let Some(line) = Rect::from_xywh(PANEL_W, TOP + 4., 1., full_h - TOP - PANEL_PAD - 8.) else { return Default::default() };
         pm.fill_rect(line, &paint(style::ink_tint(26)), Transform::from_scale(s, s), None);
         // In the middle when the list is the taller one.
-        let h = media::side_height(player.cfg.look);
+        let h = media::side_height(&player.cfg);
         let y = TOP + ((full_h - TOP - PANEL_PAD - h) / 2.).max(0.);
-        let r = Rect::from_xywh(PANEL_W + SIDE_GAP, y, media::SIDE_W, h)?;
+        let r = Rect::from_xywh(PANEL_W + SIDE_GAP, y, media::SIDE_W, h).unwrap();
         let hover = match self.hover {
             Some(Hit::Media(b)) => Some(b),
             _ => None,
         };
         let drawn = player.draw_side(pm, icons, s, r, hover);
         self.hits.extend(drawn.hits.into_iter().map(|(r, b)| (r, Hit::Media(b))));
-        drawn.bars
+        drawn.moving
     }
 
     fn cards_height(notes: &Notes, s: f32, w: f32) -> f32 {

@@ -177,6 +177,10 @@ struct Shell {
     bars_unseen: bool,
     /// Once a second while a player is open: how far the song is.
     media_clock: Option<RegistrationToken>,
+    /// Every frame while a record turns or a long name slides where it can be seen.
+    media_tick: Option<RegistrationToken>,
+    /// The wheel turned over the pill, up or down, just now: the volume that comes back is shown.
+    media_wheel: Option<(bool, Instant)>,
     /// The program that shows the desktop's widgets, while there are any.
     widgets: widgets::Widgets,
 }
@@ -475,6 +479,8 @@ fn main() -> anyhow::Result<()> {
         bars_waiting: None,
         bars_unseen: false,
         media_clock: None,
+        media_tick: None,
+        media_wheel: None,
         widgets: widgets::Widgets::default(),
     };
     shell
@@ -1597,8 +1603,8 @@ impl Shell {
         };
         canvas[..pm.data().len()].copy_from_slice(pm.data());
         let Some(open) = &mut self.center.open else { return };
-        if let (Some(r), Some(mut c)) = (open.bars, PixmapMut::from_bytes(&mut canvas[..pm.data().len()], pm.width(), pm.height())) {
-            self.media.bars_into(&mut c, scale as f32, r);
+        if let Some(mut c) = PixmapMut::from_bytes(&mut canvas[..pm.data().len()], pm.width(), pm.height()) {
+            self.media.moving_into(&mut c, scale as f32, &open.moving);
         }
         let surface = open.popup.wl_surface().clone();
         if let Ok(region) = Region::new(&self.compositor) {
@@ -1790,9 +1796,9 @@ impl Shell {
         let len = pm.data().len();
         canvas[..len].copy_from_slice(pm.data());
         self.bar_still = None;
-        if let Some(r) = self.status.media_bars.filter(|_| self.bar_shown >= 1.) {
+        if !self.status.media_moving.is_empty() && self.bar_shown >= 1. {
             if let Some(mut c) = PixmapMut::from_bytes(&mut canvas[..len], pw, ph) {
-                self.media.small_bars_into(&mut c, s as f32, r);
+                self.media.moving_into(&mut c, s as f32, &self.status.media_moving);
             }
             self.bar_still = Some(pm);
         }
@@ -1824,9 +1830,11 @@ impl Shell {
     fn media_settings(&mut self) {
         let cfg = &self.settings.nowplaying;
         let on = (cfg.pill && self.settings.topbar) || cfg.menu;
+        let other = (self.media.cfg.tall, self.media.cfg.volume, self.media.cfg.look) != (cfg.tall, cfg.volume, cfg.look);
         self.media.cfg = cfg.clone();
         self.media.run(on);
-        if !on {
+        if !on || other {
+            // (Or another size: it opens anew.)
             self.player_gone();
         }
         self.media.set_bars(false); // at the new rate, if it's wanted
@@ -1839,7 +1847,17 @@ impl Shell {
         }
         match event {
             media::Event::Track(track) => {
-                self.media.track = track;
+                let louder = self.media.set_track(track);
+                if self.media_wheel.is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(1)) {
+                    self.media_wheel = None;
+                }
+                if let (true, Some(v)) = (louder && self.media_wheel.is_some(), self.media.track.as_ref().and_then(|t| t.volume)) {
+                    let icon = osd::volume_icon((v * 100.).round() as u32, false);
+                    self.show_osd(osd::Msg::level(osd::Kind::Volume, icon, v));
+                }
+                if self.media.panel.is_shown() || self.center.open.as_ref().is_some_and(|o| o.wide) {
+                    self.media.want_level();
+                }
                 self.draw_status();
                 self.draw_player();
                 if self.center.open.as_ref().is_some_and(|o| o.wide) {
@@ -1850,34 +1868,70 @@ impl Shell {
             }
             media::Event::Bars(bars) => {
                 self.media.bars = bars;
-                self.draw_bars();
+                if self.media_tick.is_none() {
+                    self.draw_moving();
+                }
+            }
+            media::Event::NoVolume => {
+                // Then the computer's.
+                if let Some((up, _)) = self.media_wheel.take() {
+                    self.status.scroll(status::Seg::Volume, up);
+                }
             }
         }
     }
 
-    /// Whether the pill's own small visualiser is on the screen.
-    fn small_bars(&self) -> bool {
-        self.status.media_bars.is_some() && self.bar_want && self.bar_shown >= 1. && !self.bars_unseen
+    /// Whether something moves in the pill, on the screen.
+    fn pill_moves(&self) -> bool {
+        !self.status.media_moving.is_empty() && self.bar_want && self.bar_shown >= 1. && !self.bars_unseen
     }
 
     /// The visualiser runs only while something plays and it can be seen.
     fn update_bars(&mut self) {
-        let shown = self.small_bars()
+        let shown = (self.status.media_moving.has_sound() && self.pill_moves())
             || self.media.panel.is_shown()
             || (self.center.is_shown() && self.center.open.as_ref().is_some_and(|o| o.wide));
         let on = shown && self.media.playing();
         self.media.set_bars(on);
+        self.run_media_tick();
     }
 
-    /// The visualisers again, over the last frame of what they're in.
-    fn draw_bars(&mut self) {
+    /// Whether something moves that the sound doesn't drive.
+    fn media_runs(&self) -> bool {
+        let playing = self.media.playing();
+        (self.pill_moves() && self.status.media_moving.runs(playing))
+            || self.media.panel.open.as_ref().is_some_and(|o| o.moving.runs(playing))
+            || self.center.open.as_ref().is_some_and(|o| o.moving.runs(playing))
+    }
+
+    fn run_media_tick(&mut self) {
+        if self.media_tick.is_some() || !self.media_runs() {
+            return;
+        }
+        self.media.turn();
+        let every = Duration::from_micros(1_000_000 / self.media.cfg.fps.max(1) as u64);
+        let tick = move |_: Instant, _: &mut (), shell: &mut Shell| {
+            if !shell.media_runs() {
+                shell.media.rest();
+                shell.media_tick = None;
+                return TimeoutAction::Drop;
+            }
+            shell.media.turn();
+            shell.draw_moving();
+            TimeoutAction::ToDuration(every)
+        };
+        self.media_tick = self.handle.insert_source(Timer::from_duration(every), tick).ok();
+    }
+
+    /// What moves again, over the last frame of what it's in.
+    fn draw_moving(&mut self) {
         let s = self.scale;
         let open = &self.media.panel.open;
-        let panel = open.as_ref().and_then(|o| Some((o.popup.wl_surface().clone(), o.still.as_ref()?, o.bars?, o.frame_pending)));
+        let panel = open.as_ref().and_then(|o| Some((o.popup.wl_surface().clone(), o.still.as_ref()?, &o.moving, o.frame_pending)));
         let open = &self.center.open;
-        let center = open.as_ref().and_then(|o| Some((o.popup.wl_surface().clone(), o.still.as_ref()?, o.bars?, o.frame_pending)));
-        for (surface, still, r, pending) in [panel, center].into_iter().flatten() {
-            if pending {
+        let center = open.as_ref().and_then(|o| Some((o.popup.wl_surface().clone(), o.still.as_ref()?, &o.moving, o.frame_pending)));
+        for (surface, still, moving, pending) in [panel, center].into_iter().flatten() {
+            if pending || moving.is_empty() {
                 continue; // a whole new one is on its way
             }
             let (w, h) = (still.width(), still.height());
@@ -1887,23 +1941,25 @@ impl Shell {
             let canvas = &mut canvas[..still.data().len()];
             canvas.copy_from_slice(still.data());
             if let Some(mut c) = PixmapMut::from_bytes(canvas, w, h) {
-                self.media.bars_into(&mut c, s as f32, r);
+                self.media.moving_into(&mut c, s as f32, moving);
             }
-            damage(&surface, s, r);
+            for r in moving.rects() {
+                damage(&surface, s, r);
+            }
             let _ = buffer.attach_to(&surface);
             surface.commit();
         }
-        if self.small_bars() {
-            self.draw_small_bars();
+        if self.pill_moves() {
+            self.draw_pill_moving();
         }
     }
 
-    fn draw_small_bars(&mut self) {
+    fn draw_pill_moving(&mut self) {
         if self.bars_waiting.is_some() {
             return;
         }
         let s = self.scale;
-        let (Some(still), Some(r)) = (&self.bar_still, self.status.media_bars) else { return };
+        let (Some(still), moving) = (&self.bar_still, &self.status.media_moving) else { return };
         let (w, h) = (still.width(), still.height());
         let Ok((buffer, canvas)) = self.pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Abgr8888) else {
             return;
@@ -1911,10 +1967,12 @@ impl Shell {
         let canvas = &mut canvas[..still.data().len()];
         canvas.copy_from_slice(still.data());
         if let Some(mut c) = PixmapMut::from_bytes(canvas, w, h) {
-            self.media.small_bars_into(&mut c, s as f32, r);
+            self.media.moving_into(&mut c, s as f32, moving);
         }
         let surface = self.status_layer.wl_surface().clone();
-        damage(&surface, s, r);
+        for r in moving.rects() {
+            damage(&surface, s, r);
+        }
         surface.frame(&self.qh, surface.clone());
         self.bars_waiting = Some(Instant::now());
         let _ = buffer.attach_to(&surface);
@@ -1931,7 +1989,26 @@ impl Shell {
             self.update_bars();
         }
         if unseen {
-            self.draw_small_bars(); // how fast this one is asked after tells whether it's seen again
+            self.draw_pill_moving(); // how fast this one is asked after tells whether it's seen again
+        }
+    }
+
+    fn wheel_on_pill(&mut self, up: bool) {
+        let now = Instant::now();
+        match self.media.cfg.wheel {
+            media::Wheel::Volume => {
+                self.media_wheel = Some((up, now));
+                self.media.nudge_volume(up);
+            }
+            media::Wheel::System => self.status.scroll(status::Seg::Volume, up),
+            media::Wheel::Song => {
+                // One song for one turn, however many events that is.
+                if self.media_wheel.is_none_or(|(_, t)| t.elapsed() > Duration::from_millis(500)) {
+                    self.media.press(if up { media::Btn::Prev } else { media::Btn::Next }, 0.);
+                }
+                self.media_wheel = Some((up, now));
+            }
+            media::Wheel::Nothing => {}
         }
     }
 
@@ -1954,7 +2031,7 @@ impl Shell {
         else {
             return;
         };
-        let (w, h) = media::Panel::size(pill.width(), self.media.cfg.look);
+        let (w, h) = media::Panel::size(pill.width(), &self.media.cfg);
         positioner.set_size(w, h);
         // Its top left corner on the pill's: it grows out of it.
         positioner.set_anchor_rect(pill.left().round() as i32, pill.top().round() as i32, pill.width().round().max(1.) as i32, 1);
@@ -1974,6 +2051,8 @@ impl Shell {
         }
         popup.wl_surface().commit();
         self.media.panel.begin(popup, pill.width());
+        self.media.slide_again();
+        self.media.want_level();
         self.run_media_clock();
         self.update_bars();
     }
@@ -2013,9 +2092,8 @@ impl Shell {
         };
         let canvas = &mut canvas[..pm.data().len()];
         canvas.copy_from_slice(pm.data());
-        let bars = self.media.panel.open.as_ref().and_then(|o| o.bars);
-        if let (Some(r), Some(mut c)) = (bars, PixmapMut::from_bytes(canvas, pm.width(), pm.height())) {
-            self.media.bars_into(&mut c, scale as f32, r);
+        if let (Some(o), Some(mut c)) = (&self.media.panel.open, PixmapMut::from_bytes(canvas, pm.width(), pm.height())) {
+            self.media.moving_into(&mut c, scale as f32, &o.moving);
         }
         let Some(open) = &mut self.media.panel.open else { return };
         let surface = open.popup.wl_surface().clone();
@@ -2460,9 +2538,18 @@ impl PointerHandler for Shell {
                         if let (PointerEventKind::Enter { .. }, Some(p)) = (&ev.kind, &self.pointer) {
                             let _ = p.set_cursor(conn, CursorIcon::Default);
                         }
-                        panel.motion(x, y)
+                        if let Some(at) = panel.dragging(x) {
+                            self.media.drag_volume(at);
+                            true
+                        } else {
+                            panel.motion(x, y)
+                        }
                     }
                     PointerEventKind::Leave { .. } => panel.leave(),
+                    PointerEventKind::Axis { vertical, .. } if vertical.discrete != 0 || vertical.absolute.abs() > 0.5 => {
+                        self.media.nudge_volume(vertical.discrete < 0 || vertical.absolute < 0.);
+                        false
+                    }
                     PointerEventKind::Press { button: BTN_LEFT, .. } => {
                         panel.press(x, y);
                         false
@@ -2565,7 +2652,12 @@ impl PointerHandler for Shell {
                     PointerEventKind::Axis { vertical, .. } => {
                         if let Some(seg) = hover {
                             if vertical.discrete != 0 || vertical.absolute.abs() > 0.5 {
-                                self.status.scroll(seg, vertical.discrete < 0 || vertical.absolute < 0.);
+                                let up = vertical.discrete < 0 || vertical.absolute < 0.;
+                                if seg == status::Seg::Media {
+                                    self.wheel_on_pill(up);
+                                } else {
+                                    self.status.scroll(seg, up);
+                                }
                             }
                         }
                     }
@@ -2582,6 +2674,9 @@ impl PointerHandler for Shell {
                 }
                 if hover != self.status.hover {
                     self.status.hover = hover;
+                    if hover == Some(status::Seg::Media) && self.media.cfg.long == media::Long::Hover {
+                        self.media.slide_again();
+                    }
                     self.draw_status();
                 } else if moved && style::follows_pointer() {
                     self.draw_status();

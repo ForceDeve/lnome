@@ -114,7 +114,8 @@ pub struct Status {
     pub caffeine: Level,
     /// The song in the left corner's pill (`None`: no pill), and where its visualiser goes.
     pub media: Option<crate::media::Track>,
-    pub media_bars: Option<Rect>,
+    /// What moves in its pill, drawn over the bar's last frame.
+    pub media_moving: crate::media::Moving,
     /// Its panel is open, in its place: the pill isn't drawn under it.
     pub media_open: bool,
 }
@@ -143,7 +144,7 @@ impl Status {
             caffeine: crate::caffeine::level(),
             pointer: None,
             media: None,
-            media_bars: None,
+            media_moving: Default::default(),
             media_open: false,
         }
     }
@@ -365,36 +366,64 @@ impl Status {
 
     /// The song: a tiny cover and its name (media.rs draws the panel it grows into).
     fn draw_media(&mut self, pm: &mut Pixmap, s: f32, track: &crate::media::Track, room: f32) {
-        let bars = self.cfg.nowplaying.pill_bars && self.cfg.nowplaying.look != crate::media::Look::Off;
+        use crate::media::{Cover, Long, Look, PILL_ART, PILL_ART_X};
+        let bars = self.cfg.nowplaying.pill_bars && self.cfg.nowplaying.look != Look::Off;
         let Some(text) = self.media_text(s, track, room) else { return };
-        let w = MEDIA_TEXT_X + text.width + if bars { 8. + MEDIA_BARS_W } else { 0. } + PILL_PAD;
+        let text_x = self.media_text_x();
+        let w = text_x + text.width + if bars { 8. + MEDIA_BARS_W } else { 0. } + PILL_PAD;
         let rect = Rect::from_xywh(MARGIN_R, PILL_Y, w, PILL_H).unwrap();
         self.segs.push((rect, Seg::Media));
         if self.media_open {
             return;
         }
-        self.pill(pm, Transform::from_scale(s, s), rect, self.hover == Some(Seg::Media));
-        let side = crate::media::PILL_ART;
-        let art = Rect::from_xywh(MARGIN_R + crate::media::PILL_ART_X, PILL_Y + (PILL_H - side) / 2., side, side).unwrap();
-        crate::media::draw_art(pm, track, &mut self.icons, s, art, 5., 1.);
+        let hover = self.hover == Some(Seg::Media);
+        self.pill(pm, Transform::from_scale(s, s), rect, hover);
+        let cfg = &self.cfg.nowplaying;
+        let (cover, long) = (cfg.pill_cover, cfg.long);
+        let art = Rect::from_xywh(MARGIN_R + PILL_ART_X, PILL_Y + (PILL_H - PILL_ART) / 2., PILL_ART, PILL_ART).unwrap();
+        self.media_moving.record = crate::media::pill_record(cfg, art);
+        if cover != Cover::None {
+            crate::media::Media::draw_cover(pm, track, &mut self.icons, s, art, cover, 5., 1.);
+        }
         let opacity = if track.playing { 1. } else { 0.55 };
-        let p = PixmapPaint { opacity, ..Default::default() };
-        let (tx, ty) = (MARGIN_R + MEDIA_TEXT_X, PILL_Y + (PILL_H - text.height) / 2.);
-        pm.draw_pixmap((tx * s).round() as i32, (ty * s).round() as i32, text.pixmap.as_ref(), &p, Transform::identity(), None);
+        let (tx, ty) = (MARGIN_R + text_x, PILL_Y + (PILL_H - text.height) / 2.);
+        let slide = (long == Long::Always || (long == Long::Hover && hover))
+            .then(|| crate::media::pill_slide(&self.media_name(track), FONT, s, (tx, ty, text.width), opacity))
+            .flatten();
+        if let Some(slide) = slide {
+            self.media_moving.slides.push(slide);
+        } else {
+            let p = PixmapPaint { opacity, ..Default::default() };
+            pm.draw_pixmap((tx * s).round() as i32, (ty * s).round() as i32, text.pixmap.as_ref(), &p, Transform::identity(), None);
+        }
         if bars {
-            self.media_bars = Rect::from_xywh(tx + text.width + 8., PILL_Y + 7., MEDIA_BARS_W, PILL_H - 14.);
+            self.media_moving.bars = Rect::from_xywh(tx + text.width + 8., PILL_Y + 7., MEDIA_BARS_W, PILL_H - 14.);
+            self.media_moving.few = 8;
+        }
+    }
+
+    /// Where the song's name starts in its pill.
+    fn media_text_x(&self) -> f32 {
+        if self.cfg.nowplaying.pill_cover == crate::media::Cover::None {
+            PILL_PAD
+        } else {
+            MEDIA_TEXT_X
+        }
+    }
+
+    fn media_name(&self, track: &crate::media::Track) -> String {
+        if self.cfg.nowplaying.pill_artist && !track.artist.is_empty() {
+            format!("{} · {}", track.title, track.artist)
+        } else {
+            track.title.clone()
         }
     }
 
     fn media_text(&self, s: f32, track: &crate::media::Track, room: f32) -> Option<Rc<text::Line>> {
         let cfg = &self.cfg.nowplaying;
-        let name = if cfg.pill_artist && !track.artist.is_empty() {
-            format!("{} · {}", track.title, track.artist)
-        } else {
-            track.title.clone()
-        };
-        let extra = MEDIA_TEXT_X + PILL_PAD + if cfg.pill_bars { 8. + MEDIA_BARS_W } else { 0. };
-        crate::media::fit(&name, FONT, style::ink(), false, s, cfg.pill_width.min(room - extra).max(40.))
+        let extra = self.media_text_x() + PILL_PAD + if cfg.pill_bars { 8. + MEDIA_BARS_W } else { 0. };
+        let w = cfg.pill_width.min(room - extra).max(40.);
+        crate::media::fit(&self.media_name(track), FONT, style::ink(), false, s, w)
     }
 
     /// The song's pill without its background and cover, for the panel growing out of it.
@@ -403,7 +432,7 @@ impl Status {
         let pill = self.pill_of(Seg::Media)?;
         let text = self.media_text(s, self.media.as_ref()?, f32::MAX)?;
         let mut pm = Pixmap::new((pill.width() * s).ceil() as u32, (PILL_H * s).ceil() as u32)?;
-        blit(&mut pm, &text.pixmap, MEDIA_TEXT_X, (PILL_H - text.height) / 2., s);
+        blit(&mut pm, &text.pixmap, self.media_text_x(), (PILL_H - text.height) / 2., s);
         Some(pm)
     }
 
@@ -533,7 +562,7 @@ impl Status {
         let t = Transform::from_scale(s, s);
         self.segs.clear();
         self.pill_rect = None;
-        self.media_bars = None;
+        self.media_moving = Default::default();
         if !self.cfg.topbar {
             return;
         }

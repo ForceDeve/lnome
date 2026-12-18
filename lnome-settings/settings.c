@@ -392,19 +392,34 @@ static const Option OPTIONS[] = {
 	{"nowplaying", "menu", OPT_BOOL, "false", 0, 0, 0, "In the notification menu",
 	 "On its right side, while there's something to play", NULL, "Where", NULL},
 
+	{"nowplaying", "browsers", OPT_BOOL, "true", 0, 0, 0, "Web browsers too",
+	 "Off: a video in the browser doesn't take the music's place", NULL, "Where", NULL},
+
+	{"nowplaying", "pill-cover", OPT_CHOICE, "cover", 0, 0, 0, "Picture", "A record turns while it plays", NULL, "Pill", "nowplaying.pill",
+	 "cover=Cover|record=Record|none=None"},
+	{"nowplaying", "pill-wheel", OPT_CHOICE, "volume", 0, 0, 0, "Scrolling on it", NULL, NULL, "Pill", "nowplaying.pill",
+	 "volume=Player's volume|system=Computer's volume|song=Next or previous song|nothing=Does nothing"},
 	{"nowplaying", "pill-artist", OPT_BOOL, "false", 0, 0, 0, "Artist", "After the song's name", NULL, "Pill", "nowplaying.pill"},
-	{"nowplaying", "pill-width", OPT_SCALE, "180", 60, 500, 10, "Longest name", "Longer ones are cut off", "px", "Pill", "nowplaying.pill"},
+	{"nowplaying", "pill-width", OPT_SCALE, "180", 60, 500, 10, "Longest name", NULL, "px", "Pill", "nowplaying.pill"},
 	{"nowplaying", "pill-visualiser", OPT_BOOL, "false", 0, 0, 0, "Small visualiser", "Costs a little as long as something plays",
 	 NULL, "Pill", "nowplaying.pill=true&nowplaying.visualiser!=off"},
 	{"nowplaying", "pill-paused", OPT_BOOL, "true", 0, 0, 0, "Keep it when paused", NULL, NULL, "Pill", "nowplaying.pill"},
+	{"nowplaying", "long-names", OPT_CHOICE, "hover", 0, 0, 0, "Longer names", NULL, NULL, "Pill", NULL,
+	 "hover=Slide under the pointer|always=Always slide|cut=Are cut off"},
+
+	{"nowplaying", "layout", OPT_CHOICE, "wide", 0, 0, 0, "Layout", "Of what the pill opens", NULL, "Opened", "nowplaying.pill",
+	 "wide=Cover on the left|tall=Cover on top"},
+	{"nowplaying", "cover", OPT_CHOICE, "cover", 0, 0, 0, "Picture", "Also in the notification menu", NULL, "Opened", NULL,
+	 "cover=Cover|record=Record"},
+	{"nowplaying", "volume", OPT_BOOL, "true", 0, 0, 0, "Volume", "The player's own, not the computer's", NULL, "Opened", NULL},
 
 	{"nowplaying", "visualiser", OPT_CHOICE, "bars", 0, 0, 0, "Visualiser",
 	 "Moves with what the computer plays; it listens only while you can see it, and never to the microphone", NULL, "Visualiser", NULL,
-	 "bars=Bars|mirror=Mirrored bars|dots=Dots|wave=Wave|off=Off"},
+	 "bars=Bars|mirror=Mirrored bars|dots=Dots|wave=Wave|ring=Ring around the cover|off=Off"},
 	{"nowplaying", "visualiser-colour", OPT_CHOICE, "cover", 0, 0, 0, "Colour", "Also of the buttons", NULL, "Visualiser", NULL,
 	 "cover=From the cover|accent=Accent colour|text=Text colour"},
-	{"nowplaying", "visualiser-fps", OPT_CHOICE, "30", 0, 0, 0, "Frames a second", "60 is smoother and costs twice as much", NULL,
-	 "Visualiser", "nowplaying.visualiser!=off", "30=30|60=60"},
+	{"nowplaying", "visualiser-fps", OPT_CHOICE, "30", 0, 0, 0, "Frames a second", "Also of a turning record; 60 is smoother and costs twice as much", NULL,
+	 "Visualiser", NULL, "30=30|60=60"},
 
 	// [popups]: the small pop-ups are lnome-shell's (osd.rs); usb and "Windows that ask" lnome-dialogs'.
 	{"popups", "enabled", OPT_BOOL, "true", 0, 0, 0, "Small pop-ups",

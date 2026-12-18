@@ -6,6 +6,8 @@
 #include <gio/gio.h>
 #include <glib/gstdio.h>
 #include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define BUS "org.freedesktop.DBus"
@@ -27,6 +29,11 @@ typedef struct {
 	int shuffle, loop;
 	gint64 since; // when it last started playing; 1: before this was running
 	gboolean early;
+	double volume;       // what it says, 0..1; -1: it has none
+	double volume_want;  // what it was told and hasn't confirmed; -1: nothing
+	gint64 volume_at;    // when it was told
+	gboolean volume_own; // it doesn't obey: its sound in PipeWire instead, at
+	int level;           // this, in %; -1: not looked up
 } Player;
 
 struct Media {
@@ -41,9 +48,21 @@ struct Media {
 	// The cover in `state`, and the one being made.
 	char *art_url;
 	GCancellable *art_cancel;
+	gboolean no_browsers;
+	void (*no_volume)(gpointer);
+	// The current player's sounds in PipeWire.
+	struct {
+		gboolean busy; // being looked up
+		Player *of;
+		GArray *ids;    // guint
+		gint64 at;      // when they were looked up
+		int set, delta; // to do once found; set -1: no
+		gboolean asked; // there's something to do
+	} sound;
 };
 
 static void update(Media *m);
+static void sound_volume(Media *m, int set, int delta);
 
 // ---- the cover --------------------------------------------------------------------------------
 
@@ -283,6 +302,15 @@ static void read_player(Player *p, GVariant *props) {
 	p->rate = 1;
 	g_variant_lookup(props, "Rate", "d", &p->rate);
 	p->position = MAX(0, lookup_number(props, "Position"));
+	p->volume = -1;
+	if (control)
+		g_variant_lookup(props, "Volume", "d", &p->volume);
+	if (p->volume_want >= 0) {
+		if (fabs(p->volume - p->volume_want) < 0.03)
+			p->volume_want = -1;
+		else if (g_get_monotonic_time() - p->volume_at > 350000)
+			p->volume_own = TRUE; // it had the time
+	}
 	p->stamp = g_get_monotonic_time();
 
 	g_autoptr(GVariant) meta = g_variant_lookup_value(props, "Metadata", G_VARIANT_TYPE_VARDICT);
@@ -322,6 +350,12 @@ static void on_props(GObject *src, GAsyncResult *res, gpointer data) {
 		return;
 	g_autoptr(GVariant) props = g_variant_get_child_value(v, 0);
 	read_player(p, props);
+	if (p->volume_own && p->volume_want >= 0) {
+		int to = (int)lround(p->volume_want * 100);
+		p->volume_want = -1;
+		if (p == p->m->current)
+			sound_volume(p->m, to, 0);
+	}
 	update(p->m);
 }
 
@@ -374,6 +408,17 @@ static void player_free(gpointer data) {
 	g_free(p);
 }
 
+static gboolean is_browser(const Player *p) {
+	static const char *const names[] = {"chromium", "chrome", "google-chrome", "firefox", "brave", "microsoft-edge", "edge",
+		"opera", "vivaldi", "librewolf", "zen", "helium", "epiphany", "falkon", "plasma-browser-integration"};
+	const char *name = p->name + strlen(PREFIX ".");
+	size_t n = strcspn(name, ".");
+	for (size_t i = 0; i < G_N_ELEMENTS(names); i++)
+		if (strlen(names[i]) == n && !g_ascii_strncasecmp(name, names[i], n))
+			return TRUE;
+	return FALSE;
+}
+
 static void add_player(Media *m, const char *name, gboolean early) {
 	// playerctld only repeats the others.
 	if (!g_str_has_prefix(name, PREFIX ".") || !strcmp(name, PREFIX ".playerctld"))
@@ -385,7 +430,9 @@ static void add_player(Media *m, const char *name, gboolean early) {
 	p->m = m;
 	p->name = g_strdup(name);
 	p->app = g_strdup(name + strlen(PREFIX "."));
-	p->shuffle = p->loop = -1;
+	p->shuffle = p->loop = p->level = -1;
+	p->volume = p->volume_want = -1;
+	p->volume_own = is_browser(p);
 	p->early = early;
 	p->cancel = g_cancellable_new();
 	p->subs[0] = g_dbus_connection_signal_subscribe(m->bus, name, PROPS, "PropertiesChanged", OBJECT, PREFIX ".Player",
@@ -410,6 +457,8 @@ static void on_name(GDBusConnection *c, const char *sender, const char *path, co
 				continue;
 			if (m->current == p)
 				m->current = NULL;
+			if (m->sound.of == p)
+				m->sound.of = NULL;
 			g_ptr_array_remove_index(m->players, i);
 			update(m);
 			break;
@@ -433,7 +482,7 @@ static void on_names(GObject *src, GAsyncResult *res, gpointer data) {
 // ---- which one, and telling -------------------------------------------------------------------
 
 static gboolean has_song(const Player *p) {
-	return p->title && *p->title;
+	return p->title && *p->title && !(p->m->no_browsers && is_browser(p));
 }
 
 // The one shown stays until another starts playing.
@@ -467,8 +516,11 @@ static void update(Media *m) {
 		s->can_toggle = p->can_toggle, s->can_next = p->can_next, s->can_prev = p->can_prev;
 		s->can_seek = p->can_seek && p->length > 0;
 		s->shuffle = p->shuffle, s->loop = p->loop;
+		double v = p->volume_want >= 0 ? p->volume_want : p->volume;
+		s->volume = p->volume_own || v < 0 ? p->level : (int)lround(CLAMP(v, 0, 1) * 100);
 	} else {
 		s->playing = FALSE;
+		s->volume = -1;
 	}
 	art_want(m, p ? p->art_url : NULL);
 	m->changed(s, m->data);
@@ -495,8 +547,145 @@ static void set_prop(Media *m, const char *name, GVariant *v) {
 	ask_soon(m->current);
 }
 
+// ---- the volume -------------------------------------------------------------------------------
+
+// Whether a sound (its program's name in PipeWire) is this player's.
+static gboolean sounds_like(const Player *p, const char *name) {
+	if (!name || !*name)
+		return FALSE;
+	const char *bus = p->name + strlen(PREFIX ".");
+	g_autofree char *id = g_ascii_strdown(bus, (gssize)strcspn(bus, "."));
+	g_autofree char *app = g_ascii_strdown(p->app, -1), *it = g_ascii_strdown(name, -1);
+	return strstr(it, id) || !strcmp(it, app) || (strlen(it) > 3 && strstr(app, it));
+}
+
+static void sound_set(Media *m) {
+	Player *p = m->current;
+	int to = CLAMP((m->sound.set >= 0 ? m->sound.set : p->level) + m->sound.delta, 0, 100);
+	gboolean asked = m->sound.asked;
+	m->sound.set = -1, m->sound.delta = 0, m->sound.asked = FALSE;
+	if (!asked)
+		return;
+	p->level = to;
+	g_autofree char *percent = g_strdup_printf("%d%%", to);
+	for (guint i = 0; i < m->sound.ids->len; i++) {
+		g_autofree char *id = g_strdup_printf("%u", g_array_index(m->sound.ids, guint, i));
+		g_autoptr(GSubprocess) s = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL,
+			"pactl", "set-sink-input-volume", id, percent, NULL);
+	}
+}
+
+static void on_sounds(GObject *src, GAsyncResult *res, gpointer data) {
+	g_autoptr(GError) err = NULL;
+	g_autofree char *out = NULL;
+	gboolean ok = g_subprocess_communicate_utf8_finish(G_SUBPROCESS(src), res, &out, NULL, &err);
+	if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+		return;
+	Media *m = data;
+	Player *p = m->current;
+	m->sound.busy = FALSE;
+	g_array_set_size(m->sound.ids, 0);
+	if (!p || p != m->sound.of) { // another one by now
+		m->sound.set = -1, m->sound.delta = 0, m->sound.asked = FALSE;
+		return;
+	}
+	// "Sink Input #12", and indented under it its volume and its program.
+	g_auto(GStrv) lines = g_strsplit(ok && out ? out : "", "\n", -1);
+	guint id = 0;
+	int level = -1, found = -1;
+	for (char **l = lines; *l; l++) {
+		const char *at;
+		if (sscanf(*l, "Sink Input #%u", &id) == 1) {
+			level = -1;
+		} else if ((at = strstr(*l, "\tVolume:")) && (at = strchr(at, '/'))) {
+			level = atoi(at + 1);
+		} else if ((at = strstr(*l, "application.name = \"")) || (at = strstr(*l, "application.process.binary = \""))) {
+			g_autofree char *name = g_strdup(strchr(at, '"') + 1);
+			name[strcspn(name, "\"")] = 0;
+			if (id && sounds_like(p, name)) {
+				g_array_append_val(m->sound.ids, id);
+				found = MAX(found, level);
+				id = 0; // not twice
+			}
+		}
+	}
+	m->sound.at = g_get_monotonic_time();
+	if (!m->sound.ids->len) {
+		gboolean asked = m->sound.asked;
+		m->sound.set = -1, m->sound.delta = 0, m->sound.asked = FALSE;
+		if (asked && m->no_volume)
+			m->no_volume(m->data);
+		return;
+	}
+	p->level = CLAMP(found, 0, 100);
+	sound_set(m);
+	update(m);
+}
+
+static void sound_find(Media *m) {
+	if (m->sound.busy)
+		return;
+	m->sound.of = m->current;
+	g_autoptr(GSubprocessLauncher) l = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE);
+	g_subprocess_launcher_setenv(l, "LC_ALL", "C", TRUE);
+	g_autoptr(GSubprocess) s = g_subprocess_launcher_spawn(l, NULL, "pactl", "list", "sink-inputs", NULL);
+	if (!s) {
+		if (m->sound.asked && m->no_volume)
+			m->no_volume(m->data);
+		m->sound.set = -1, m->sound.delta = 0, m->sound.asked = FALSE;
+		return;
+	}
+	m->sound.busy = TRUE;
+	g_subprocess_communicate_utf8_async(s, NULL, m->cancel, on_sounds, m);
+}
+
+// The player's sound in PipeWire to `set` % (-1: as it is) and `delta` more.
+static void sound_volume(Media *m, int set, int delta) {
+	if (set >= 0)
+		m->sound.set = set, m->sound.delta = 0;
+	m->sound.delta += delta;
+	m->sound.asked = TRUE;
+	// They come and go with the songs: looked up again after a while.
+	if (!m->sound.busy && m->sound.of == m->current && m->sound.ids->len && m->current->level >= 0
+		&& g_get_monotonic_time() - m->sound.at < 3 * G_USEC_PER_SEC) {
+		sound_set(m);
+		update(m);
+	} else {
+		sound_find(m);
+	}
+}
+
+static void set_volume(Media *m, const char *how) {
+	Player *p = m->current;
+	int n = atoi(how + (*how == '=' || *how == '+' || *how == '-'));
+	int set = *how == '=' ? CLAMP(n, 0, 100) : -1, delta = *how == '=' ? 0 : *how == '-' ? -n : n;
+	if (p->volume_own || p->volume < 0) {
+		sound_volume(m, set, delta);
+		return;
+	}
+	double now = p->volume_want >= 0 ? p->volume_want : p->volume;
+	p->volume_want = CLAMP(set >= 0 ? set / 100.0 : now + delta / 100.0, 0, 1);
+	p->volume_at = g_get_monotonic_time();
+	call(m, PROPS, "Set", g_variant_new("(ssv)", PREFIX ".Player", "Volume", g_variant_new_double(p->volume_want)));
+	g_clear_handle_id(&p->ask_id, g_source_remove);
+	p->ask_id = g_timeout_add(400, ask, p); // did it?
+	update(m);
+}
+
+void media_on_no_volume(Media *m, void (*none)(gpointer)) {
+	m->no_volume = none;
+}
+
 void media_command(Media *m, const char *command) {
 	Player *p = m->current;
+	if (g_str_has_prefix(command, "browsers ")) {
+		gboolean no = command[9] == '0';
+		if (no != m->no_browsers) {
+			m->no_browsers = no;
+			update(m);
+		}
+		return;
+	}
 	if (!p)
 		return;
 	if (!strcmp(command, "toggle")) {
@@ -520,6 +709,11 @@ void media_command(Media *m, const char *command) {
 		set_prop(m, "Shuffle", g_variant_new_boolean(!p->shuffle));
 	} else if (!strcmp(command, "loop") && p->loop >= 0) {
 		set_prop(m, "LoopStatus", g_variant_new_string(p->loop == 0 ? "Playlist" : p->loop == 2 ? "Track" : "None"));
+	} else if (g_str_has_prefix(command, "volume ")) {
+		set_volume(m, command + 7);
+	} else if (!strcmp(command, "level")) {
+		if (p->volume_own || p->volume < 0)
+			sound_find(m);
 	} else if (!strcmp(command, "raise")) {
 		call(m, PREFIX, "Raise", NULL);
 	} else if (!strcmp(command, "player")) {
@@ -559,7 +753,9 @@ Media *media_new(void (*changed)(const MediaState *, gpointer), gpointer data) {
 	m->data = data;
 	m->players = g_ptr_array_new_with_free_func(player_free);
 	m->cancel = g_cancellable_new();
-	m->state.shuffle = m->state.loop = -1;
+	m->state.shuffle = m->state.loop = m->state.volume = -1;
+	m->sound.ids = g_array_new(FALSE, FALSE, sizeof(guint));
+	m->sound.set = -1;
 	g_bus_get(G_BUS_TYPE_SESSION, m->cancel, on_bus, m);
 	return m;
 }
@@ -575,6 +771,7 @@ void media_free(Media *m) {
 	if (m->names_sub)
 		g_dbus_connection_signal_unsubscribe(m->bus, m->names_sub);
 	g_ptr_array_unref(m->players);
+	g_array_unref(m->sound.ids);
 	g_clear_object(&m->bus);
 	g_free(m->state.app);
 	g_free(m->state.title);
