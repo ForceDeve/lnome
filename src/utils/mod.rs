@@ -148,6 +148,36 @@ pub fn is_lnome_recorder(pid: i32) -> bool {
         .is_ok_and(|comm| comm.trim_end() == "lnome-recorder")
 }
 
+/// Whether the program at the other end of a Wayland socket is built on CEF (Chromium embedded in
+/// another program): it has loaded its library.
+pub fn is_cef(client: &std::os::unix::net::UnixStream) -> bool {
+    use std::io::BufRead;
+    use std::os::fd::AsRawFd;
+
+    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `cred` and `len` are valid for what SO_PEERCRED writes.
+    let ret = unsafe {
+        libc::getsockopt(
+            client.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut cred).cast(),
+            &mut len,
+        )
+    };
+    if ret != 0 || cred.pid <= 0 {
+        return false;
+    }
+    let Ok(maps) = std::fs::File::open(format!("/proc/{}/maps", cred.pid)) else {
+        return false;
+    };
+    std::io::BufReader::new(maps)
+        .split(b'\n')
+        .map_while(Result::ok)
+        .any(|line| line.ends_with(b"/libcef.so"))
+}
+
 pub fn version() -> String {
     if let Some(v) = option_env!("NIRI_BUILD_VERSION_STRING") {
         return String::from(v);

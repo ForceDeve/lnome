@@ -2790,7 +2790,9 @@ impl Niri {
         let config = self.config.borrow();
         let data = Arc::new(ClientState {
             compositor_state: Default::default(),
-            can_view_decoration_globals: config.prefer_no_csd,
+            // CEF programs (Spotify) can't draw a decent frame: where nobody else offers to, they
+            // fall back to Chromium's oldest one. Offered, they leave it out.
+            can_view_decoration_globals: config.prefer_no_csd || crate::utils::is_cef(&client),
             primary_selection_disabled: config.clipboard.disable_primary,
             restricted,
             credentials_unknown,
