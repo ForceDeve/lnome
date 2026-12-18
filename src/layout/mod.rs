@@ -61,6 +61,7 @@ use crate::layout::scrolling::ScrollDirection;
 use crate::niri_render_elements;
 use crate::render_helpers::background_effect::BackgroundEffectElement;
 use crate::render_helpers::offscreen::OffscreenData;
+use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
 use crate::render_helpers::renderer::NiriRenderer;
 use crate::render_helpers::snapshot::RenderSnapshot;
 use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
@@ -115,6 +116,7 @@ niri_render_elements! {
         Wayland = WaylandSurfaceRenderElement<R>,
         SolidColor = SolidColorRenderElement,
         BackgroundEffect = BackgroundEffectElement,
+        TitleBar = PrimaryGpuTextureRenderElement,
     }
 }
 
@@ -155,6 +157,13 @@ pub trait LayoutElement {
     ///
     /// The point is relative to the element's visual geometry.
     fn is_in_input_region(&self, point: Point<f64, Logical>) -> bool;
+
+    /// lnome: the part of the frame niri gives the window at a point relative to the element's
+    /// visual geometry. `gap` is the space around tiled windows.
+    fn frame_part(&self, point: Point<f64, Logical>, gap: f64) -> Option<FramePart> {
+        let _ = (point, gap);
+        None
+    }
 
     /// Renders the element at the given visual location.
     ///
@@ -539,7 +548,20 @@ pub enum HitType {
     Activate {
         /// Whether the hit was on the tab indicator.
         is_tab_indicator: bool,
+        /// lnome: what it was on of the frame niri gives the window, if it does.
+        frame: Option<FramePart>,
     },
+}
+
+/// lnome: parts of the frame niri gives windows that can't draw their own (`ui::title_bar`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FramePart {
+    Bar,
+    Minimize,
+    Maximize,
+    Close,
+    /// Just outside the window.
+    Resize(ResizeEdge),
 }
 
 #[derive(Debug)]
@@ -640,8 +662,14 @@ impl HitType {
         match self {
             HitType::Input { .. } => HitType::Activate {
                 is_tab_indicator: false,
+                frame: None,
             },
-            HitType::Activate { .. } => self,
+            HitType::Activate {
+                is_tab_indicator, ..
+            } => HitType::Activate {
+                is_tab_indicator,
+                frame: None,
+            },
         }
     }
 }

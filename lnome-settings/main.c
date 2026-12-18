@@ -1624,6 +1624,7 @@ static void look_start(void) {
 	g_autofree char *name = g_strdup_printf("lnome-night-%s", base);
 	look.path = g_build_filename(g_get_user_runtime_dir(), name, NULL);
 	sync_apps(); // at login: the files match the theme in use (they could be from before an update)
+	settings_write_kdl(app.kf, NULL);
 	g_autoptr(GFile) file = g_file_new_for_path(look.path);
 	look.monitor = g_file_monitor_file(file, G_FILE_MONITOR_WATCH_MOVES, NULL, NULL);
 	if (look.monitor)

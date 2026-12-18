@@ -142,7 +142,8 @@ use crate::layer::MappedLayer;
 use crate::layout::tile::TileRenderElement;
 use crate::layout::workspace::{Workspace, WorkspaceId};
 use crate::layout::{
-    HitType, Layout, LayoutElement as _, LayoutElementRenderElement, MonitorRenderElement,
+    FramePart, HitType, Layout, LayoutElement as _, LayoutElementRenderElement,
+    MonitorRenderElement,
 };
 use crate::niri_render_elements;
 use crate::protocols::ext_workspace::{self, ExtWorkspaceManagerState};
@@ -371,6 +372,12 @@ pub struct Niri {
     /// taking grabs into account is expected, because we pass the information to pointer.motion()
     /// which passes it down through grabs, which decide what to do with it as they see fit.
     pub pointer_contents: PointContents,
+    /// lnome: the part of a window's frame under the pointer, and whether it's pressed.
+    pub frame_hover: Option<(Window, FramePart, bool)>,
+    /// lnome: the title bar button that's held.
+    pub frame_press: Option<(Window, FramePart)>,
+    /// lnome: the last press on a title bar, for double clicks.
+    pub title_bar_click: Option<(Duration, Window)>,
     pub pointer_visibility: PointerVisibility,
     pub pointer_inactivity_timer: Option<RegistrationToken>,
     /// Whether the pointer inactivity timer got reset this event loop iteration.
@@ -857,42 +864,110 @@ impl State {
 
         // Handle commits for surfaces whose blockers cleared this cycle. This should happen before
         // layout.refresh() since this is where these surfaces handle commits.
-        { let _t = smithay::lnome_prof::scope("nr_notify_blocker_cleared"); self.notify_blocker_cleared(); }
+        {
+            let _t = smithay::lnome_prof::scope("nr_notify_blocker_cleared");
+            self.notify_blocker_cleared();
+        }
 
         // These should be called periodically, before flushing the clients.
-        { let _t = smithay::lnome_prof::scope("nr_popupscleanup"); self.niri.popups.cleanup(); }
-        { let _t = smithay::lnome_prof::scope("nr_refresh_popup_grab"); self.refresh_popup_grab(); }
-        { let _t = smithay::lnome_prof::scope("nr_update_keyboard_focus"); self.update_keyboard_focus(); }
+        {
+            let _t = smithay::lnome_prof::scope("nr_popupscleanup");
+            self.niri.popups.cleanup();
+        }
+        {
+            let _t = smithay::lnome_prof::scope("nr_refresh_popup_grab");
+            self.refresh_popup_grab();
+        }
+        {
+            let _t = smithay::lnome_prof::scope("nr_update_keyboard_focus");
+            self.update_keyboard_focus();
+        }
 
         // Should be called before refresh_layout() because that one will refresh other window
         // states and then send a pending configure.
-        { let _t = smithay::lnome_prof::scope("nr_refresh_window_states"); self.niri.refresh_window_states(); }
+        {
+            let _t = smithay::lnome_prof::scope("nr_refresh_window_states");
+            self.niri.refresh_window_states();
+        }
 
         // Needs to be called after updating the keyboard focus.
-        { let _t = smithay::lnome_prof::scope("nr_refresh_layout"); self.niri.refresh_layout(); }
+        {
+            let _t = smithay::lnome_prof::scope("nr_refresh_layout");
+            self.niri.refresh_layout();
+        }
 
-        { let _t = smithay::lnome_prof::scope("nr_cursor_managercheck_cursor_image_surface_alive"); self.niri.cursor_manager.check_cursor_image_surface_alive(); }
-        { let _t = smithay::lnome_prof::scope("nr_refresh_pointer_outputs"); self.niri.refresh_pointer_outputs(); }
-        { let _t = smithay::lnome_prof::scope("nr_global_spacerefresh"); self.niri.global_space.refresh(); }
-        { let _t = smithay::lnome_prof::scope("nr_refresh_idle_inhibit"); self.niri.refresh_idle_inhibit(); }
-        { let _t = smithay::lnome_prof::scope("nr_refresh_interactive_screenshot"); self.refresh_interactive_screenshot(); }
-        { let _t = smithay::lnome_prof::scope("nr_refresh_pointer_contents"); self.refresh_pointer_contents(); }
-        { let _t = smithay::lnome_prof::scope("nr_foreign_toplevel"); foreign_toplevel::refresh(self); }
-        { let _t = smithay::lnome_prof::scope("nr_ext_workspace"); ext_workspace::refresh(self); }
+        {
+            let _t =
+                smithay::lnome_prof::scope("nr_cursor_managercheck_cursor_image_surface_alive");
+            self.niri.cursor_manager.check_cursor_image_surface_alive();
+        }
+        {
+            let _t = smithay::lnome_prof::scope("nr_refresh_pointer_outputs");
+            self.niri.refresh_pointer_outputs();
+        }
+        {
+            let _t = smithay::lnome_prof::scope("nr_global_spacerefresh");
+            self.niri.global_space.refresh();
+        }
+        {
+            let _t = smithay::lnome_prof::scope("nr_refresh_idle_inhibit");
+            self.niri.refresh_idle_inhibit();
+        }
+        {
+            let _t = smithay::lnome_prof::scope("nr_refresh_interactive_screenshot");
+            self.refresh_interactive_screenshot();
+        }
+        {
+            let _t = smithay::lnome_prof::scope("nr_refresh_pointer_contents");
+            self.refresh_pointer_contents();
+        }
+        self.refresh_frame_hover();
+        {
+            let _t = smithay::lnome_prof::scope("nr_foreign_toplevel");
+            foreign_toplevel::refresh(self);
+        }
+        {
+            let _t = smithay::lnome_prof::scope("nr_ext_workspace");
+            ext_workspace::refresh(self);
+        }
 
         #[cfg(feature = "xdp-gnome-screencast")]
-        { let _t = smithay::lnome_prof::scope("nr_refresh_mapped_cast_outputs"); self.niri.refresh_mapped_cast_outputs(); }
+        {
+            let _t = smithay::lnome_prof::scope("nr_refresh_mapped_cast_outputs");
+            self.niri.refresh_mapped_cast_outputs();
+        }
         // Should happen before refresh_window_rules(), but after anything that can start or stop
         // screencasts.
         #[cfg(feature = "xdp-gnome-screencast")]
-        { let _t = smithay::lnome_prof::scope("nr_refresh_mapped_cast_window_rules"); self.niri.refresh_mapped_cast_window_rules(); }
-        { let _t = smithay::lnome_prof::scope("nr_ipc_refresh_casts"); self.ipc_refresh_casts(); }
+        {
+            let _t = smithay::lnome_prof::scope("nr_refresh_mapped_cast_window_rules");
+            self.niri.refresh_mapped_cast_window_rules();
+        }
+        {
+            let _t = smithay::lnome_prof::scope("nr_ipc_refresh_casts");
+            self.ipc_refresh_casts();
+        }
 
-        { let _t = smithay::lnome_prof::scope("nr_refresh_window_rules"); self.niri.refresh_window_rules(); }
-        { let _t = smithay::lnome_prof::scope("nr_refresh_ipc_outputs"); self.refresh_ipc_outputs(); }
-        { let _t = smithay::lnome_prof::scope("nr_ipc_refresh_layout"); self.ipc_refresh_layout(); }
-        { let _t = smithay::lnome_prof::scope("nr_ipc_refresh_keyboard_layout_index"); self.ipc_refresh_keyboard_layout_index(); }
-        { let _t = smithay::lnome_prof::scope("nr_ipc_refresh_keyboard_locks"); self.ipc_refresh_keyboard_locks(); }
+        {
+            let _t = smithay::lnome_prof::scope("nr_refresh_window_rules");
+            self.niri.refresh_window_rules();
+        }
+        {
+            let _t = smithay::lnome_prof::scope("nr_refresh_ipc_outputs");
+            self.refresh_ipc_outputs();
+        }
+        {
+            let _t = smithay::lnome_prof::scope("nr_ipc_refresh_layout");
+            self.ipc_refresh_layout();
+        }
+        {
+            let _t = smithay::lnome_prof::scope("nr_ipc_refresh_keyboard_layout_index");
+            self.ipc_refresh_keyboard_layout_index();
+        }
+        {
+            let _t = smithay::lnome_prof::scope("nr_ipc_refresh_keyboard_locks");
+            self.ipc_refresh_keyboard_locks();
+        }
 
         // Needs to be called after updating the keyboard focus.
         #[cfg(feature = "dbus")]
@@ -2719,6 +2794,9 @@ impl Niri {
             cursor_shape_manager_state,
             dnd_icon: None,
             pointer_contents: PointContents::default(),
+            frame_hover: None,
+            frame_press: None,
+            title_bar_click: None,
             pointer_visibility: PointerVisibility::Visible,
             pointer_inactivity_timer: None,
             pointer_inactivity_timer_got_reset: false,
@@ -2788,11 +2866,14 @@ impl Niri {
         } = client;
 
         let config = self.config.borrow();
+        let is_cef = crate::utils::is_cef(&client);
         let data = Arc::new(ClientState {
             compositor_state: Default::default(),
             // CEF programs (Spotify) can't draw a decent frame: where nobody else offers to, they
-            // fall back to Chromium's oldest one. Offered, they leave it out.
-            can_view_decoration_globals: config.prefer_no_csd || crate::utils::is_cef(&client),
+            // fall back to Chromium's oldest one. Offered, they leave it out, and niri draws a
+            // title bar (ui/title_bar.rs).
+            can_view_decoration_globals: config.prefer_no_csd || is_cef,
+            is_cef,
             primary_selection_disabled: config.clipboard.disable_primary,
             restricted,
             credentials_unknown,
@@ -3427,6 +3508,26 @@ impl Niri {
         self.window_under(pos)
     }
 
+    /// lnome: the part under the position of the frame niri gives a window (`ui::title_bar`).
+    pub fn frame_part_under(&self, pos: Point<f64, Logical>) -> Option<FramePart> {
+        match self.contents_under(pos).window {
+            Some((_, HitType::Activate { frame, .. })) => frame,
+            _ => None,
+        }
+    }
+
+    pub fn is_frame_part_under(
+        &self,
+        pos: Point<f64, Logical>,
+        window: &Window,
+        part: FramePart,
+    ) -> bool {
+        matches!(
+            self.contents_under(pos).window,
+            Some((w, HitType::Activate { frame: Some(p), .. })) if w == *window && p == part
+        )
+    }
+
     /// Returns contents under the given point.
     ///
     /// We don't have a proper global space for all windows, so this function converts window
@@ -3941,9 +4042,15 @@ impl Niri {
             let hot = pointer_pos.to_physical(output_scale);
             let r = radius * output_scale.x;
             let loc = Point::<f64, Physical>::from((hot.x - r, hot.y - r));
-            if let Ok(element) =
-                MemoryRenderBufferRenderElement::from_buffer(renderer, loc, &buf, None, None, None, Kind::Unspecified)
-            {
+            if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
+                renderer,
+                loc,
+                &buf,
+                None,
+                None,
+                None,
+                Kind::Unspecified,
+            ) {
                 push(element.into());
             }
         }
@@ -4209,6 +4316,7 @@ impl Niri {
         let config = self.config.borrow();
         self.layout.with_windows_mut(|mapped, _output| {
             mapped.update_tiled_state(config.prefer_no_csd);
+            mapped.set_title_bar_config(config.title_bar);
         });
         drop(config);
     }
@@ -4422,8 +4530,13 @@ impl Niri {
         // lnome: dark while the desktop comes up.
         if self.startup_curtain.is_some() {
             push(
-                SolidColorRenderElement::from_buffer(&state.curtain_buffer, (0., 0.), 1., Kind::Unspecified)
-                    .into(),
+                SolidColorRenderElement::from_buffer(
+                    &state.curtain_buffer,
+                    (0., 0.),
+                    1.,
+                    Kind::Unspecified,
+                )
+                .into(),
             );
             return;
         }
@@ -4453,7 +4566,8 @@ impl Niri {
 
             // lnome: the wallpaper as it was when locking began, until the lock surface covers it
             // (no flash of colour). Not if the lock screen died: a still desktop would look frozen.
-            let lock_alive = !matches!(&self.lock_state, LockState::Locked(lock) if !lock.is_alive());
+            let lock_alive =
+                !matches!(&self.lock_state, LockState::Locked(lock) if !lock.is_alive());
             if let Some(texture) = state.lock_backdrop.as_ref().filter(|_| lock_alive) {
                 push(
                     PrimaryGpuTextureRenderElement(TextureRenderElement::from_texture_buffer(
@@ -5853,7 +5967,7 @@ impl Niri {
         };
         mapped.render(
             ctx,
-            mapped.window.geometry().loc.to_f64(),
+            mapped.buf_loc().upscale(-1).to_f64(),
             scale,
             alpha,
             XrayPos::default(),
@@ -6475,7 +6589,8 @@ impl Niri {
                 if matches!(
                     hit,
                     HitType::Activate {
-                        is_tab_indicator: true
+                        is_tab_indicator: true,
+                        ..
                     }
                 ) {
                     return;
@@ -6514,7 +6629,9 @@ impl Niri {
         let dir = std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("lnome"));
         let outputs: Vec<Output> = self.output_state.keys().cloned().collect();
         for output in outputs {
-            let Some(mode) = output.current_mode() else { continue };
+            let Some(mode) = output.current_mode() else {
+                continue;
+            };
             let size = output.current_transform().transform_size(mode.size);
             let scale = Scale::from(output.current_scale().fractional_scale());
 
@@ -6556,13 +6673,21 @@ impl Niri {
                 elements.iter().rev(),
             ) {
                 Ok((texture, _)) => {
-                    let buffer =
-                        TextureBuffer::from_texture(renderer, texture, scale, Transform::Normal, Vec::new());
+                    let buffer = TextureBuffer::from_texture(
+                        renderer,
+                        texture,
+                        scale,
+                        Transform::Normal,
+                        Vec::new(),
+                    );
                     if let Some(state) = self.output_state.get_mut(&output) {
                         state.lock_backdrop = Some(buffer);
                     }
                 }
-                Err(err) => warn!("error snapshotting the wallpaper of {}: {err:?}", output.name()),
+                Err(err) => warn!(
+                    "error snapshotting the wallpaper of {}: {err:?}",
+                    output.name()
+                ),
             }
 
             let Some(dir) = &dir else { continue };
@@ -6602,7 +6727,11 @@ impl Niri {
             return;
         };
         let size = |o: &Output| o.current_mode().map(|m| m.size).unwrap_or_default();
-        let biggest = self.output_state.keys().max_by_key(|o| size(o).w * size(o).h).cloned();
+        let biggest = self
+            .output_state
+            .keys()
+            .max_by_key(|o| size(o).w * size(o).h)
+            .cloned();
         let Some(output) = biggest else { return };
         let size = output.current_transform().transform_size(size(&output));
         if size.w < 1 || size.h < 1 {
@@ -6910,6 +7039,8 @@ pub struct NewClient {
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
     pub can_view_decoration_globals: bool,
+    /// lnome: built on CEF (Spotify); niri draws its title bar.
+    pub is_cef: bool,
     pub primary_selection_disabled: bool,
     /// Whether this client is denied from the restricted protocols such as security-context.
     pub restricted: bool,

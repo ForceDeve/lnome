@@ -1,10 +1,11 @@
 use std::cell::{Cell, Ref, RefCell};
+use std::cmp::max;
 use std::time::Duration;
 
 use niri_config::{Color, Config, CornerRadius, GradientInterpolation, WindowRule};
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
 use smithay::backend::renderer::element::Kind;
-use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::desktop::space::SpaceElement as _;
 use smithay::desktop::{PopupKind, PopupManager, Window};
 use smithay::output::{self, Output};
@@ -24,21 +25,25 @@ use wayland_backend::server::Credentials;
 use super::{ResolvedWindowRules, WindowRef};
 use crate::handlers::KdeDecorationsModeState;
 use crate::layout::{
-    ConfigureIntent, InteractiveResizeData, LayoutElement, LayoutElementRenderElement,
+    ConfigureIntent, FramePart, InteractiveResizeData, LayoutElement, LayoutElementRenderElement,
     LayoutElementRenderSnapshot, SizingMode,
 };
+use crate::niri::ClientState;
 use crate::niri_render_elements;
 use crate::render_helpers::background_effect::BackgroundEffectElement;
 use crate::render_helpers::border::BorderRenderElement;
 use crate::render_helpers::offscreen::OffscreenData;
+use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
 use crate::render_helpers::renderer::NiriRenderer;
 use crate::render_helpers::snapshot::RenderSnapshot;
 use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
 use crate::render_helpers::surface::{
     push_elements_from_surface_tree, render_snapshot_from_surface_tree,
 };
+use crate::render_helpers::texture::{TextureBuffer, TextureRenderElement};
 use crate::render_helpers::xray::XrayPos;
 use crate::render_helpers::{background_effect, BakedBuffer, RenderCtx, RenderTarget};
+use crate::ui::title_bar::{self, TitleBar};
 use crate::utils::id::IdCounter;
 use crate::utils::transaction::Transaction;
 use crate::utils::{
@@ -87,6 +92,15 @@ pub struct Mapped {
 
     /// Whether this has an urgent indicator.
     is_urgent: bool,
+
+    /// lnome: the title bar niri draws for it, for programs that can't (see `bar()`).
+    title_bar: Option<TitleBar>,
+
+    /// The title bar's colours.
+    title_bar_config: niri_config::TitleBar,
+
+    /// Whether the window was last told that it's active.
+    is_activated: bool,
 
     /// Whether this window has the keyboard focus.
     is_focused: bool,
@@ -275,8 +289,15 @@ impl Mapped {
     pub fn new(window: Window, rules: ResolvedWindowRules, hook: HookId, config: &Config) -> Self {
         let surface = window.wl_surface().expect("no X11 support");
         let credentials = get_credentials_for_surface(&surface);
+        let is_cef = surface
+            .client()
+            .and_then(|client| client.get_data::<ClientState>().map(|data| data.is_cef))
+            .unwrap_or(false);
         let mut rv = Self {
             window,
+            title_bar: is_cef.then(TitleBar::default),
+            title_bar_config: config.title_bar,
+            is_activated: false,
             id: MappedId::next(),
             credentials,
             pre_commit_hook: hook,
@@ -314,6 +335,72 @@ impl Mapped {
         rv.is_pending_maximized = rv.pending_sizing_mode().is_maximized();
 
         rv
+    }
+
+    /// lnome: the height of the title bar niri draws over the window when it's not fullscreen.
+    fn normal_bar(&self) -> i32 {
+        if self.title_bar.is_some() && self.has_ssd() {
+            title_bar::HEIGHT
+        } else {
+            0
+        }
+    }
+
+    /// lnome: the height of the title bar niri draws over the window now. The window's own contents
+    /// are below it; sizes that the layout sees include it.
+    pub fn bar(&self) -> i32 {
+        if self.title_bar.is_none()
+            || self.is_windowed_fullscreen
+            || self.sizing_mode().is_fullscreen()
+        {
+            0
+        } else {
+            self.normal_bar()
+        }
+    }
+
+    /// The window's size for a size that includes the title bar.
+    fn without_bar(&self, mut size: Size<i32, Logical>, mode: SizingMode) -> Size<i32, Logical> {
+        if size.h > 0 && !mode.is_fullscreen() && !self.is_pending_windowed_fullscreen {
+            size.h = max(1, size.h - self.normal_bar());
+        }
+        size
+    }
+
+    pub fn title_bar(&self) -> Option<&TitleBar> {
+        self.title_bar.as_ref()
+    }
+
+    pub fn set_title_bar_config(&mut self, config: niri_config::TitleBar) {
+        self.title_bar_config = config;
+    }
+
+    fn title_bar_texture(
+        &self,
+        renderer: &mut GlesRenderer,
+        scale: f64,
+    ) -> Option<TextureBuffer<GlesTexture>> {
+        let bar = self.title_bar.as_ref()?;
+        if self.bar() == 0 {
+            return None;
+        }
+        let maximized = self.sizing_mode().is_maximized();
+        let rounded = !maximized && self.rules.clip_to_geometry == Some(true);
+        let look = title_bar::Look {
+            width: self.window.geometry().size.w,
+            title: with_toplevel_role(self.toplevel(), |role| role.title.clone())
+                .unwrap_or_default(),
+            active: self.is_activated,
+            maximized,
+            radius: if rounded {
+                self.geometry_corner_radius().top_left
+            } else {
+                0.
+            },
+            background: self.title_bar_config.background,
+            foreground: self.title_bar_config.foreground,
+        };
+        bar.texture(renderer, scale, look)
     }
 
     pub fn toplevel(&self) -> &ToplevelSurface {
@@ -421,12 +508,26 @@ impl Mapped {
             dst: None,
         }];
 
-        let buf_pos = self.window.geometry().loc.upscale(-1).to_f64();
+        let buf_pos = self.buf_loc().to_f64();
 
         let mut contents = vec![];
 
         let surface = self.toplevel().wl_surface();
         render_snapshot_from_surface_tree(renderer, surface, buf_pos, &mut contents);
+
+        let output_scale = with_states(surface, |states| {
+            smithay::wayland::fractional_scale::with_fractional_scale(states, |s| {
+                s.preferred_scale()
+            })
+        });
+        if let Some(buffer) = self.title_bar_texture(renderer, output_scale.unwrap_or(1.)) {
+            contents.push(BakedBuffer {
+                buffer,
+                location: Point::from((0., 0.)),
+                src: None,
+                dst: None,
+            });
+        }
 
         RenderSnapshot {
             contents,
@@ -511,7 +612,8 @@ impl Mapped {
             .to_physical_precise_round(scale)
             .to_logical(scale);
         let radius = radius.fit_to(window_size.w as f32, window_size.h as f32);
-        let location = self.window.geometry().loc.to_f64() - bbox.loc.to_logical(scale);
+        // (Without the title bar niri draws: the cast is the window's own picture.)
+        let location = self.buf_loc().upscale(-1).to_f64() - bbox.loc.to_logical(scale);
 
         let use_border = |elem| {
             if let LayoutElementRenderElement::SolidColor(elem) = &elem {
@@ -631,16 +733,33 @@ impl LayoutElement for Mapped {
     }
 
     fn size(&self) -> Size<i32, Logical> {
-        self.window.geometry().size
+        let mut size = self.window.geometry().size;
+        size.h += self.bar();
+        size
     }
 
     fn buf_loc(&self) -> Point<i32, Logical> {
-        Point::from((0, 0)) - self.window.geometry().loc
+        Point::from((0, self.bar())) - self.window.geometry().loc
     }
 
     fn is_in_input_region(&self, point: Point<f64, Logical>) -> bool {
-        let surface_local = point + self.window.geometry().loc.to_f64();
+        let surface_local = point - self.buf_loc().to_f64();
         self.window.is_in_input_region(&surface_local)
+    }
+
+    fn frame_part(&self, point: Point<f64, Logical>, gap: f64) -> Option<FramePart> {
+        if self.title_bar.is_none() || self.bar() == 0 {
+            return None;
+        }
+        let (min, max) = (self.min_size(), self.max_size());
+        let margin = if !self.sizing_mode().is_normal() || (min == max && min.w > 0 && min.h > 0) {
+            0.
+        } else if self.is_floating {
+            10.
+        } else {
+            f64::min(gap, 10.)
+        };
+        title_bar::part_at(point, self.size().to_f64(), margin)
     }
 
     fn render_normal<R: NiriRenderer>(
@@ -653,12 +772,24 @@ impl LayoutElement for Mapped {
     ) {
         if ctx.target.should_block_out(self.rules.block_out_from) {
             let mut buffer = self.block_out_buffer.borrow_mut();
-            buffer.resize(self.window.geometry().size.to_f64());
+            buffer.resize(self.size().to_f64());
             let elem =
                 SolidColorRenderElement::from_buffer(&buffer, location, alpha, Kind::Unspecified);
             push(elem.into());
         } else {
-            let buf_pos = location - self.window.geometry().loc.to_f64();
+            if let Some(buffer) = self.title_bar_texture(ctx.renderer.as_gles_renderer(), scale.x) {
+                let elem = TextureRenderElement::from_texture_buffer(
+                    buffer,
+                    location,
+                    alpha,
+                    None,
+                    None,
+                    Kind::Unspecified,
+                );
+                push(PrimaryGpuTextureRenderElement(elem).into());
+            }
+
+            let buf_pos = location + self.buf_loc().to_f64();
             let surface = self.toplevel().wl_surface();
             let mut push = |elem: WaylandSurfaceRenderElement<R>| push(elem.into());
             push_elements_from_surface_tree(
@@ -685,6 +816,11 @@ impl LayoutElement for Mapped {
         if ctx.target.should_block_out(self.rules.block_out_from) {
             return;
         }
+
+        // Popups are placed relative to the window's own geometry.
+        let bar = Point::from((0., f64::from(self.bar())));
+        let location = location + bar;
+        let xray_pos = xray_pos.offset(bar);
 
         let surface = self.toplevel().wl_surface();
         for (popup, offset) in PopupManager::popups_for_surface(surface) {
@@ -791,6 +927,7 @@ impl LayoutElement for Mapped {
             self.needs_configure = true;
         }
 
+        let size = self.without_bar(size, mode);
         let changed = self.toplevel().with_pending_state(|state| {
             let changed = state.size != Some(size);
             state.size = Some(size);
@@ -835,6 +972,8 @@ impl LayoutElement for Mapped {
             // Make sure we receive a commit to update self.is_maximized later on.
             self.needs_configure = true;
         }
+
+        let size = self.without_bar(size, SizingMode::Normal);
 
         // If our last requested size already matches the size we want to request-once, clear the
         // size request right away. However, we must also check if we're unfullscreening, because
@@ -903,7 +1042,11 @@ impl LayoutElement for Mapped {
             guard.current().min_size
         });
 
-        self.rules.apply_min_size(min_size)
+        let mut size = self.rules.apply_min_size(min_size);
+        if size.h > 0 {
+            size.h += self.normal_bar();
+        }
+        size
     }
 
     fn max_size(&self) -> Size<i32, Logical> {
@@ -912,7 +1055,11 @@ impl LayoutElement for Mapped {
             guard.current().max_size
         });
 
-        self.rules.apply_max_size(max_size)
+        let mut size = self.rules.apply_max_size(max_size);
+        if size.h > 0 {
+            size.h += self.normal_bar();
+        }
+        size
     }
 
     fn is_wl_surface(&self, wl_surface: &WlSurface) -> bool {
@@ -979,6 +1126,7 @@ impl LayoutElement for Mapped {
     }
 
     fn set_activated(&mut self, active: bool) {
+        self.is_activated = active;
         let changed = self.toplevel().with_pending_state(|state| {
             if active {
                 state.states.set(xdg_toplevel::State::Activated)
@@ -1219,12 +1367,19 @@ impl LayoutElement for Mapped {
     }
 
     fn requested_size(&self) -> Option<Size<i32, Logical>> {
-        self.toplevel().with_pending_state(|state| state.size)
+        let mut size = self.toplevel().with_pending_state(|state| state.size)?;
+        if size.h > 0
+            && !self.is_pending_windowed_fullscreen
+            && !self.pending_sizing_mode().is_fullscreen()
+        {
+            size.h += self.normal_bar();
+        }
+        Some(size)
     }
 
     fn expected_size(&self) -> Option<Size<i32, Logical>> {
         // We can only use current size if it's not maximized or fullscreen.
-        let current_size = (self.sizing_mode().is_normal()).then(|| self.window.geometry().size);
+        let current_size = (self.sizing_mode().is_normal()).then(|| self.size());
 
         // Check if we should be using the current window size.
         //
@@ -1292,6 +1447,10 @@ impl LayoutElement for Mapped {
                     && (!self.is_pending_windowed_fullscreen || self.is_pending_maximized))
             {
                 return None;
+            }
+
+            if size.h != 0 && !self.is_pending_windowed_fullscreen {
+                size.h += self.normal_bar();
             }
 
             // If some component of the pending size is zero, substitute it with the current window

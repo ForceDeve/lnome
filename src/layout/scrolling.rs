@@ -2995,6 +2995,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                 ) {
                     let hit = HitType::Activate {
                         is_tab_indicator: true,
+                        frame: None,
                     };
                     return Some((col.tiles[idx].window(), hit));
                 }

@@ -34,7 +34,7 @@ use smithay::input::SeatHandler;
 use smithay::output::Output;
 use smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Logical, Point, Rectangle, Transform, SERIAL_COUNTER};
+use smithay::utils::{Logical, Point, Rectangle, Serial, Transform, SERIAL_COUNTER};
 use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitor;
 use smithay::wayland::pointer_constraints::{with_pointer_constraint, PointerConstraint};
 use smithay::wayland::tablet_manager::{TabletDescriptor, TabletSeatTrait};
@@ -47,13 +47,15 @@ use self::resize_grab::ResizeGrab;
 use self::spatial_movement_grab::SpatialMovementGrab;
 #[cfg(feature = "dbus")]
 use crate::dbus::freedesktop_a11y::KbMonBlock;
+use crate::input::touch_resize_grab::TouchResizeGrab;
 use crate::layout::scrolling::ScrollDirection;
-use crate::layout::{ActivateWindow, LayoutElement as _};
+use crate::layout::{ActivateWindow, FramePart, HitType, LayoutElement as _};
 use crate::niri::{CastTarget, PointerVisibility, State};
 use crate::ui::mru::{WindowMru, WindowMruUi};
 use crate::ui::screenshot_ui::ScreenshotUi;
 use crate::utils::spawning::{spawn, spawn_sh};
 use crate::utils::{center, get_monotonic_time, CastSessionId, ResizeEdge};
+use smithay::desktop::Window;
 
 pub mod backend_ext;
 pub mod move_grab;
@@ -2934,6 +2936,7 @@ impl State {
 
             if let Some(mapped) = self.niri.window_under_cursor() {
                 let window = mapped.window.clone();
+                let mut on_frame_button = false;
 
                 // Check if we need to start an interactive move.
                 if button == Some(MouseButton::Left) && !pointer.is_grabbed() {
@@ -2967,6 +2970,18 @@ impl State {
                                     .cursor_manager
                                     .set_cursor_image(CursorImageStatus::Named(icon));
                             }
+                        }
+                    } else if let Some(part) =
+                        self.niri.frame_part_under(pointer.current_location())
+                    {
+                        let start_data = PointerGrabStartData {
+                            focus: None,
+                            button: button_code,
+                            location: pointer.current_location(),
+                        };
+                        let start_data = PointerOrTouchStartData::Pointer(start_data);
+                        if self.on_frame_pressed(&window, part, start_data, serial) {
+                            on_frame_button = true;
                         }
                     }
                 }
@@ -3041,7 +3056,7 @@ impl State {
                     }
                 }
 
-                if !is_overview_open {
+                if !is_overview_open && !on_frame_button {
                     self.niri.layout.activate_window(&window);
                 }
 
@@ -3112,6 +3127,157 @@ impl State {
             },
         );
         pointer.frame(self);
+
+        if button == Some(MouseButton::Left) && button_state == ButtonState::Released {
+            self.on_frame_released(Some(pointer.current_location()));
+        }
+    }
+
+    /// lnome: a press on the frame niri gives a window (`ui::title_bar`). Returns whether it was on
+    /// a button: those act on release, and leave the focus alone.
+    fn on_frame_pressed(
+        &mut self,
+        window: &Window,
+        part: FramePart,
+        start_data: PointerOrTouchStartData<State>,
+        serial: Serial,
+    ) -> bool {
+        match part {
+            FramePart::Minimize | FramePart::Maximize | FramePart::Close => {
+                self.niri.frame_press = Some((window.clone(), part));
+                return true;
+            }
+            FramePart::Bar => {
+                let now = get_monotonic_time();
+                let last = self.niri.title_bar_click.replace((now, window.clone()));
+                if last.is_some_and(|(t, w)| {
+                    w == *window && now.saturating_sub(t) <= DOUBLE_CLICK_TIME
+                }) {
+                    self.niri.title_bar_click = None;
+                    self.niri.layout.activate_window(window);
+                    self.niri.layout.toggle_maximized(window);
+                    return false;
+                }
+                let is_pointer = start_data.is_pointer();
+                let Some(grab) = MoveGrab::new(self, start_data, window.clone(), true, None) else {
+                    return false;
+                };
+                if is_pointer {
+                    let pointer = self.niri.seat.get_pointer().unwrap();
+                    pointer.set_grab(self, grab, serial, Focus::Clear);
+                } else if let Some(touch) = self.niri.seat.get_touch() {
+                    touch.set_grab(self, grab, serial);
+                }
+            }
+            FramePart::Resize(edges) => {
+                self.niri.layout.activate_window(window);
+                if !self
+                    .niri
+                    .layout
+                    .interactive_resize_begin(window.clone(), edges)
+                {
+                    return false;
+                }
+                match start_data {
+                    PointerOrTouchStartData::Pointer(start_data) => {
+                        let pointer = self.niri.seat.get_pointer().unwrap();
+                        let grab = ResizeGrab::new(start_data, window.clone());
+                        pointer.set_grab(self, grab, serial, Focus::Clear);
+                        self.niri
+                            .cursor_manager
+                            .set_cursor_image(CursorImageStatus::Named(edges.cursor_icon()));
+                    }
+                    PointerOrTouchStartData::Touch(start_data) => {
+                        if let Some(touch) = self.niri.seat.get_touch() {
+                            let grab = TouchResizeGrab::new(start_data, window.clone());
+                            touch.set_grab(self, grab, serial);
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// lnome: the press on a title bar's button ended, at `pos` if known.
+    fn on_frame_released(&mut self, pos: Option<Point<f64, Logical>>) {
+        let Some((window, part)) = self.niri.frame_press.take() else {
+            return;
+        };
+        self.niri.queue_redraw_all();
+        if pos.is_some_and(|pos| !self.niri.is_frame_part_under(pos, &window, part)) {
+            return;
+        }
+        match part {
+            FramePart::Minimize => self.niri.layout.minimize_window(&window),
+            FramePart::Maximize => {
+                self.niri.layout.activate_window(&window);
+                self.niri.layout.toggle_maximized(&window);
+            }
+            FramePart::Close => {
+                if let Some(toplevel) = window.toplevel() {
+                    toplevel.send_close();
+                }
+            }
+            FramePart::Bar | FramePart::Resize(_) => (),
+        }
+    }
+
+    /// lnome: shows what the pointer is over on the frame niri gives a window.
+    pub fn refresh_frame_hover(&mut self) {
+        let grabbed = self.niri.seat.get_pointer().unwrap().is_grabbed();
+        let contents = if grabbed && self.niri.frame_press.is_none() {
+            // Moving, resizing, ...: it has its own cursor, and the frame's comes back after it.
+            None
+        } else {
+            match &self.niri.pointer_contents.window {
+                Some((
+                    window,
+                    HitType::Activate {
+                        frame: Some(part), ..
+                    },
+                )) => {
+                    let press = self.niri.frame_press.as_ref();
+                    // While a button is held, nothing else lights up.
+                    let this = press.is_some_and(|(w, p)| w == window && p == part);
+                    (press.is_none() || this).then(|| (window.clone(), *part, this))
+                }
+                _ => None,
+            }
+        };
+        if self.niri.frame_hover == contents {
+            return;
+        }
+        let old = std::mem::replace(&mut self.niri.frame_hover, contents.clone());
+
+        let show = |window: &Window, hover| {
+            let mut windows = self.niri.layout.windows();
+            if let Some((_, mapped)) = windows.find(|(_, m)| m.window == *window) {
+                if let Some(bar) = mapped.title_bar() {
+                    bar.set_hover(hover);
+                }
+            }
+        };
+        if let Some((window, ..)) = &old {
+            show(window, None);
+        }
+        if let Some((window, part, pressed)) = &contents {
+            show(window, Some((*part, *pressed)));
+        }
+
+        if !grabbed {
+            if let Some((_, FramePart::Resize(edges), _)) = contents {
+                self.niri
+                    .cursor_manager
+                    .set_cursor_image(CursorImageStatus::Named(edges.cursor_icon()));
+            } else if matches!(old, Some((_, FramePart::Resize(_), _))) {
+                self.niri
+                    .cursor_manager
+                    .set_cursor_image(CursorImageStatus::default_named());
+            }
+        }
+        // FIXME: granular.
+        self.niri.queue_redraw_all();
     }
 
     fn on_pointer_axis<I: InputBackend>(&mut self, event: I::PointerAxisEvent) {
@@ -3696,7 +3862,17 @@ impl State {
                             }
                         }
 
-                        self.niri.layout.activate_window(&window);
+                        // lnome: the title bar's buttons.
+                        match self.niri.frame_part_under(pos) {
+                            Some(
+                                part @ (FramePart::Minimize
+                                | FramePart::Maximize
+                                | FramePart::Close),
+                            ) if !is_overview_open => {
+                                self.niri.frame_press = Some((window.clone(), part));
+                            }
+                            _ => self.niri.layout.activate_window(&window),
+                        }
 
                         // FIXME: granular.
                         self.niri.queue_redraw_all();
@@ -3721,6 +3897,7 @@ impl State {
                 }
             }
             TabletToolTipState::Up => {
+                self.on_frame_released(self.niri.tablet_cursor_location);
                 if let Some(capture) = self.niri.screenshot_ui.pointer_up(None) {
                     if capture {
                         self.confirm_screenshot(true);
@@ -4204,8 +4381,22 @@ impl State {
                     window,
                 );
                 handle.set_grab(self, grab, serial);
-            } else if let Some((window, _)) = under.window {
-                self.niri.layout.activate_window(&window);
+            } else if let Some((window, hit)) = under.window {
+                let frame = match hit {
+                    HitType::Activate { frame, .. } if !mod_down => frame,
+                    _ => None,
+                };
+                let on_frame_button = frame.is_some_and(|part| {
+                    let start_data = PointerOrTouchStartData::Touch(TouchGrabStartData {
+                        focus: None,
+                        slot,
+                        location: pos,
+                    });
+                    self.on_frame_pressed(&window, part, start_data, serial)
+                });
+                if !on_frame_button {
+                    self.niri.layout.activate_window(&window);
+                }
 
                 // Check if we need to start a touch move grab.
                 if mod_down {
@@ -4268,7 +4459,8 @@ impl State {
                 serial,
                 time: evt.time_msec(),
             },
-        )
+        );
+        self.on_frame_released(None);
     }
     fn on_touch_motion<I: InputBackend>(&mut self, evt: I::TouchMotionEvent) {
         let Some(handle) = self.niri.seat.get_touch() else {
@@ -4278,6 +4470,13 @@ impl State {
             return;
         };
         let slot = evt.slot();
+
+        // lnome: sliding off a title bar's button lets go of it.
+        if let Some((window, part)) = self.niri.frame_press.clone() {
+            if !self.niri.is_frame_part_under(pos, &window, part) {
+                self.niri.frame_press = None;
+            }
+        }
 
         if let Some(output) = self.niri.screenshot_ui.selection_output().cloned() {
             let geom = self.niri.global_space.output_geometry(&output).unwrap();
@@ -4463,8 +4662,8 @@ fn find_bind<'a>(
 ) -> Option<Bind> {
     use keysyms::*;
 
-    let configured = raw
-        .and_then(|raw| find_configured_bind(bindings, mod_key, Trigger::Keysym(raw), mods));
+    let configured =
+        raw.and_then(|raw| find_configured_bind(bindings, mod_key, Trigger::Keysym(raw), mods));
 
     // Handle hardcoded binds.
     #[allow(non_upper_case_globals)] // wat

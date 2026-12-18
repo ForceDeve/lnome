@@ -916,6 +916,15 @@ impl XdgShellHandler for State {
 
     fn title_changed(&mut self, toplevel: ToplevelSurface) {
         self.update_window_rules(&toplevel);
+
+        // lnome: the title bar niri draws shows it.
+        let surface = toplevel.wl_surface();
+        if let Some((mapped, Some(output))) = self.niri.layout.find_window_and_output(surface) {
+            if mapped.bar() > 0 {
+                let output = output.clone();
+                self.niri.queue_redraw(&output);
+            }
+        }
     }
 
     fn parent_changed(&mut self, toplevel: ToplevelSurface) {
@@ -1272,6 +1281,14 @@ impl State {
         // The target geometry for the positioner should be relative to its parent's geometry, so
         // we will compute that here.
         let mut target = self.niri.layout.popup_target_rect(window);
+        if let Some((_, mapped)) = self
+            .niri
+            .layout
+            .windows()
+            .find(|(_, m)| m.window == *window)
+        {
+            target.loc.y -= f64::from(mapped.bar());
+        }
         target.loc -= get_popup_toplevel_coords(popup).to_f64();
 
         self.position_popup_within_rect(popup, target, true);

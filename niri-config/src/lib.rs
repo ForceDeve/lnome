@@ -75,6 +75,7 @@ pub struct Config {
     pub layout: Layout,
     pub prefer_no_csd: bool,
     pub cursor: Cursor,
+    pub title_bar: TitleBar,
     pub screenshot_path: ScreenshotPath,
     pub clipboard: Clipboard,
     pub hotkey_overlay: HotkeyOverlay,
@@ -236,6 +237,10 @@ where
 
                 "prefer-no-csd" => {
                     config.borrow_mut().prefer_no_csd = Flag::decode_node(node, ctx)?.0
+                }
+
+                "title-bar" => {
+                    config.borrow_mut().title_bar = TitleBar::decode_node(node, ctx)?
                 }
 
                 "screenshot-path" => {
@@ -1503,6 +1508,20 @@ mod tests {
                 ),
                 glow: None,
                 shadow: None,
+            },
+            title_bar: TitleBar {
+                background: Color {
+                    r: 0.14901961,
+                    g: 0.14901961,
+                    b: 0.17254902,
+                    a: 1.0,
+                },
+                foreground: Color {
+                    r: 0.9411765,
+                    g: 0.9411765,
+                    b: 0.9607843,
+                    a: 1.0,
+                },
             },
             screenshot_path: ScreenshotPath(
                 Some(

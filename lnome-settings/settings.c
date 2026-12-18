@@ -914,6 +914,18 @@ char *settings_generate_kdl(GKeyFile *kf) {
 	gen_tiling(s, kf);
 	g_string_append(s, "}\n\n");
 
+	// The title bar niri draws for programs that can't (Spotify).
+	{
+		g_autofree char *id = g_key_file_get_string(kf, "appearance", "theme", NULL);
+		LnomeTheme t;
+		char bg[8], fg[8];
+		lnome_theme_load(&t, id);
+		lnome_theme_hex(t.bg, bg);
+		lnome_theme_hex(t.fg, fg);
+		lnome_theme_clear(&t);
+		g_string_append_printf(s, "title-bar {\n    background \"%s\"\n    foreground \"%s\"\n}\n\n", bg, fg);
+	}
+
 	int radius = settings_get_int(kf, "windows", "corner-radius");
 	gboolean behind = settings_get_bool(kf, "windows", "ring-behind-transparent");
 	if (!behind || radius > 0) {

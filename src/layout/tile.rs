@@ -896,9 +896,18 @@ impl<W: LayoutElement> Tile<W> {
         if self.is_in_input_region(point) {
             let win_pos = self.buf_loc() + offset;
             Some(HitType::Input { win_pos })
+        } else if let Some(part) = self
+            .window
+            .frame_part(point - self.window_loc(), self.options.layout.gaps)
+        {
+            Some(HitType::Activate {
+                is_tab_indicator: false,
+                frame: Some(part),
+            })
         } else if self.is_in_activation_region(point) {
             Some(HitType::Activate {
                 is_tab_indicator: false,
+                frame: None,
             })
         } else {
             None
@@ -1233,6 +1242,8 @@ impl<W: LayoutElement> Tile<W> {
                     error!("background effect clipping is unimplemented");
                     elem.into()
                 }
+                // Drawn with the window's corners.
+                elem @ LayoutElementRenderElement::TitleBar(_) => elem.into(),
             };
 
             if clip_to_geometry && clip_shader.is_some() {

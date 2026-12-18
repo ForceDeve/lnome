@@ -38,6 +38,26 @@ impl Default for Cursor {
     }
 }
 
+/// lnome: `title-bar { background "#fafafb"; foreground "#2e2e33"; }`: the colours of the title bar
+/// niri draws for programs that can't draw their own (src/ui/title_bar.rs). lnome Settings writes the
+/// theme's.
+#[derive(knuffel::Decode, Debug, Clone, Copy, PartialEq)]
+pub struct TitleBar {
+    #[knuffel(child, default = Self::default().background)]
+    pub background: Color,
+    #[knuffel(child, default = Self::default().foreground)]
+    pub foreground: Color,
+}
+
+impl Default for TitleBar {
+    fn default() -> Self {
+        Self {
+            background: Color::from_rgba8_unpremul(38, 38, 44, 255),
+            foreground: Color::from_rgba8_unpremul(240, 240, 245, 255),
+        }
+    }
+}
+
 /// lnome: `cursor { glow { color "#3584e4"; radius 48; strength 0.3; } }` — a soft light around
 /// the pointer, drawn under it. `off` turns it off (lnome Settings always writes the block).
 #[derive(knuffel::Decode, Debug, Clone, PartialEq)]
