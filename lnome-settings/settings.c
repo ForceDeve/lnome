@@ -440,6 +440,8 @@ static const Option OPTIONS[] = {
 	{"popups", "not-responding-seconds", OPT_INT, "10", 5, 120, 5, "After", "How long it may take to answer first", "s",
 	 "Windows that ask", "popups.not-responding"},
 	{"popups", "keyring", OPT_BOOL, "true", 0, 0, 0, "lnome's keyring prompt", "Off: GNOME's old one", NULL, "Windows that ask", NULL},
+	{"popups", "network-passwords", OPT_BOOL, "true", 0, 0, 0, "Network passwords",
+	 "Asks when Wi-Fi, a VPN or mobile internet needs one. Off: nothing asks (from the next login)", NULL, "Windows that ask", NULL},
 
 	// Only the Sound page's slider (sound.c).
 	{"sound", "loud", OPT_BOOL, "false", 0, 0, 0, "Louder than 100 %", "The volume slider above goes to 150 %; it can distort",

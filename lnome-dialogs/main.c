@@ -49,6 +49,8 @@ static int on_command_line(GApplication *app, GApplicationCommandLine *cl, gpoin
 				hang_demo();
 			else if (!strcmp(argv[i + 1], "polkit"))
 				polkit_demo();
+			else if (!strcmp(argv[i + 1], "network"))
+				nm_agent_demo();
 			else if (parse_kind(argv[i + 1], &kind))
 				end_session_show(kind, TRUE);
 			else
@@ -61,23 +63,41 @@ static int on_command_line(GApplication *app, GApplicationCommandLine *cl, gpoin
 	if (status)
 		g_application_command_line_printerr(cl,
 			"usage: lnome-dialogs [--service] [--end-session log-out|restart|power-off]\n"
-			"                     [--demo keyring|not-responding|polkit|log-out|restart|power-off]\n");
+			"                     [--demo keyring|network|not-responding|polkit|log-out|restart|power-off]\n");
 	g_strfreev(argv);
 	return status;
+}
+
+// LNOME_DIALOGS_SERVICES=nm-agent,usb: only those (for trying one out next to the running service).
+static gboolean want(const char *service) {
+	const char *only = g_getenv("LNOME_DIALOGS_SERVICES");
+	if (!only || !*only)
+		return TRUE;
+	g_auto(GStrv) names = g_strsplit(only, ",", -1);
+	return g_strv_contains((const char *const *)names, service);
 }
 
 static void on_startup(GApplication *app, gpointer _) {
 	ui_init();
 	g_application_hold(app); // a session service: stays until logout
 	if (!g_getenv("LNOME_DIALOGS_NO_SERVICES")) {
-		polkit_agent_start();
-		session_manager_start();
-		battery_start();
-		awake_start();
-		usb_start();
-		events_start();
+		if (want("polkit"))
+			polkit_agent_start();
+		if (want("session"))
+			session_manager_start();
+		if (want("battery"))
+			battery_start();
+		if (want("awake"))
+			awake_start();
+		if (want("usb"))
+			usb_start();
+		if (want("events"))
+			events_start();
+		if (want("nm-agent"))
+			nm_agent_start();
 #ifdef HAVE_GCR
-		keyring_start();
+		if (want("keyring"))
+			keyring_start();
 #endif
 	}
 }

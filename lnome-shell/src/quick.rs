@@ -97,6 +97,8 @@ pub struct WifiNet {
     pub secure: bool,
     pub active: bool,
     pub saved: bool,
+    /// nmcli's SECURITY column: "WPA2", "WPA1 WPA2", "WPA3", "WEP", "WPA2 802.1X", ...
+    pub security: String,
 }
 
 // ---- worker -------------------------------------------------------------------------------------
@@ -1700,6 +1702,28 @@ fn run_quiet(args: &[String]) {
 }
 
 /// Runs a command; Ok(stdout) on success, Err(stderr or why it couldn't start).
+/// run_capture, with `input` written to the command's standard input (then closed).
+fn run_capture_input(args: &[&str], input: &str) -> Result<String, String> {
+    use std::io::Write as _;
+    let mut child = Command::new(args[0])
+        .args(&args[1..])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(input.as_bytes());
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        Err(if err.is_empty() { format!("exit status {}", out.status) } else { err })
+    }
+}
+
 fn run_capture(args: &[&str]) -> Result<String, String> {
     let out = Command::new(args[0])
         .args(&args[1..])
@@ -1902,6 +1926,7 @@ fn wifi_list() -> Vec<WifiNet> {
             signal: f[2].parse().unwrap_or(0),
             secure: !f[3].is_empty() && f[3] != "--",
             saved: saved.contains(&f[1]),
+            security: f[3].clone(),
         };
         match nets.iter_mut().find(|n| n.ssid == net.ssid) {
             Some(n) => {
@@ -1915,14 +1940,48 @@ fn wifi_list() -> Vec<WifiNet> {
     nets
 }
 
+/// How a new network's profile is made, from nmcli's SECURITY column: (key-mgmt, the secret's
+/// name for passwd-file, extra settings). None: one quick settings can't set up (a username too).
+fn wifi_security(security: &str) -> Option<(&'static str, &'static str, &'static [&'static str])> {
+    if security.contains("802.1X") {
+        None
+    } else if security.contains("WPA3") && !security.contains("WPA2") && !security.contains("WPA1") {
+        Some(("sae", "802-11-wireless-security.psk", &[]))
+    } else if security.contains("WPA") {
+        Some(("wpa-psk", "802-11-wireless-security.psk", &[]))
+    } else {
+        // WEP: a passphrase (wep-key-type 2) or a hex/ASCII key (1) — passphrase is what people type.
+        Some(("none", "802-11-wireless-security.wep-key0", &["wifi-sec.wep-key-type", "2"]))
+    }
+}
+
 fn wifi_connect(net: WifiNet, password: Option<String>) -> Reply {
     let ssid = net.ssid.clone();
     info!("quick settings: connecting to {ssid:?}");
     let result = match (&password, net.saved) {
         (None, true) => run_capture(&["nmcli", "--wait", "30", "connection", "up", "id", &ssid]),
-        // The password is on nmcli's command line while it runs, as with `nmcli device wifi
-        // connect … password …` typed in a terminal.
-        (Some(pw), _) => run_capture(&["nmcli", "--wait", "30", "device", "wifi", "connect", &ssid, "password", pw]),
+        // Never on a command line (anyone can read those): the profile is made without it, and
+        // nmcli gets it through a pipe (passwd-file /dev/stdin) to answer NetworkManager with.
+        (Some(pw), _) => {
+            let Some((mgmt, key, extra)) = wifi_security(&net.security) else {
+                return Reply::WifiDone {
+                    ssid,
+                    error: Some("This network needs a username too: set it up in Settings → Wi-Fi".into()),
+                    need_password: false,
+                };
+            };
+            if !net.saved {
+                let mut add = vec!["nmcli", "connection", "add", "type", "wifi", "con-name", &ssid, "ifname", "*", "ssid", &ssid];
+                add.extend(["wifi-sec.key-mgmt", mgmt]);
+                add.extend_from_slice(extra);
+                if let Err(e) = run_capture(&add) {
+                    return Reply::WifiDone { ssid, error: Some(format!("Couldn't connect: {e}")), need_password: false };
+                }
+            }
+            let secret = format!("{key}:{pw}\n");
+            run_capture_input(&["nmcli", "--wait", "30", "connection", "up", "id", &ssid, "passwd-file", "/dev/stdin"], &secret)
+        }
+        // Open, or NetworkManager asks lnome-dialogs' secret agent for what's missing.
         (None, false) => run_capture(&["nmcli", "--wait", "30", "device", "wifi", "connect", &ssid]),
     };
     match result {
@@ -1945,6 +2004,16 @@ fn wifi_connect(net: WifiNet, password: Option<String>) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wifi_security_kinds() {
+        assert_eq!(wifi_security("WPA2").unwrap().0, "wpa-psk");
+        assert_eq!(wifi_security("WPA1 WPA2").unwrap().0, "wpa-psk");
+        assert_eq!(wifi_security("WPA2 WPA3").unwrap().0, "wpa-psk");
+        assert_eq!(wifi_security("WPA3").unwrap().0, "sae");
+        assert_eq!(wifi_security("WEP").unwrap().1, "802-11-wireless-security.wep-key0");
+        assert!(wifi_security("WPA2 802.1X").is_none());
+    }
 
     #[test]
     fn airplane_mode() {

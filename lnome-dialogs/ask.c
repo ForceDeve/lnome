@@ -6,7 +6,8 @@
 
 struct Ask {
 	Card card;
-	GtkWidget *entry, *again, *choice, *status, *ok;
+	GtkWidget *entry, *again, *choice, *status, *ok, *user;
+	char **user_out;
 	AskDone done;
 	gpointer data;
 };
@@ -18,6 +19,8 @@ static void finish(Ask *a, gboolean ok) {
 	gboolean choice = a->choice && gtk_check_button_get_active(GTK_CHECK_BUTTON(a->choice));
 	// GTK keeps entries' text in memory that isn't swapped out.
 	const char *password = ok && a->entry ? gtk_editable_get_text(GTK_EDITABLE(a->entry)) : NULL;
+	if (ok && a->user && a->user_out)
+		*a->user_out = g_strdup(gtk_editable_get_text(GTK_EDITABLE(a->user)));
 	if (done)
 		done(ok, password, choice, data);
 	gtk_window_destroy(GTK_WINDOW(a->card.window));
@@ -85,6 +88,14 @@ Ask *ask_show(const AskSpec *s, AskDone done, gpointer data) {
 		card_label(&a->card, s->title, "title");
 	if (some(s->message))
 		card_label(&a->card, s->message, "body");
+	if (some(s->user_label)) {
+		a->user = gtk_entry_new();
+		a->user_out = s->user_out;
+		g_object_set(a->user, "placeholder-text", s->user_label, NULL);
+		gtk_editable_set_text(GTK_EDITABLE(a->user), s->user ? s->user : "");
+		gtk_widget_set_margin_top(a->user, 6);
+		gtk_box_append(GTK_BOX(a->card.box), a->user);
+	}
 	if (s->password) {
 		a->entry = password_entry(a, "Password");
 		g_signal_connect(a->entry, "activate", G_CALLBACK(on_entered), a);
@@ -110,7 +121,10 @@ Ask *ask_show(const AskSpec *s, AskDone done, gpointer data) {
 	GtkEventController *keys = gtk_event_controller_key_new();
 	g_signal_connect(keys, "key-pressed", G_CALLBACK(on_key), a);
 	gtk_widget_add_controller(a->card.window, keys);
-	card_present(&a->card, a->entry ? a->entry : a->ok);
+	if (a->user && a->entry)
+		g_signal_connect_swapped(a->user, "activate", G_CALLBACK(gtk_widget_grab_focus), a->entry);
+	gboolean user_first = a->user && !some(s->user);
+	card_present(&a->card, user_first ? a->user : a->entry ? a->entry : a->ok);
 	return a;
 }
 
