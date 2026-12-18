@@ -897,17 +897,13 @@ if (lock-before-suspend) before-sleep "lnome-lock";</script></div>
 <!-- ============================== PORTAL ============================== -->
 <section class="pg" id="portal" data-t="Portal" data-up="start">
   <h1>When an app asks for a file, a screenshot or a permission, the portal routes it to lnome</h1>
-  <p class="lede">xdg-desktop-portal is the go-between that Flatpak apps, browsers and (with the right variables) every GTK and Qt app use. It picks a "backend" per question. lnome's backend, <code>lnome-portal</code>, answers four of them; GNOME's and GTK's backends answer the rest.</p>
+  <p class="lede">xdg-desktop-portal is the go-between that Flatpak apps, browsers and (with the right variables) every GTK and Qt app use. It picks a "backend" per question. lnome's backend, <code>lnome-portal</code>, answers all of them except passwords, which the keyring keeps.</p>
   <figure><div class="gwrap" data-g="portal"></div></figure>
   <div class="code-src" data-lang="ini" data-src="resources/lnome-portals.conf">
 <script type="text/plain">[preferred]
-default=gnome;gtk;
-org.freedesktop.impl.portal.FileChooser=lnome;
-org.freedesktop.impl.portal.Screenshot=lnome;
-org.freedesktop.impl.portal.Access=lnome;
-org.freedesktop.impl.portal.Settings=lnome;
+default=lnome;
 org.freedesktop.impl.portal.Secret=gnome-keyring;</script></div>
-  <ol class="notes"><li>Debian 12's xdg-desktop-portal 1.16 ignores this file, so lnome also ships trimmed copies of the <code>.portal</code> files (<code>resources/portals/</code>) and points <code>XDG_DESKTOP_PORTAL_DIR</code> at them (workaround 16). Screen sharing goes to GNOME's backend, which calls niri's Mutter ScreenCast API.</li></ol>
+  <ol class="notes"><li>Debian 12's xdg-desktop-portal 1.16 ignores this file, so lnome also ships its own list of <code>.portal</code> files (<code>resources/portals/</code>) and points <code>XDG_DESKTOP_PORTAL_DIR</code> at them (workaround 16). </li><li><b>Screen sharing</b> (<code>cast.c</code>): the app asks, lnome-portal shows the picker (screens and windows), then asks niri for the stream through its Mutter ScreenCast API. niri offers GPU memory first and ordinary memory for apps that can't take that.</li><li>The rest: <code>apps.c</code> (Open with, web apps, your name and picture, wallpaper), <code>session.c</code> (staying awake, background, privacy switches, e-mail), <code>notify.c</code> (passed on to lnome-notifyd), <code>print.c</code>.</li></ol>
   <div class="code-src" data-lang="c" data-src="lnome-portal/chooser.c (fhi_chooser)">
 <script type="text/plain">static gboolean fhi_chooser(Request *r, const char *title, GVariant *opts) {
 	Chooser *c = r->data;
@@ -1479,7 +1475,7 @@ install -m755 "$TARGET/lnome-dialogs/lnome-dialogs" "$BIN/.lnome-dialogs.new" &&
 
 <!-- ============================== DEBIAN 12 ============================== -->
 <section class="pg" id="debian12" data-t="Debian 12" data-up="start">
-  <h1>24 workarounds exist only because the machine runs Debian 12, and each says how to undo it</h1>
+  <h1>25 entries exist only because the machine runs Debian 12, and each says how to undo it</h1>
   <p class="lede">Logged in <code>lnome-plan/debian12-workarounds.md</code>. The next step is lnome's own distro on Debian 13, where most of these go away.</p>
   <div id="wkBars"></div>
   <div class="tw"><table class="stack"><thead><tr><th>#</th><th>What</th><th>Why</th></tr></thead><tbody id="wkTable"></tbody></table></div>
@@ -1617,7 +1613,7 @@ const REPO=[
 ["lnome-settings/","the Settings app","C, GTK4","13.2k"],
 ["lnome-wallpaper/","wallpaper","C, GStreamer","3.6k"],
 ["lnome-dialogs/","system dialogs","C, GTK4","2.6k"],
-["lnome-portal/","portal backend","C, GTK4","1.2k"],
+["lnome-portal/","portal backend","C, GTK4","3k"],
 ["lnome-recorder/","screen recorder","C, GStreamer","870"],
 ["lnome-notifyd/","notification server","C, GIO","585"],
 ["lnome-nightlight/","Night Light","C","410"],
@@ -1644,7 +1640,7 @@ const WK=[
 [13,"GtkColorButton","GtkColorDialogButton is GTK 4.10+","gtk"],
 [14,"FHI theme by writing its settings.ini","no accent-color in portal 1.16","portals"],
 [15,"GNOME welcome tour skipped","condition helper missing","session"],
-[16,"own copies of .portal files","portal 1.16 ignores portals.conf","portals"],
+[16,"own list of .portal files","portal 1.16 ignores portals.conf","portals"],
 [17,"kill a stuck document portal","it hung once for 90 s","portals"],
 [18,"file chooser reorders drop-down","GTK 4.8 set_choice does nothing","gtk"],
 [19,"GDK_DEBUG=portals","GTK 4.8 only uses the portal in a sandbox","gtk"],
@@ -1652,7 +1648,8 @@ const WK=[
 [21,"keyring prompt with gcr 3","no gcr 4","gtk"],
 [22,"GtkFileChooserNative for the profile picture","GtkFileDialog is GTK 4.10+","gtk"],
 [23,"terminal apps start with FHI -e","GLib 2.74 knows a fixed terminal list","apps"],
-[24,"Settings draws on the CPU","GTK 4.8 GL renderer loses windows on NVIDIA","gtk"]];
+[24,"Settings draws on the CPU","GTK 4.8 GL renderer loses windows on NVIDIA","gtk"],
+[25,"16-bit PNG wallpapers: wrong colours","GStreamer 1.22 bug, not worked around","gtk"]];
 
 const OPEN=[
 ["Settings","Lock screen notifications: app names (now) or nothing by default?"],
@@ -1674,7 +1671,7 @@ const OPEN=[
 ["Shell","Real blur behind the bar (needs niri)"],
 ["Apps","Proper X11 to Wayland clipboard in satellite (data-control)"],
 ["FHI","Test Places (USB, phones, shares); thumbnails"],
-["Distro","Debian 13 base: undo the 24 workarounds; packaging (FHI with system defaults, Helium in GTK mode)"]];
+["Distro","Debian 13 base: undo the 25 workarounds; packaging (FHI with system defaults, Helium in GTK mode)"]];
 
 const GLOSS=[
 ["text mode","lnome-wallpaper’s way of showing a generated scene in ASCII: worked out once per character on the GPU, and only the characters that changed are sent to niri, like a real text terminal (cells.c)"],
@@ -1760,7 +1757,7 @@ talk:{w:1000,h:520,n:[
 ["i3",270,290,230,"niri msg","the same, from a terminal","","ext"],
 ["d1",520,110,230,"Notifications","→ lnome-notifyd","notifyd"],
 ["d2",520,180,230,"polkit, SessionManager","→ lnome-dialogs","dialogs"],
-["d3",520,250,230,"Portals","→ lnome-portal, GNOME, GTK","portal"],
+["d3",520,250,230,"Portals","→ lnome-portal","portal"],
 ["d4",520,320,230,"Mutter, GNOME Screenshot","→ niri","comp-displays"],
 ["d5",520,390,230,"NM, BlueZ, UPower, logind","system services","set-pages","ext"],
 ["f1",770,110,210,"settings.ini","watched by readers","config","file"],
@@ -1965,9 +1962,9 @@ e:[["a","d","Notify() on D-Bus"],["d","s","broadcast"],["s","sh","one line"],["s
 
 portal:{w:1000,h:420,n:[
 ["a",20,150,180,"an app","GTK, Qt, Flatpak,|Chromium","","ext"],["x",250,150,210,"xdg-desktop-portal","picks a backend","","bus"],
-["l",520,20,210,"lnome-portal","FileChooser, Screenshot,|Access, Settings"],["g",520,190,210,"GNOME backend","ScreenCast, others"],["t",520,300,210,"GTK backend","Notification, Email"],
+["l",520,110,210,"lnome-portal","files, sharing, printing,|notifications, the rest"],["g",520,300,210,"GNOME Keyring","passwords","","ext"],
 ["f",790,20,190,"FHI --pick","the file dialog","fhi"],["n",790,110,190,"niri screenshot UI","GNOME Screenshot API","comp-screenshot"],["c",790,190,190,"niri ScreenCast","Mutter API","compositor"]],
-e:[["a","x","asks"],["x","l","4 kinds"],["x","g","screen share…"],["x","t","the rest"],["l","f","files"],["l","n","pictures"],["g","c","streams"]]},
+e:[["a","x","asks"],["x","l","nearly all"],["x","g","Secret"],["l","f","files"],["l","n","pictures"],["l","c","streams"]]},
 
 wallpaper:{w:1000,h:440,n:[
 ["s",20,30,200,"[wallpaper]","settings.ini, watched","config","file"],["p",290,30,220,"reload()","picks the path, sizes frames","wp-pick"],["g",620,30,220,"Generated scene","shader, 30 fps (24 Saver)","wp-gen"],

@@ -4,7 +4,6 @@
 #include "../lnome-common/dialog-style.h"
 
 #include <gdk/wayland/gdkwayland.h>
-#include <gio/gdesktopappinfo.h>
 #include <string.h>
 
 // What the theme's whole-app CSS leaves grey in GTK's file chooser.
@@ -62,10 +61,18 @@ void ui_present(Request *r, GtkWidget *window, const char *parent, const char *a
 	gtk_window_present(GTK_WINDOW(window));
 }
 
+GDesktopAppInfo *ui_app_info(const char *app_id) {
+	if (!app_id || !*app_id)
+		return NULL;
+	if (g_str_has_suffix(app_id, ".desktop"))
+		return g_desktop_app_info_new(app_id);
+	g_autofree char *file = g_strconcat(app_id, ".desktop", NULL);
+	return g_desktop_app_info_new(file);
+}
+
 char *ui_app_name(const char *app_id) {
 	if (*app_id) {
-		g_autofree char *file = g_strconcat(app_id, ".desktop", NULL);
-		g_autoptr(GDesktopAppInfo) info = g_desktop_app_info_new(file);
+		g_autoptr(GDesktopAppInfo) info = ui_app_info(app_id);
 		return g_strdup(info ? g_app_info_get_display_name(G_APP_INFO(info)) : app_id);
 	}
 	return g_strdup("An app");
@@ -246,4 +253,145 @@ void ui_ask(Request *r, const char *parent, const Ask *ask, void (*done)(Request
 	gtk_window_set_focus(GTK_WINDOW(win), deny);
 	// The app id falls under config.kdl's rule for lnome's dialogs (centred, rounded).
 	ui_present(r, win, parent, "dev.lnome.Dialogs.Portal");
+}
+
+// ---- other windows ------------------------------------------------------------------------------
+
+static const char LIST_CSS[] =
+	".lnome-dialog list { background: alpha(@lnome_fg, 0.06); border-radius: 12px; }"
+	".lnome-dialog list > row { padding: 8px 12px; border-radius: 12px; color: @lnome_fg; }"
+	".lnome-dialog list > row:hover { background: alpha(@lnome_fg, 0.07); }"
+	".lnome-dialog list > row:selected { background: alpha(@lnome_accent, 0.35); }"
+	".lnome-dialog .group { font-weight: 700; color: alpha(@lnome_fg, 0.6); }"
+	".lnome-dialog button:disabled { opacity: 0.45; }"
+	".lnome-dialog check { background: alpha(@lnome_fg, 0.12); border-color: transparent; color: @lnome_on_accent; }"
+	".lnome-dialog check:checked { background: @lnome_accent; }";
+
+static void answer_ok(Request *r) {
+	request_ref(r); // it may end in there
+	r->answer(r, TRUE);
+	request_unref(r);
+}
+
+static void on_dialog_ok(GtkButton *b, gpointer r) {
+	answer_ok(r);
+}
+
+static void dialog_cancel(Request *r) {
+	if (r->cancel)
+		r->cancel(r);
+	request_finish(r, RESPONSE_CANCELLED, NULL);
+}
+
+static void on_dialog_cancel(GtkButton *b, gpointer r) {
+	dialog_cancel(r);
+}
+
+static gboolean on_dialog_close(GtkWindow *w, gpointer r) {
+	dialog_cancel(r);
+	return TRUE;
+}
+
+static gboolean on_dialog_key(GtkEventControllerKey *c, guint key, guint code, GdkModifierType mods, gpointer r) {
+	if (key != GDK_KEY_Escape)
+		return FALSE;
+	dialog_cancel(r);
+	return TRUE;
+}
+
+void ui_add_text(GtkWidget *box, const char *text, const char *class) {
+	add_label(box, text, class);
+}
+
+GtkWidget *ui_dialog(Request *r, const char *icon, const char *title, const char *body, const char *ok_label,
+	void (*answer)(Request *r, gboolean ok), GtkWidget **ok) {
+	static GtkCssProvider *css;
+	if (!css) {
+		css = gtk_css_provider_new();
+		gtk_css_provider_load_from_data(css, LIST_CSS, -1);
+		gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css),
+			LNOME_CSS_PRIORITY + 1);
+	}
+	r->answer = answer;
+	GtkWidget *win = gtk_window_new();
+	r->window = GTK_WINDOW(win);
+	gtk_window_set_title(GTK_WINDOW(win), title);
+	gtk_window_set_decorated(GTK_WINDOW(win), FALSE);
+	gtk_window_set_resizable(GTK_WINDOW(win), FALSE);
+	gtk_window_set_modal(GTK_WINDOW(win), TRUE);
+	gtk_widget_add_css_class(win, "lnome-dialog");
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+	gtk_widget_add_css_class(box, "card");
+	gtk_widget_set_size_request(box, 460, -1);
+	gtk_window_set_child(GTK_WINDOW(win), box);
+	if (icon) {
+		GtkWidget *w = gtk_image_new_from_icon_name(icon);
+		gtk_image_set_pixel_size(GTK_IMAGE(w), 40);
+		gtk_widget_add_css_class(w, "icon");
+		gtk_box_append(GTK_BOX(box), w);
+	}
+	add_label(box, title, "title");
+	add_label(box, body, "body");
+	GtkWidget *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+	gtk_box_append(GTK_BOX(box), content);
+
+	GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+	gtk_box_set_homogeneous(GTK_BOX(buttons), TRUE);
+	gtk_widget_set_margin_top(buttons, 12);
+	GtkWidget *no = gtk_button_new_with_label("Cancel"), *yes = gtk_button_new_with_mnemonic(ok_label);
+	gtk_widget_add_css_class(yes, "suggested-action");
+	g_signal_connect(no, "clicked", G_CALLBACK(on_dialog_cancel), r);
+	g_signal_connect(yes, "clicked", G_CALLBACK(on_dialog_ok), r);
+	gtk_box_append(GTK_BOX(buttons), no);
+	gtk_box_append(GTK_BOX(buttons), yes);
+	gtk_box_append(GTK_BOX(box), buttons);
+	g_signal_connect(win, "close-request", G_CALLBACK(on_dialog_close), r);
+	GtkEventController *keys = gtk_event_controller_key_new();
+	gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+	g_signal_connect(keys, "key-pressed", G_CALLBACK(on_dialog_key), r);
+	gtk_widget_add_controller(win, keys);
+	gtk_window_set_focus(GTK_WINDOW(win), no);
+	if (ok)
+		*ok = yes;
+	return content;
+}
+
+void ui_dialog_show(Request *r, const char *parent) {
+	ui_present(r, GTK_WIDGET(r->window), parent, "dev.lnome.Dialogs.Portal");
+}
+
+GtkWidget *ui_list(GtkWidget *box, int height) {
+	GtkWidget *scroll = gtk_scrolled_window_new(), *list = gtk_list_box_new();
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll), TRUE);
+	gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), height);
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), list);
+	gtk_widget_set_valign(list, GTK_ALIGN_START);
+	gtk_list_box_set_activate_on_single_click(GTK_LIST_BOX(list), FALSE);
+	gtk_box_append(GTK_BOX(box), scroll);
+	return list;
+}
+
+GtkWidget *ui_list_row(GtkWidget *list, GIcon *icon, const char *icon_name, const char *name, const char *detail) {
+	GtkWidget *h = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12), *v = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+	GtkWidget *image = icon ? gtk_image_new_from_gicon(icon) : gtk_image_new_from_icon_name(icon_name);
+	gtk_image_set_pixel_size(GTK_IMAGE(image), 32);
+	gtk_box_append(GTK_BOX(h), image);
+	const char *text[] = {name, detail}, *class[] = {"app-name", "app-reason"};
+	for (int i = 0; i < 2; i++) {
+		if (!text[i] || !*text[i])
+			continue;
+		GtkWidget *l = gtk_label_new(text[i]);
+		gtk_label_set_xalign(GTK_LABEL(l), 0);
+		gtk_label_set_ellipsize(GTK_LABEL(l), PANGO_ELLIPSIZE_END);
+		gtk_widget_add_css_class(l, class[i]);
+		gtk_box_append(GTK_BOX(v), l);
+	}
+	gtk_widget_set_valign(v, GTK_ALIGN_CENTER);
+	gtk_widget_set_hexpand(v, TRUE);
+	gtk_box_append(GTK_BOX(h), v);
+	GtkWidget *row = gtk_list_box_row_new();
+	gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), h);
+	gtk_list_box_append(GTK_LIST_BOX(list), row);
+	return row;
 }

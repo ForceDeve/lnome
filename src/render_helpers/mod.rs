@@ -3,6 +3,7 @@ use std::ptr;
 use anyhow::{ensure, Context as _};
 use niri_config::BlockOutFrom;
 use smithay::backend::allocator::dmabuf::Dmabuf;
+use smithay::backend::egl::fence::EGLFence;
 use smithay::backend::allocator::{Buffer, Fourcc};
 use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::element::utils::{Relocate, RelocateRenderElement};
@@ -297,6 +298,54 @@ pub fn render_to_dmabuf(
         )
         .context("error rendering to dmabuf")?;
     Ok(res.sync)
+}
+
+/// lnome: renders for a copy into ordinary memory, without waiting for the GPU: the mapping is ready
+/// to be read (without blocking) once the sync point is reached.
+pub fn render_to_mapping(
+    renderer: &mut GlesRenderer,
+    damage_tracker: &mut OutputDamageTracker,
+    texture: &mut Option<GlesTexture>,
+    fourcc: Fourcc,
+    elements: &[impl RenderElement<GlesRenderer>],
+    states: RenderElementStates,
+) -> anyhow::Result<(SyncPoint, GlesMapping)> {
+    let _span = tracy_client::span!();
+    let (size, _scale, _transform) = damage_tracker.mode().try_into().unwrap();
+
+    let texture = match texture {
+        Some(texture) => texture,
+        None => texture.insert(
+            create_texture(renderer, size, fourcc).context("error creating texture")?,
+        ),
+    };
+    let mut target = renderer.bind(texture).context("error binding texture")?;
+    damage_tracker
+        .render_output_with_states(
+            renderer,
+            &mut target,
+            0,
+            elements,
+            Color32F::TRANSPARENT,
+            states,
+        )
+        .context("error rendering")?;
+    let mapping =
+        copy_framebuffer(renderer, &target, fourcc).context("error copying framebuffer")?;
+    drop(target);
+
+    // The rendering's own sync point comes before the copy, so a new one.
+    let display = renderer.egl_context().display().clone();
+    let sync = renderer
+        .with_context(|gl| {
+            let fence = EGLFence::create(&display).ok()?;
+            unsafe { gl.Flush() };
+            Some(SyncPoint::from(fence))
+        })
+        .ok()
+        .flatten();
+    // Without one, reading the mapping waits instead.
+    Ok((sync.unwrap_or_else(SyncPoint::signaled), mapping))
 }
 
 pub fn render_to_shm(

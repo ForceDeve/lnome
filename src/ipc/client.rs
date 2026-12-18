@@ -574,6 +574,7 @@ fn print_output(output: Output) -> anyhow::Result<()> {
         vrr_supported,
         vrr_enabled,
         logical,
+        mirror_of,
     } = output;
 
     let serial = serial.as_deref().unwrap_or("Unknown");
@@ -655,6 +656,10 @@ fn print_output(output: Output) -> anyhow::Result<()> {
             Transform::Flipped270 => "270° counter-clockwise, flipped horizontally",
         };
         println!("  Transform: {transform}");
+    }
+
+    if let Some(source) = mirror_of {
+        println!("  Mirror of: {source}");
     }
 
     println!("  Available modes:");

@@ -74,7 +74,9 @@ impl DisplayConfig {
     )> {
         // Construct the DBus response.
         let mut monitors = Vec::new();
-        let mut logical_monitors = Vec::new();
+        let mut logical_monitors: Vec<LogicalMonitor> = Vec::new();
+        // lnome: (source, the mirror's names)
+        let mut mirrors = Vec::new();
         let main = self.main_display();
 
         for output in self.ipc_outputs.lock().unwrap().values() {
@@ -167,11 +169,22 @@ impl DisplayConfig {
                 });
             }
 
+            if let Some(source) = &output.mirror_of {
+                mirrors.push((source.clone(), names.clone()));
+            }
+
             monitors.push(Monitor {
                 names,
                 modes,
                 properties,
             });
+        }
+
+        mirrors.sort();
+        for (source, names) in mirrors {
+            if let Some(l) = logical_monitors.iter_mut().find(|l| l.monitors[0].0 == source) {
+                l.monitors.push(names);
+            }
         }
 
         // Sort by connector.
@@ -196,11 +209,8 @@ impl DisplayConfig {
             if requested_config.is_primary {
                 primary = requested_config.monitors.first().map(|m| m.0.clone());
             }
-            if requested_config.monitors.len() > 1 {
-                return Err(zbus::fdo::Error::Failed(
-                    "Mirroring is not yet supported".to_owned(),
-                ));
-            }
+            // lnome: the others show the first one's picture.
+            let source = requested_config.monitors.first().map(|m| m.0.clone());
             for (connector, mode, props) in requested_config.monitors {
                 let Some(current) = current_conf.values().find(|o| o.name == connector) else {
                     return Err(zbus::fdo::Error::Failed(format!(
@@ -212,6 +222,7 @@ impl DisplayConfig {
                     .get("lnome-vrr")
                     .and_then(|v| bool::try_from(v).ok())
                     .unwrap_or(current.vrr_enabled);
+                let mirror = source.clone().filter(|source| *source != connector);
                 new_conf.insert(
                     connector.clone(),
                     Some(niri_config::Output {
@@ -219,6 +230,8 @@ impl DisplayConfig {
                         name: connector,
                         scale: Some(niri_config::FloatOrInt(requested_config.scale)),
                         transform: match requested_config.transform {
+                            // The picture is the right way up already.
+                            _ if mirror.is_some() => niri_ipc::Transform::Normal,
                             0 => niri_ipc::Transform::Normal,
                             1 => niri_ipc::Transform::_90,
                             2 => niri_ipc::Transform::_180,
@@ -247,6 +260,7 @@ impl DisplayConfig {
                         }),
                         variable_refresh_rate: vrr
                             .then_some(niri_config::Vrr { on_demand: false }),
+                        mirror,
                         ..Default::default()
                     }),
                 );
@@ -411,6 +425,44 @@ fn configuration_key(conf: &str) -> Vec<String> {
     key
 }
 
+/// One output in its `<logicalmonitor>`; more than one there are mirrors of the first.
+fn write_monitor(conf: &mut String, current: &IpcOutputMap, o: &niri_config::Output) {
+    use std::fmt::Write as _;
+
+    let Some(out) = current.values().find(|c| c.name == o.name) else {
+        return;
+    };
+    let _ = writeln!(conf, "      <monitor>\n        <monitorspec>");
+    let _ = writeln!(conf, "          <connector>{}</connector>", xml_escape(&out.name));
+    let _ = writeln!(conf, "          <vendor>{}</vendor>", xml_escape(&out.make));
+    let _ = writeln!(conf, "          <product>{}</product>", xml_escape(&out.model));
+    let serial = out.serial.as_deref().unwrap_or("0x00000000");
+    let _ = writeln!(conf, "          <serial>{}</serial>", xml_escape(serial));
+    let _ = writeln!(conf, "        </monitorspec>");
+    if let Some(mode) = &o.mode {
+        let current_rate = out
+            .current_mode
+            .and_then(|i| out.modes.get(i))
+            .map(|m| m.refresh_rate as f64 / 1000.);
+        if let Some(rate) = mode.mode.refresh.or(current_rate) {
+            let _ = writeln!(
+                conf,
+                "        <mode>\n          <width>{}</width>\n          <height>{}</height>\n          <rate>{rate:.3}</rate>\n        </mode>",
+                mode.mode.width, mode.mode.height
+            );
+        }
+    }
+    if out.vrr_supported {
+        let vrr = if o.variable_refresh_rate.is_some() {
+            "yes"
+        } else {
+            "no"
+        };
+        let _ = writeln!(conf, "        <vrr>{vrr}</vrr>");
+    }
+    let _ = writeln!(conf, "      </monitor>");
+}
+
 fn save_lnome_monitors_xml(
     current: &IpcOutputMap,
     new_conf: &HashMap<String, Option<niri_config::Output>>,
@@ -419,12 +471,13 @@ fn save_lnome_monitors_xml(
     use std::fmt::Write as _;
 
     let mut conf = String::from("  <configuration>\n");
-    let mut enabled: Vec<_> = new_conf.values().flatten().collect();
+    let (mirrors, mut enabled): (Vec<_>, Vec<_>) =
+        new_conf.values().flatten().partition(|o| o.mirror.is_some());
     enabled.sort_by_key(|o| o.position.map(|p| (p.x, p.y)));
     for o in enabled {
-        let Some(out) = current.values().find(|c| c.name == o.name) else {
+        if !current.values().any(|c| c.name == o.name) {
             continue;
-        };
+        }
         let pos = o.position.unwrap_or(niri_config::Position { x: 0, y: 0 });
         let scale = o.scale.map_or(1., |s| s.0);
         let _ = writeln!(conf, "    <logicalmonitor>");
@@ -449,35 +502,11 @@ fn save_lnome_monitors_xml(
                 if flipped { "yes" } else { "no" }
             );
         }
-        let _ = writeln!(conf, "      <monitor>\n        <monitorspec>");
-        let _ = writeln!(conf, "          <connector>{}</connector>", xml_escape(&out.name));
-        let _ = writeln!(conf, "          <vendor>{}</vendor>", xml_escape(&out.make));
-        let _ = writeln!(conf, "          <product>{}</product>", xml_escape(&out.model));
-        let serial = out.serial.as_deref().unwrap_or("0x00000000");
-        let _ = writeln!(conf, "          <serial>{}</serial>", xml_escape(serial));
-        let _ = writeln!(conf, "        </monitorspec>");
-        if let Some(mode) = &o.mode {
-            let current_rate = out
-                .current_mode
-                .and_then(|i| out.modes.get(i))
-                .map(|m| m.refresh_rate as f64 / 1000.);
-            if let Some(rate) = mode.mode.refresh.or(current_rate) {
-                let _ = writeln!(
-                    conf,
-                    "        <mode>\n          <width>{}</width>\n          <height>{}</height>\n          <rate>{rate:.3}</rate>\n        </mode>",
-                    mode.mode.width, mode.mode.height
-                );
-            }
+        let same = mirrors.iter().filter(|m| m.mirror.as_ref() == Some(&o.name));
+        for o in std::iter::once(&o).chain(same) {
+            write_monitor(&mut conf, current, o);
         }
-        if out.vrr_supported {
-            let vrr = if o.variable_refresh_rate.is_some() {
-                "yes"
-            } else {
-                "no"
-            };
-            let _ = writeln!(conf, "        <vrr>{vrr}</vrr>");
-        }
-        let _ = writeln!(conf, "      </monitor>\n    </logicalmonitor>");
+        let _ = writeln!(conf, "    </logicalmonitor>");
     }
     // The ones turned off, as mutter writes them.
     let mut off: Vec<_> = current

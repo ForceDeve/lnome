@@ -1184,6 +1184,7 @@ mod tests {
                                 y: 20,
                             },
                         ),
+                        mirror: None,
                         mode: Some(
                             Mode {
                                 custom: false,
@@ -1229,6 +1230,7 @@ mod tests {
                         scale: None,
                         transform: Normal,
                         position: None,
+                        mirror: None,
                         mode: Some(
                             Mode {
                                 custom: true,
@@ -1255,6 +1257,7 @@ mod tests {
                         scale: None,
                         transform: Normal,
                         position: None,
+                        mirror: None,
                         mode: None,
                         modeline: Some(
                             Modeline {

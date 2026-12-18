@@ -3,7 +3,7 @@
 //! Parsing and matching of `monitors.xml` live in the `lnome-monitors` crate, shared with the
 //! compositor (which saves it and reports the main display to GNOME Settings).
 
-use lnome_monitors::{find, load_layouts, primary};
+use lnome_monitors::{find, load_layouts, primary, Placement};
 use niri_ipc::{
     ConfiguredMode, ConfiguredPosition, ModeToSet, OutputAction, PositionToSet, Reply, Request, Response, ScaleToSet, VrrToSet,
 };
@@ -51,7 +51,7 @@ pub fn apply_saved_layout(dry_run: bool) -> Option<String> {
         debug!("monitors: no saved layout for the connected monitors");
         return main;
     };
-    for (name, logical, mc) in plan {
+    for Placement { name, logical, conf: mc, mirror } in plan {
         let out = &outputs[&name];
         let mut actions = Vec::new();
         if logical.off {
@@ -61,8 +61,11 @@ pub fn apply_saved_layout(dry_run: bool) -> Option<String> {
             run(&name, actions, dry_run);
             continue;
         }
-        if out.logical.is_none() {
+        if out.logical.is_none() && out.mirror_of.is_none() {
             actions.push(OutputAction::On);
+        }
+        if out.mirror_of != mirror {
+            actions.push(OutputAction::Mirror { source: mirror.clone() });
         }
         if let Some(vrr) = mc.vrr.filter(|v| out.vrr_supported && *v != out.vrr_enabled) {
             actions.push(OutputAction::Vrr {
@@ -86,6 +89,11 @@ pub fn apply_saved_layout(dry_run: bool) -> Option<String> {
                     }),
                 });
             }
+        }
+        if mirror.is_some() {
+            // It shows the other one's desktop, so it has no place or scale.
+            run(&name, actions, dry_run);
+            continue;
         }
         let cur = out.logical.as_ref();
         if cur.is_none_or(|l| (l.scale - logical.scale).abs() > 1e-6) {

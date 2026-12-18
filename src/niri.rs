@@ -33,6 +33,7 @@ use smithay::backend::renderer::element::{
 };
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::sync::SyncPoint;
+use smithay::backend::renderer::Bind as _;
 use smithay::backend::renderer::Color32F;
 use smithay::desktop::utils::{
     bbox_from_surface_tree, output_update, send_dmabuf_feedback_surface_tree,
@@ -163,8 +164,8 @@ use crate::render_helpers::surface::push_elements_from_surface_tree;
 use crate::render_helpers::texture::{TextureBuffer, TextureRenderElement};
 use crate::render_helpers::xray::{Xray, XrayPos};
 use crate::render_helpers::{
-    encompassing_geo, render_to_dmabuf, render_to_encompassing_texture, render_to_shm,
-    render_to_texture, render_to_vec, shaders, RenderCtx, RenderTarget,
+    create_texture, encompassing_geo, render_to_dmabuf, render_to_encompassing_texture,
+    render_to_shm, render_to_texture, render_to_vec, shaders, RenderCtx, RenderTarget,
 };
 #[cfg(feature = "xdp-gnome-screencast")]
 use crate::screencasting::Screencasting;
@@ -473,8 +474,23 @@ pub struct DndIcon {
     pub offset: Point<i32, Logical>,
 }
 
+/// lnome: what an output shows that has another one's picture (`mirror` in the config). It isn't
+/// part of the desktop: no workspaces, no place in the global space, and clients don't see it.
+pub struct Mirror {
+    pub source: Output,
+    /// The source as last drawn, and what it was drawn at. Same size as the source.
+    picture: Option<(
+        TextureBuffer<smithay::backend::renderer::gles::GlesTexture>,
+        OutputDamageTracker,
+        Size<i32, Physical>,
+        Scale<f64>,
+    )>,
+}
+
 pub struct OutputState {
-    pub global: GlobalId,
+    /// `None` for mirrors.
+    pub global: Option<GlobalId>,
+    pub mirror: Option<Mirror>,
     pub frame_clock: FrameClock,
     pub redraw_state: RedrawState,
     pub on_demand_vrr_enabled: bool,
@@ -1856,6 +1872,8 @@ impl State {
     }
 
     pub fn reload_output_config(&mut self) {
+        self.niri.refresh_mirrors();
+
         let mut resized_outputs = vec![];
         let mut recolored_outputs = vec![];
 
@@ -1939,9 +1957,29 @@ impl State {
             self.niri.queue_redraw(&output);
         }
 
+        for (output, state) in &self.niri.output_state {
+            if state.mirror.is_none() {
+                continue;
+            }
+            let name = output.user_data().get::<OutputName>().unwrap();
+            let transform = panel_orientation(output)
+                + self
+                    .niri
+                    .config
+                    .borrow()
+                    .outputs
+                    .find(name)
+                    .map(|c| ipc_transform_to_smithay(c.transform))
+                    .unwrap_or(Transform::Normal);
+            if output.current_transform() != transform {
+                output.change_current_state(None, Some(transform), None, None);
+            }
+        }
+
         self.backend.on_output_config_changed(&mut self.niri);
 
         self.niri.reposition_outputs(None);
+        self.niri.queue_redraw_all();
 
         if let Some(touch) = self.niri.seat.get_touch() {
             touch.cancel(self);
@@ -2056,6 +2094,7 @@ impl State {
                     }),
                 }
             }
+            niri_ipc::OutputAction::Mirror { source } => config.mirror = source,
             niri_ipc::OutputAction::Vrr { vrr } => {
                 config.variable_refresh_rate = if vrr.vrr {
                     Some(niri_config::Vrr {
@@ -2086,6 +2125,12 @@ impl State {
                 .find(|output| output.name() == ipc_output.name)
                 .map(logical_output);
             ipc_output.logical = logical;
+            ipc_output.mirror_of = self
+                .niri
+                .output_state
+                .iter()
+                .find(|(output, _)| output.name() == ipc_output.name)
+                .and_then(|(_, state)| Some(state.mirror.as_ref()?.source.name()));
         }
 
         #[cfg(feature = "dbus")]
@@ -3034,8 +3079,82 @@ impl Niri {
         }
     }
 
+    pub fn is_mirror(&self, output: &Output) -> bool {
+        let state = self.output_state.get(output);
+        state.is_some_and(|state| state.mirror.is_some())
+    }
+
+    /// lnome: the outputs that are part of the desktop, so not the mirrors.
+    fn desktop_outputs(&self) -> impl Iterator<Item = &Output> {
+        self.output_state
+            .iter()
+            .filter(|(_, state)| state.mirror.is_none())
+            .map(|(output, _)| output)
+    }
+
+    /// The output this one is configured to mirror, if that's here and not a mirror itself.
+    fn mirror_source(&self, output: &Output) -> Option<Output> {
+        let name = output.user_data().get::<OutputName>().unwrap();
+        let config = self.config.borrow();
+        let source = config.outputs.find(name)?.mirror.as_ref()?;
+        self.global_space
+            .outputs()
+            .find(|o| *o != output && o.user_data().get::<OutputName>().unwrap().matches(source))
+            .cloned()
+    }
+
+    /// Makes mirrors out of outputs and the other way around, after the config or the connected
+    /// outputs changed. A mirror whose source is gone becomes a desktop of its own.
+    pub fn refresh_mirrors(&mut self) {
+        // Each output can change because of another one; the bound is only for safety.
+        for _ in 0..16 {
+            let Some(output) = self
+                .output_state
+                .iter()
+                .find(|(output, state)| {
+                    self.mirror_source(output).as_ref() != state.mirror.as_ref().map(|m| &m.source)
+                })
+                .map(|(output, _)| output.clone())
+            else {
+                break;
+            };
+
+            let state = self.output_state.get_mut(&output).unwrap();
+            // The backend may still be waiting for a frame of this output.
+            let redraw_state = mem::take(&mut state.redraw_state);
+            let last_drm_sequence = state.last_drm_sequence;
+            let refresh_interval = state.frame_clock.refresh_interval();
+            let vrr = state.frame_clock.vrr();
+
+            self.remove_output_inner(&output);
+            self.add_output_inner(output.clone(), refresh_interval, vrr);
+
+            let state = self.output_state.get_mut(&output).unwrap();
+            state.redraw_state = redraw_state.queue_redraw();
+            state.last_drm_sequence = last_drm_sequence;
+            debug!(
+                "output {} is {}",
+                output.name(),
+                match &state.mirror {
+                    Some(mirror) => format!("a mirror of {}", mirror.source.name()),
+                    None => String::from("a desktop of its own"),
+                }
+            );
+        }
+    }
+
     pub fn add_output(&mut self, output: Output, refresh_interval: Option<Duration>, vrr: bool) {
-        let global = output.create_global::<State>(&self.display_handle);
+        self.add_output_inner(output, refresh_interval, vrr);
+        self.refresh_mirrors();
+    }
+
+    fn add_output_inner(&mut self, output: Output, refresh_interval: Option<Duration>, vrr: bool) {
+        let mirror = self.mirror_source(&output).map(|source| Mirror {
+            source,
+            picture: None,
+        });
+        let is_mirror = mirror.is_some();
+        let global = (!is_mirror).then(|| output.create_global::<State>(&self.display_handle));
 
         let name = output.user_data().get::<OutputName>().unwrap();
 
@@ -3046,7 +3165,11 @@ impl Niri {
             let resolution = output.current_mode().unwrap().size;
             guess_monitor_scale(size_mm, resolution)
         });
-        let scale = closest_representable_scale(scale.clamp(0.1, 10.));
+        let mut scale = closest_representable_scale(scale.clamp(0.1, 10.));
+        if is_mirror {
+            // The picture is placed in physical pixels.
+            scale = 1.;
+        }
 
         let mut transform = panel_orientation(&output)
             + c.map(|c| ipc_transform_to_smithay(c.transform))
@@ -3080,7 +3203,9 @@ impl Niri {
             None,
         );
 
-        self.layout.add_output(output.clone(), layout_config);
+        if !is_mirror {
+            self.layout.add_output(output.clone(), layout_config);
+        }
 
         let lock_render_state = if self.is_locked() {
             // We haven't rendered anything yet so it's as good as locked.
@@ -3092,6 +3217,7 @@ impl Niri {
         let size = output_size(&output);
         let state = OutputState {
             global,
+            mirror,
             redraw_state: RedrawState::Idle,
             on_demand_vrr_enabled: false,
             unfinished_animations_remain: false,
@@ -3112,6 +3238,12 @@ impl Niri {
         let rv = self.output_state.insert(output.clone(), state);
         assert!(rv.is_none(), "output was already tracked");
 
+        if is_mirror {
+            self.ipc_outputs_changed = true;
+            self.queue_redraw(&output);
+            return;
+        }
+
         // Must be last since it will call queue_redraw(output) which needs things to be filled-in.
         self.reposition_outputs(Some(&output));
     }
@@ -3131,14 +3263,23 @@ impl Niri {
     }
 
     pub fn remove_output(&mut self, output: &Output) {
-        for layer in layer_map_for_output(output).layers() {
-            layer.layer_surface().send_close();
-        }
+        self.remove_output_inner(output);
+        self.refresh_mirrors();
+    }
 
-        self.layout.remove_output(output);
-        self.global_space.unmap_output(output);
-        self.reposition_outputs(None);
-        self.gamma_control_manager_state.output_removed(output);
+    fn remove_output_inner(&mut self, output: &Output) {
+        let is_mirror = self.output_state[output].mirror.is_some();
+        if !is_mirror {
+            for layer in layer_map_for_output(output).layers() {
+                layer.layer_surface().send_close();
+            }
+
+            self.layout.remove_output(output);
+            self.global_space.unmap_output(output);
+            self.reposition_outputs(None);
+            self.gamma_control_manager_state.output_removed(output);
+        }
+        self.ipc_outputs_changed = true;
 
         let state = self.output_state.remove(output).unwrap();
 
@@ -3155,20 +3296,21 @@ impl Niri {
 
         // Disable the output global and remove some time later to give the clients some time to
         // process it.
-        let global = state.global;
-        self.display_handle.disable_global::<State>(global.clone());
-        self.event_loop
-            .insert_source(
-                Timer::from_duration(Duration::from_secs(10)),
-                move |_, _, state| {
-                    state
-                        .niri
-                        .display_handle
-                        .remove_global::<State>(global.clone());
-                    TimeoutAction::Drop
-                },
-            )
-            .unwrap();
+        if let Some(global) = state.global {
+            self.display_handle.disable_global::<State>(global.clone());
+            self.event_loop
+                .insert_source(
+                    Timer::from_duration(Duration::from_secs(10)),
+                    move |_, _, state| {
+                        state
+                            .niri
+                            .display_handle
+                            .remove_global::<State>(global.clone());
+                        TimeoutAction::Drop
+                    },
+                )
+                .unwrap();
+        }
 
         match mem::take(&mut self.lock_state) {
             LockState::Locking(confirmation) => {
@@ -3205,6 +3347,11 @@ impl Niri {
     }
 
     pub fn output_resized(&mut self, output: &Output) {
+        if self.output_state[output].mirror.is_some() {
+            self.queue_redraw(output);
+            return;
+        }
+
         let output_size = output_size(output);
         let scale = output.current_scale();
         let transform = output.current_transform();
@@ -3920,6 +4067,12 @@ impl Niri {
     pub fn queue_redraw(&mut self, output: &Output) {
         let state = self.output_state.get_mut(output).unwrap();
         state.redraw_state = mem::take(&mut state.redraw_state).queue_redraw();
+
+        for state in self.output_state.values_mut() {
+            if state.mirror.as_ref().is_some_and(|m| m.source == *output) {
+                state.redraw_state = mem::take(&mut state.redraw_state).queue_redraw();
+            }
+        }
     }
 
     pub fn redraw_queued_outputs(&mut self, backend: &mut Backend) {
@@ -4405,7 +4558,7 @@ impl Niri {
     // Updates only those render elements that go in the xray buffer.
     pub fn update_xray_render_elements(&mut self, output: Option<&Output>) {
         for (out, state) in self.output_state.iter_mut() {
-            if output.is_none_or(|output| out == output) {
+            if state.mirror.is_none() && output.is_none_or(|output| out == output) {
                 let scale = Scale::from(out.current_scale().fractional_scale());
                 let mode = out.current_mode().unwrap();
                 let transform = out.current_transform();
@@ -4451,6 +4604,94 @@ impl Niri {
         for mapped in self.mapped_layer_surfaces.values_mut() {
             mapped.update_shaders();
         }
+    }
+
+    /// lnome: what a mirror shows: its source, as big as fits, black around it. `None` if the output
+    /// isn't a mirror.
+    pub fn render_mirror<R: NiriRenderer>(
+        &mut self,
+        renderer: &mut R,
+        output: &Output,
+    ) -> Option<Vec<OutputRenderElements<R>>> {
+        let _span = tracy_client::span!("Niri::render_mirror");
+
+        let mirror = self.output_state.get_mut(output)?.mirror.as_mut()?;
+        let source = mirror.source.clone();
+        let picture = mirror.picture.take();
+
+        let picture_size = |output: &Output| {
+            let size = output.current_mode().unwrap().size;
+            output.current_transform().transform_size(size)
+        };
+        let size = picture_size(&source);
+        let scale = Scale::from(source.current_scale().fractional_scale());
+
+        // Drawn on its own first, then shown as one picture: what reaches over the source's edges
+        // can't show up beside it, and everything keeps its shape at any size.
+        let renderer = renderer.as_gles_renderer();
+        let res = (|| -> anyhow::Result<_> {
+            let (mut buffer, mut damage_tracker) = match picture {
+                Some((buffer, tracker, s, f)) if s == size && f == scale => (buffer, tracker),
+                _ => {
+                    let texture = create_texture(renderer, size, Fourcc::Xbgr8888)?;
+                    (
+                        TextureBuffer::from_texture(
+                            renderer,
+                            texture,
+                            1.,
+                            Transform::Normal,
+                            Vec::new(),
+                        ),
+                        OutputDamageTracker::new(size, scale, Transform::Normal),
+                    )
+                }
+            };
+
+            let ctx = RenderCtx {
+                renderer: &mut *renderer,
+                target: RenderTarget::Output,
+                xray: None,
+            };
+            let elements = self.render_to_vec(ctx, &source, true);
+
+            let mut texture = buffer.texture().clone();
+            let mut target = renderer.bind(&mut texture)?;
+            let drawn = damage_tracker
+                .render_output(renderer, &mut target, 1, &elements, [0., 0., 0., 1.])
+                .context("error rendering")?
+                .damage
+                .is_some();
+            if drawn {
+                buffer.mark_changed();
+            }
+            Ok((buffer, damage_tracker))
+        })();
+        let (buffer, damage_tracker) = match res {
+            Ok(x) => x,
+            Err(err) => {
+                warn!("error mirroring {}: {err:?}", source.name());
+                return Some(Vec::new());
+            }
+        };
+
+        let into = picture_size(output).to_f64();
+        let from = size.to_f64();
+        let fit = f64::min(into.w / from.w, into.h / from.h);
+        let (w, h) = ((from.w * fit).round(), (from.h * fit).round());
+        // This output's scale is 1.
+        let loc = Point::from((((into.w - w) / 2.).floor(), ((into.h - h) / 2.).floor()));
+        let elem = PrimaryGpuTextureRenderElement(TextureRenderElement::from_texture_buffer(
+            buffer.clone(),
+            loc,
+            1.,
+            None,
+            Some(Size::from((w, h))),
+            Kind::Unspecified,
+        ));
+
+        let mirror = self.output_state.get_mut(output)?.mirror.as_mut()?;
+        mirror.picture = Some((buffer, damage_tracker, size, scale));
+        Some(vec![elem.into()])
     }
 
     pub fn render_to_vec<R: NiriRenderer>(
@@ -4930,13 +5171,17 @@ impl Niri {
         // Freeze the clock at the target time.
         self.clock.set_unadjusted(target_presentation_time);
 
+        let mirrored = state.mirror.as_ref().map(|m| m.source.clone());
         {
             let _t = crate::frame_stats::stage(crate::frame_stats::Stage::Update);
-            self.update_render_elements(Some(output));
+            self.update_render_elements(Some(mirrored.as_ref().unwrap_or(output)));
         }
 
         let mut res = RenderResult::Skipped;
-        if self.monitors_active {
+        if self.monitors_active && mirrored.is_some() {
+            // Its source asks for the redraws.
+            res = backend.render(self, output, target_presentation_time);
+        } else if self.monitors_active {
             let state = self.output_state.get_mut(output).unwrap();
             state.unfinished_animations_remain = self.layout.are_animations_ongoing(Some(output));
             state.unfinished_animations_remain |=
@@ -5022,6 +5267,10 @@ impl Niri {
             lock_state => self.lock_state = lock_state,
         }
 
+        if mirrored.is_some() {
+            return;
+        }
+
         self.refresh_on_demand_vrr(backend, output);
 
         // Send the frame callbacks.
@@ -5093,6 +5342,10 @@ impl Niri {
         output: &Output,
         render_element_states: &RenderElementStates,
     ) {
+        if self.is_mirror(output) {
+            return;
+        }
+
         // FIXME: potentially tweak the compare function. The default one currently always prefers a
         // higher refresh-rate output, which is not always desirable (i.e. with a very small
         // overlap).
@@ -5282,6 +5535,9 @@ impl Niri {
         render_element_states: &RenderElementStates,
     ) {
         let _span = tracy_client::span!("Niri::send_dmabuf_feedbacks");
+        if self.is_mirror(output) {
+            return;
+        }
 
         // We can unconditionally send the current output's feedback to regular and layer-shell
         // surfaces, as they can only be displayed on a single output at a time. Even if a surface
@@ -5367,6 +5623,9 @@ impl Niri {
 
     pub fn send_frame_callbacks(&mut self, output: &Output) {
         let _span = tracy_client::span!("Niri::send_frame_callbacks");
+        if self.is_mirror(output) {
+            return;
+        }
 
         let state = self.output_state.get(output).unwrap();
         let sequence = state.frame_callback_sequence;
@@ -5530,6 +5789,9 @@ impl Niri {
         render_element_states: &RenderElementStates,
     ) -> OutputPresentationFeedback {
         let mut feedback = OutputPresentationFeedback::new(output);
+        if self.is_mirror(output) {
+            return feedback;
+        }
 
         if let CursorImageStatus::Surface(surface) = &self.cursor_manager.cursor_image() {
             take_presentation_feedback_surface_tree(
@@ -6281,7 +6543,7 @@ impl Niri {
         }
 
         // Check if there are any outputs whose lock surfaces had not had a commit yet.
-        for state in self.output_state.values() {
+        for state in self.output_state.values().filter(|s| s.mirror.is_none()) {
             let Some(surface) = &state.lock_surface else {
                 // Surface not created yet.
                 return;
@@ -6627,7 +6889,7 @@ impl Niri {
         let _span = tracy_client::span!("Niri::snapshot_wallpaper");
 
         let dir = std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("lnome"));
-        let outputs: Vec<Output> = self.output_state.keys().cloned().collect();
+        let outputs: Vec<Output> = self.desktop_outputs().cloned().collect();
         for output in outputs {
             let Some(mode) = output.current_mode() else {
                 continue;
@@ -6728,8 +6990,7 @@ impl Niri {
         };
         let size = |o: &Output| o.current_mode().map(|m| m.size).unwrap_or_default();
         let biggest = self
-            .output_state
-            .keys()
+            .desktop_outputs()
             .max_by_key(|o| size(o).w * size(o).h)
             .cloned();
         let Some(output) = biggest else { return };
@@ -6808,8 +7069,7 @@ impl Niri {
         self.update_render_elements(None);
 
         let textures: Vec<_> = self
-            .output_state
-            .keys()
+            .desktop_outputs()
             .cloned()
             .filter_map(|output| {
                 let size = output.current_mode().unwrap().size;

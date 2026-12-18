@@ -81,11 +81,9 @@ impl Screencasting {
 }
 
 impl State {
-    fn prepare_pw_cast(&mut self) -> anyhow::Result<(GbmDevice<DrmDeviceFd>, FormatSet)> {
-        let gbm = self
-            .backend
-            .gbm_device()
-            .context("no GBM device available")?;
+    fn prepare_pw_cast(&mut self) -> anyhow::Result<(Option<GbmDevice<DrmDeviceFd>>, FormatSet)> {
+        // None in a nested session: casts go through ordinary memory then.
+        let gbm = self.backend.gbm_device();
 
         // Ensure PipeWire is initialized.
         if self.niri.casting.pipewire.is_none() {
@@ -103,6 +101,9 @@ impl State {
                 renderer.egl_context().dmabuf_render_formats().clone()
             })
             .unwrap_or_default();
+        if gbm.is_none() {
+            render_formats = FormatSet::default();
+        }
 
         {
             let config = self.niri.config.borrow();

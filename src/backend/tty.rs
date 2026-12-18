@@ -1822,8 +1822,8 @@ impl Tty {
         debug!("disconnecting connector: {:?}", surface.name.connector);
 
         let output = niri
-            .global_space
-            .outputs()
+            .output_state
+            .keys()
             .find(|output| {
                 let tty_state: &TtyOutputState = output.user_data().get().unwrap();
                 tty_state.node == node && tty_state.crtc == crtc
@@ -1903,8 +1903,8 @@ impl Tty {
             .message(&message, 0);
 
         let Some(output) = niri
-            .global_space
-            .outputs()
+            .output_state
+            .keys()
             .find(|output| {
                 let tty_state: &TtyOutputState = output.user_data().get().unwrap();
                 tty_state.node == node && tty_state.crtc == crtc
@@ -2115,13 +2115,18 @@ impl Tty {
         };
 
         // Render the elements.
-        let ctx = RenderCtx {
-            renderer: &mut renderer,
-            target: RenderTarget::Output,
-            xray: None,
-        };
         let elements_timer = crate::frame_stats::stage(crate::frame_stats::Stage::Elements);
-        let mut elements = niri.render_to_vec(ctx, output, true);
+        let mut elements = match niri.render_mirror(&mut renderer, output) {
+            Some(elements) => elements,
+            None => {
+                let ctx = RenderCtx {
+                    renderer: &mut renderer,
+                    target: RenderTarget::Output,
+                    xray: None,
+                };
+                niri.render_to_vec(ctx, output, true)
+            }
+        };
         drop(elements_timer);
 
         // Visualize the damage, if enabled.
@@ -2448,6 +2453,8 @@ impl Tty {
                     vrr_supported,
                     vrr_enabled,
                     logical,
+                    // Filled in by State::refresh_ipc_outputs().
+                    mirror_of: None,
                 };
 
                 ipc_outputs.insert(id, ipc_output);
@@ -2675,8 +2682,8 @@ impl Tty {
                 }
 
                 let output = niri
-                    .global_space
-                    .outputs()
+                    .output_state
+                    .keys()
                     .find(|output| {
                         let tty_state: &TtyOutputState = output.user_data().get().unwrap();
                         tty_state.node == node && tty_state.crtc == crtc

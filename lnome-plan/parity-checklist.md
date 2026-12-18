@@ -57,7 +57,7 @@ keys and reloads on change (`lnome-shell/src/settings.rs`). Runs resident (`--se
     dragging (snaps; monitors always touch, never overlap), main display, on/off, resolution, refresh rate, scale,
     orientation, variable refresh rate, laptop brightness; Apply, then "keep?" with 15 s to go back by itself. Saved
     layouts now also remember turned-off monitors (`<disabled>`) and VRR (`<vrr>`, lnome's own), and lnome-shell applies
-    a layout only when the set of connected monitors changes. Still missing: mirroring, night light, external
+    a layout only when the set of connected monitors changes. Mirroring: Settings → Displays → Shows. Still missing: night light, external
     monitors' brightness (DDC).
 - [r] **Night Light** — on/off, sunset-sunrise or manual schedule, temperature
   - *Status 2026-12-11: Displays page, `lnome-nightlight/` (gamma control; the sun from the time zone's city).*
@@ -306,7 +306,7 @@ keys and reloads on change (`lnome-shell/src/settings.rs`). Runs resident (`--se
   (`lnome-common/dialog-style.h`).
 - [r/x] Bluetooth pairing PIN confirm
 - [x] Display "keep these settings?" revert dialog
-- [r/x] Screen-share picker (portal: which window/monitor to share in Discord/browser)
+- [x] Screen-share picker (portal: which window/monitor to share in Discord/browser): lnome-portal's own
 - [x] App "not responding — force quit / wait" dialog: niri pings a window's program on a key press, a click or a
   close (`src/unresponsive.rs`), lnome-dialogs `hang.c` asks. Not for X11 apps (xwayland-satellite answers for them).
 - [x] Mounting: USB drive / phone plugged in notification (Open, Eject), mounted by itself unless the screen is
@@ -336,8 +336,9 @@ keys and reloads on change (`lnome-shell/src/settings.rs`). Runs resident (`--se
 - [x] Night light colour temperature (compositor gamma)
 - [x] Cursor theme + size propagation to Xwayland
 - [ ] XDG autostart (`~/.config/autostart`)
-- [x] Desktop portals: lnome-portal does the file chooser, screenshots + colour picker, permission questions and
-  settings (dark style, accent); the GNOME and GTK backends do the rest (`resources/portals/`). Idle inhibitors
+- [x] Desktop portals: lnome-portal does all of them (files, screenshots, screen sharing, permissions, settings,
+  Open with, web apps, name and picture, wallpaper, printing, notifications, inhibiting, background, privacy
+  switches, e-mail); only passwords (Secret) are the keyring's. Not there: RemoteDesktop. Idle inhibitors
   reach niri (lnome-dialogs), so they hold off swayidle
 - [x] `org.freedesktop.FileManager1` ("Show in folder" from browsers/apps) → FHI (`FHI --service`, 0.1.7)
 - [x] `inode/directory` default handler → FHI (lnome only)
@@ -357,7 +358,8 @@ of the clock (lnome-shell); clicking it, Print again, or Ctrl+Shift+Alt+R stops 
 notification offers Open / Show in Files (~/Videos/Screencasts). lnome Settings → Screen Recording:
 format **WebM by default** (owner, 2026-12-09; VP8 + Opus), MP4 / MKV / MOV (H.264, on NVENC when it
 works, else x264), resolution scale, frame rate, quality, sound (none / desktop / mic / both).
-Screen sharing goes through xdg-desktop-portal-gnome → niri's PipeWire casts; lnome-shell shows an
+Screen sharing goes through lnome-portal → niri's PipeWire casts (GPU memory, or ordinary memory for apps
+that can't take that); lnome-shell shows an
 orange "screen shared" pill while an app captures the screen (click: stop sharing).
 Not yet: window recording, pause/resume, separate audio tracks, per-app audio, webcam, replay buffer,
 zero-copy capture, HEVC / AV1 / VP9.
@@ -410,7 +412,7 @@ otherwise it hides panels). The RAM costs nothing until it is opened. Each one c
 - **Keyring unlock prompt** → `[x]`: `gcr-prompter` (standalone GTK) works without gnome-shell.
 - **Input methods (IBus)** → `[x]` if you type CJK/emoji input; otherwise `[d]`.
 - **XDG autostart** → `[x]`: systemd's `xdg-autostart-generator` does it for free.
-- **Portal backend** → `[x]`: `xdg-desktop-portal-gnome` + `-gtk`. niri implements mutter's ScreenCast D-Bus API so the GNOME portal works for screen sharing.
+- **Portal backend** → `[x]`: lnome-portal. It asks niri for screen sharing with mutter's ScreenCast D-Bus API.
 - **FileManager1 / inode/directory / Trash** → FHI, when we get there (owner's decision).
 
 ---

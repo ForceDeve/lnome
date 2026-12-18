@@ -87,6 +87,11 @@ impl<T: Texture> TextureBuffer<T> {
         )
     }
 
+    /// lnome: the texture has been drawn on again.
+    pub fn mark_changed(&mut self) {
+        self.commit_counter.increment();
+    }
+
     pub fn texture(&self) -> &T {
         &self.texture
     }

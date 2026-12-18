@@ -3,7 +3,7 @@ use std::cmp::min;
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::iter::zip;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::time::Duration;
@@ -39,7 +39,7 @@ use smithay::backend::drm::DrmDeviceFd;
 use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::element::utils::{Relocate, RelocateRenderElement};
 use smithay::backend::renderer::element::{Element, RenderElement};
-use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::gles::{GlesMapping, GlesRenderer, GlesTexture};
 use smithay::backend::renderer::sync::SyncPoint;
 use smithay::backend::renderer::ExportMem;
 use smithay::output::{Output, OutputModeSource};
@@ -52,13 +52,16 @@ use zbus::object_server::SignalEmitter;
 use crate::dbus::mutter_screen_cast::{self, CursorMode};
 use crate::niri::{CastTarget, State};
 use crate::render_helpers::{
-    clear_dmabuf, encompassing_geo, render_and_download, render_to_dmabuf,
+    clear_dmabuf, encompassing_geo, render_and_download, render_to_dmabuf, render_to_mapping,
 };
 use crate::screencasting::CastRenderElement;
 use crate::utils::{get_monotonic_time, CastSessionId, CastStreamId};
 
 // Give a 0.1 ms allowance for presentation time errors.
 const CAST_DELAY_ALLOWANCE: Duration = Duration::from_micros(100);
+
+// SPA_DATA_FLAG_MAPPABLE: missing from older PipeWire headers (Debian 12), which ignore it.
+const DATA_FLAG_MAPPABLE: u32 = 1 << 3;
 
 const CURSOR_FORMAT: spa_video_format = SPA_VIDEO_FORMAT_BGRA;
 const CURSOR_BPP: u32 = 4;
@@ -112,13 +115,89 @@ struct CastInner {
     refresh: u32,
     min_time_between_frames: Duration,
     dmabufs: HashMap<i64, Dmabuf>,
+    /// lnome: the app can't use our GPU buffers, so it gets its frames in ordinary memory.
+    shm: bool,
+    shm_buffers: HashMap<i64, ShmBuffer>,
+    /// Reused between frames in ordinary memory: what they're drawn on before the copy.
+    shm_texture: Option<GlesTexture>,
     /// Buffers dequeued from PipeWire in process of rendering.
     ///
     /// This is an ordered list of buffers that we started rendering to and waiting for the
     /// rendering to complete. The completion can be checked from the `SyncPoint`s. The buffers are
     /// stored in order from oldest to newest, and the same ordering should be preserved when
     /// submitting completed buffers to PipeWire.
-    rendering_buffers: Vec<(NonNull<pw_buffer>, SyncPoint)>,
+    ///
+    /// The mapping is for buffers in ordinary memory: the finished picture, still to be copied in.
+    rendering_buffers: Vec<(NonNull<pw_buffer>, SyncPoint, Option<GlesMapping>)>,
+}
+
+/// lnome: a frame's memory, shared with the app.
+#[derive(Debug)]
+struct ShmBuffer {
+    fd: OwnedFd,
+    ptr: NonNull<u8>,
+    len: usize,
+}
+
+impl ShmBuffer {
+    fn new(len: usize) -> std::io::Result<Self> {
+        use std::io::Error;
+        unsafe {
+            let fd = libc::memfd_create(
+                c"lnome-screencast".as_ptr(),
+                libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+            );
+            if fd < 0 {
+                return Err(Error::last_os_error());
+            }
+            let fd = OwnedFd::from_raw_fd(fd);
+            if libc::ftruncate(fd.as_raw_fd(), len as libc::off_t) < 0 {
+                return Err(Error::last_os_error());
+            }
+            // An app that could shrink it would crash us at the next copy.
+            let seals = libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
+            if libc::fcntl(fd.as_raw_fd(), libc::F_ADD_SEALS, seals) < 0 {
+                return Err(Error::last_os_error());
+            }
+            let ptr = libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                fd.as_raw_fd(),
+                0,
+            );
+            if ptr == libc::MAP_FAILED {
+                return Err(Error::last_os_error());
+            }
+            Ok(Self {
+                fd,
+                ptr: NonNull::new(ptr.cast()).unwrap(),
+                len,
+            })
+        }
+    }
+
+    /// `None` for a transparent frame.
+    fn fill(&mut self, pixels: Option<&[u8]>) {
+        // The app may read it at the same time, as with every shared buffer: no reference to it.
+        unsafe {
+            match pixels {
+                Some(pixels) => std::ptr::copy_nonoverlapping(
+                    pixels.as_ptr(),
+                    self.ptr.as_ptr(),
+                    min(pixels.len(), self.len),
+                ),
+                None => std::ptr::write_bytes(self.ptr.as_ptr(), 0, self.len),
+            }
+        }
+    }
+}
+
+impl Drop for ShmBuffer {
+    fn drop(&mut self) {
+        unsafe { libc::munmap(self.ptr.as_ptr().cast(), self.len) };
+    }
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -204,25 +283,26 @@ impl<'a, E: Element> CursorData<'a, E> {
     }
 }
 
-macro_rules! make_params {
-    ($params:ident, $formats:expr, $size:expr, $refresh:expr, $alpha:expr) => {
-        let mut b1 = Vec::new();
-        let mut b2 = Vec::new();
+/// Everything we can offer, best first: GPU buffers, then (lnome) ordinary memory for apps that
+/// can't use ours, for example because they run without the GPU's driver.
+fn offered_params(
+    formats: &FormatSet,
+    size: Size<u32, Physical>,
+    refresh: u32,
+    alpha: bool,
+) -> Vec<Vec<u8>> {
+    let alphas = if alpha { &[false, true][..] } else { &[false] };
+    let dmabuf = alphas
+        .iter()
+        .filter_map(|&a| make_video_params(Some(formats), size, refresh, a));
+    let shm = alphas
+        .iter()
+        .filter_map(|&a| make_video_params(None, size, refresh, a));
+    dmabuf.chain(shm).map(serialize).collect()
+}
 
-        let o1 = make_video_params($formats, $size, $refresh, false);
-        let pod1 = make_pod(&mut b1, o1);
-
-        let mut p1;
-        let mut p2;
-        $params = if $alpha {
-            let o2 = make_video_params($formats, $size, $refresh, true);
-            p2 = [pod1, make_pod(&mut b2, o2)];
-            &mut p2[..]
-        } else {
-            p1 = [pod1];
-            &mut p1[..]
-        };
-    };
+fn as_pods(params: &[Vec<u8>]) -> Vec<&Pod> {
+    params.iter().map(|p| Pod::from_bytes(p).unwrap()).collect()
 }
 
 impl PipeWire {
@@ -277,7 +357,8 @@ impl PipeWire {
     #[allow(clippy::too_many_arguments)]
     pub fn start_cast(
         &self,
-        gbm: GbmDevice<DrmDeviceFd>,
+        // Without it, only ordinary memory is offered.
+        gbm: Option<GbmDevice<DrmDeviceFd>>,
         formats: FormatSet,
         session_id: CastSessionId,
         stream_id: CastStreamId,
@@ -320,6 +401,7 @@ impl PipeWire {
         }
 
         let pending_size = Size::from((size.w as u32, size.h as u32));
+        let offer_alpha = alpha;
 
         // Like in good old wayland-rs times...
         let inner = Rc::new(RefCell::new(CastInner {
@@ -329,6 +411,9 @@ impl PipeWire {
             refresh,
             min_time_between_frames: Duration::ZERO,
             dmabufs: HashMap::new(),
+            shm: false,
+            shm_buffers: HashMap::new(),
+            shm_texture: None,
             rendering_buffers: Vec::new(),
         }));
 
@@ -444,11 +529,28 @@ impl PipeWire {
                     inner.min_time_between_frames = min_frame_time;
 
                     let object = pod.as_object().unwrap();
-                    let Some(prop_modifier) =
-                        object.find_prop(spa::utils::Id(FormatProperties::VideoModifier.0))
-                    else {
-                        warn!("modifier prop missing");
-                        stop_cast();
+                    let prop_modifier =
+                        object.find_prop(spa::utils::Id(FormatProperties::VideoModifier.0));
+                    inner.shm = prop_modifier.is_none();
+
+                    let Some((prop_modifier, gbm)) = prop_modifier.zip(gbm.as_ref()) else {
+                        debug!("ordinary memory, moving to ready state");
+                        *state = CastState::Ready {
+                            size: format_size,
+                            alpha: format_has_alpha,
+                            modifier: Modifier::Linear,
+                            plane_count: 1,
+                            damage_tracker: None,
+                            cursor_damage_tracker: None,
+                            last_cursor_location: None,
+                        };
+                        inner.shm_texture = None;
+                        if let Err(err) =
+                            update_buffer_params(stream, 1, Some(format_size), cursor_mode)
+                        {
+                            warn!("error updating stream params: {err:?}");
+                            stop_cast();
+                        }
                         return;
                     };
 
@@ -471,7 +573,7 @@ impl PipeWire {
                         };
 
                         let (modifier, plane_count) = match find_preferred_modifier(
-                            &gbm,
+                            gbm,
                             format_size,
                             fourcc,
                             alternatives,
@@ -502,24 +604,22 @@ impl PipeWire {
                             modifier,
                         }]);
 
-                        let mut b1 = Vec::new();
-                        let mut b2 = Vec::new();
-
-                        let o1 = make_video_params(
-                            &fixated_format,
-                            format_size,
-                            inner.refresh,
-                            format_has_alpha,
+                        let mut offer = Vec::from_iter(
+                            make_video_params(
+                                Some(&fixated_format),
+                                format_size,
+                                inner.refresh,
+                                format_has_alpha,
+                            )
+                            .map(serialize),
                         );
-                        let pod1 = make_pod(&mut b1, o1);
-
-                        let o2 = make_video_params(
+                        offer.extend(offered_params(
                             &formats,
                             format_size,
                             inner.refresh,
-                            format_has_alpha,
-                        );
-                        let mut params = [pod1, make_pod(&mut b2, o2)];
+                            offer_alpha,
+                        ));
+                        let mut params = as_pods(&offer);
 
                         if let Err(err) = stream.update_params(&mut params) {
                             warn!("error updating stream params: {err:?}");
@@ -581,7 +681,7 @@ impl PipeWire {
                             // We're negotiating a single modifier, or alpha or modifier changed,
                             // so we need to do a test allocation.
                             let (modifier, plane_count) = match find_preferred_modifier(
-                                &gbm,
+                                gbm,
                                 format_size,
                                 fourcc,
                                 vec![format.modifier() as i64],
@@ -614,71 +714,8 @@ impl PipeWire {
                         }
                     };
 
-                    // const BPP: u32 = 4;
-                    // let stride = format.size().width * BPP;
-                    // let size = stride * format.size().height;
-
-                    let o1 = pod::object!(
-                        SpaTypes::ObjectParamBuffers,
-                        ParamType::Buffers,
-                        Property::new(
-                            SPA_PARAM_BUFFERS_buffers,
-                            pod::Value::Choice(ChoiceValue::Int(Choice(
-                                ChoiceFlags::empty(),
-                                ChoiceEnum::Range {
-                                    default: 8,
-                                    min: 2,
-                                    max: 16
-                                }
-                            ))),
-                        ),
-                        Property::new(SPA_PARAM_BUFFERS_blocks, pod::Value::Int(plane_count)),
-                        Property::new(
-                            SPA_PARAM_BUFFERS_dataType,
-                            pod::Value::Choice(ChoiceValue::Int(Choice(
-                                ChoiceFlags::empty(),
-                                ChoiceEnum::Flags {
-                                    default: 1 << DataType::DmaBuf.as_raw(),
-                                    flags: vec![1 << DataType::DmaBuf.as_raw()],
-                                },
-                            ))),
-                        ),
-                    );
-
-                    let o2 = pod::object!(
-                        SpaTypes::ObjectParamMeta,
-                        ParamType::Meta,
-                        Property::new(
-                            SPA_PARAM_META_type,
-                            pod::Value::Id(spa::utils::Id(SPA_META_Header))
-                        ),
-                        Property::new(
-                            SPA_PARAM_META_size,
-                            pod::Value::Int(size_of::<spa_meta_header>() as i32)
-                        ),
-                    );
-                    let mut b1 = vec![];
-                    let mut b2 = vec![];
-                    let mut params = vec![make_pod(&mut b1, o1), make_pod(&mut b2, o2)];
-
-                    let mut b_cursor = vec![];
-                    if cursor_mode == CursorMode::Metadata {
-                        let o_cursor = pod::object!(
-                            SpaTypes::ObjectParamMeta,
-                            ParamType::Meta,
-                            Property::new(
-                                SPA_PARAM_META_type,
-                                pod::Value::Id(spa::utils::Id(SPA_META_Cursor))
-                            ),
-                            Property::new(
-                                SPA_PARAM_META_size,
-                                pod::Value::Int(CURSOR_META_SIZE as i32)
-                            ),
-                        );
-                        params.push(make_pod(&mut b_cursor, o_cursor));
-                    }
-
-                    if let Err(err) = stream.update_params(&mut params) {
+                    let res = update_buffer_params(stream, plane_count, None, cursor_mode);
+                    if let Err(err) = res {
                         warn!("error updating stream params: {err:?}");
                         stop_cast();
                     }
@@ -706,6 +743,28 @@ impl PipeWire {
 
                     trace!("size={size:?}, alpha={alpha}, modifier={modifier:?}");
 
+                    if inner.shm {
+                        match unsafe { add_shm_buffer(buffer, size) } {
+                            Ok((fd, buf)) => {
+                                assert!(inner.shm_buffers.insert(fd, buf).is_none());
+                            }
+                            Err(err) => {
+                                warn!("error allocating shared memory: {err:?}");
+                                stop_cast();
+                                return;
+                            }
+                        }
+                        if inner.shm_buffers.len() == 1 && stream.state() == StreamState::Streaming
+                        {
+                            redraw_();
+                        }
+                        return;
+                    }
+
+                    let Some(gbm) = &gbm else {
+                        return;
+                    };
+
                     unsafe {
                         let spa_buffer = (*buffer).buffer;
 
@@ -715,7 +774,7 @@ impl PipeWire {
                             Fourcc::Xrgb8888
                         };
 
-                        let dmabuf = match allocate_dmabuf(&gbm, size, fourcc, modifier) {
+                        let dmabuf = match allocate_dmabuf(gbm, size, fourcc, modifier) {
                             Ok(dmabuf) => dmabuf,
                             Err(err) => {
                                 warn!("error allocating dmabuf: {err:?}");
@@ -773,7 +832,7 @@ impl PipeWire {
 
                     inner
                         .rendering_buffers
-                        .retain(|(buf, _)| buf.as_ptr() != buffer);
+                        .retain(|(buf, _, _)| buf.as_ptr() != buffer);
 
                     unsafe {
                         let spa_buffer = (*buffer).buffer;
@@ -781,7 +840,9 @@ impl PipeWire {
                         assert!((*spa_buffer).n_datas > 0);
 
                         let fd = (*spa_data).fd;
-                        inner.dmabufs.remove(&fd);
+                        if inner.dmabufs.remove(&fd).is_none() {
+                            inner.shm_buffers.remove(&fd);
+                        }
                     }
                 }
             })
@@ -793,14 +854,13 @@ impl PipeWire {
             "starting pw stream with size={pending_size:?}, refresh={refresh:?}"
         );
 
-        let params;
-        make_params!(params, &formats, pending_size, refresh, alpha);
+        let offer = offered_params(&formats, pending_size, refresh, alpha);
         stream
             .connect(
                 Direction::Output,
                 None,
                 StreamFlags::DRIVER | StreamFlags::ALLOC_BUFFERS,
-                params,
+                &mut as_pods(&offer),
             )
             .context("error connecting stream")?;
 
@@ -855,16 +915,9 @@ impl Cast {
             pending_size: new_size,
         };
 
-        let params;
-        make_params!(
-            params,
-            &self.formats,
-            new_size,
-            inner.refresh,
-            self.offer_alpha
-        );
+        let offer = offered_params(&self.formats, new_size, inner.refresh, self.offer_alpha);
         self.stream
-            .update_params(params)
+            .update_params(&mut as_pods(&offer))
             .context("error updating stream params")?;
 
         Ok(CastSizeChange::Pending)
@@ -882,10 +935,9 @@ impl Cast {
         inner.refresh = refresh;
 
         let size = inner.state.expected_format_size();
-        let params;
-        make_params!(params, &self.formats, size, refresh, self.offer_alpha);
+        let offer = offered_params(&self.formats, size, refresh, self.offer_alpha);
         self.stream
-            .update_params(params)
+            .update_params(&mut as_pods(&offer))
             .context("error updating stream params")?;
 
         Ok(())
@@ -984,7 +1036,7 @@ impl Cast {
         unsafe { NonNull::new(self.stream.dequeue_raw_buffer()) }
     }
 
-    fn queue_completed_buffers(&mut self) {
+    fn queue_completed_buffers(&mut self, renderer: &mut GlesRenderer) {
         let mut inner = self.inner.borrow_mut();
 
         // We want to queue buffers in order, so find the first still-rendering buffer, and queue
@@ -994,18 +1046,42 @@ impl Cast {
         let first_in_progress_idx = inner
             .rendering_buffers
             .iter()
-            .position(|(_, sync)| !sync.is_reached())
+            .position(|(_, sync, _)| !sync.is_reached())
             .unwrap_or(inner.rendering_buffers.len());
 
-        for (buffer, _) in inner.rendering_buffers.drain(..first_in_progress_idx) {
+        let inner = &mut *inner;
+        for (buffer, _, mapping) in inner.rendering_buffers.drain(..first_in_progress_idx) {
             trace!("queueing completed buffer");
             unsafe {
+                if let Some(mapping) = mapping {
+                    // The GPU is done with it, so this is only the copy.
+                    let _span = tracy_client::span!("copy to shared memory");
+                    let fd = (*(*(*buffer.as_ptr()).buffer).datas).fd;
+                    match renderer.map_texture(&mapping) {
+                        Ok(pixels) => {
+                            if let Some(shm) = inner.shm_buffers.get_mut(&fd) {
+                                shm.fill(Some(pixels));
+                            }
+                        }
+                        Err(err) => {
+                            warn!("error mapping a cast frame: {err:?}");
+                            return_unused_buffer(&self.stream, buffer);
+                            continue;
+                        }
+                    }
+                }
                 pw_stream_queue_buffer(self.stream.as_raw_ptr(), buffer.as_ptr());
             }
         }
     }
 
-    unsafe fn queue_after_sync(&mut self, pw_buffer: NonNull<pw_buffer>, sync_point: SyncPoint) {
+    unsafe fn queue_after_sync(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        pw_buffer: NonNull<pw_buffer>,
+        sync_point: SyncPoint,
+        mapping: Option<GlesMapping>,
+    ) {
         let _span = tracy_client::span!("Cast::queue_after_sync");
 
         let mut inner = self.inner.borrow_mut();
@@ -1030,14 +1106,16 @@ impl Cast {
             }
         };
 
-        inner.rendering_buffers.push((pw_buffer, sync_point));
+        inner
+            .rendering_buffers
+            .push((pw_buffer, sync_point, mapping));
         drop(inner);
 
         match sync_fd {
             None => {
                 trace!("sync_fd is None, queueing completed buffers");
                 // In case this is the only buffer in the list, we will queue it right away.
-                self.queue_completed_buffers();
+                self.queue_completed_buffers(renderer);
             }
             Some(sync_fd) => {
                 trace!("scheduling buffer to queue");
@@ -1045,11 +1123,14 @@ impl Cast {
                 let source = Generic::new(sync_fd, Interest::READ, Mode::OneShot);
                 self.event_loop
                     .insert_source(source, move |_, _, state| {
-                        for cast in &mut state.niri.casting.casts {
-                            if cast.stream_id == stream_id {
-                                cast.queue_completed_buffers();
+                        let casts = &mut state.niri.casting.casts;
+                        state.backend.with_primary_renderer(|renderer| {
+                            for cast in casts {
+                                if cast.stream_id == stream_id {
+                                    cast.queue_completed_buffers(renderer);
+                                }
                             }
-                        }
+                        });
 
                         Ok(PostAction::Remove)
                     })
@@ -1136,7 +1217,12 @@ impl Cast {
 
         let mut inner = self.inner.borrow_mut();
         let inner_ = &mut *inner;
-        let CastState::Ready { damage_tracker, .. } = &mut inner_.state else {
+        let CastState::Ready {
+            damage_tracker,
+            alpha,
+            ..
+        } = &mut inner_.state
+        else {
             unreachable!()
         };
         let damage_tracker = damage_tracker.as_mut().unwrap();
@@ -1152,20 +1238,38 @@ impl Cast {
             // Unfortunately, I think the OBS PipeWire code needs to be updated first to cleanly
             // allow for that codepath.
             let fd = (*(*spa_buffer).datas).fd;
-            let dmabuf = inner_.dmabufs[&fd].clone();
-
-            let res = render_to_dmabuf(renderer, damage_tracker, dmabuf, elements, states);
+            let (res, len) = if inner_.shm {
+                let fourcc = if *alpha {
+                    Fourcc::Argb8888
+                } else {
+                    Fourcc::Xrgb8888
+                };
+                let res = render_to_mapping(
+                    renderer,
+                    damage_tracker,
+                    &mut inner_.shm_texture,
+                    fourcc,
+                    elements,
+                    states,
+                )
+                .map(|(sync, mapping)| (sync, Some(mapping)));
+                (res, inner_.shm_buffers[&fd].len)
+            } else {
+                let dmabuf = inner_.dmabufs[&fd].clone();
+                let res = render_to_dmabuf(renderer, damage_tracker, dmabuf, elements, states);
+                (res.map(|sync| (sync, None)), 1)
+            };
             drop(inner);
 
             match res {
-                Ok(sync_point) => {
-                    mark_buffer_as_good(pw_buffer, &mut self.sequence_counter);
+                Ok((sync_point, mapping)) => {
+                    mark_buffer_as_good(pw_buffer, &mut self.sequence_counter, len);
                     trace!("queueing buffer with seq={}", self.sequence_counter);
-                    self.queue_after_sync(pw_buffer, sync_point);
+                    self.queue_after_sync(renderer, pw_buffer, sync_point, mapping);
                     true
                 }
                 Err(err) => {
-                    warn!("error rendering to dmabuf: {err:?}");
+                    warn!("error rendering a cast frame: {err:?}");
                     return_unused_buffer(&self.stream, pw_buffer);
                     false
                 }
@@ -1202,13 +1306,20 @@ impl Cast {
             }
 
             let fd = (*(*spa_buffer).datas).fd;
-            let dmabuf = self.inner.borrow().dmabufs[&fd].clone();
+            let mut inner = self.inner.borrow_mut();
+            let (res, len) = if let Some(shm) = inner.shm_buffers.get_mut(&fd) {
+                shm.fill(None);
+                (Ok(SyncPoint::signaled()), shm.len)
+            } else {
+                (clear_dmabuf(renderer, inner.dmabufs[&fd].clone()), 1)
+            };
+            drop(inner);
 
-            match clear_dmabuf(renderer, dmabuf) {
+            match res {
                 Ok(sync_point) => {
-                    mark_buffer_as_good(pw_buffer, &mut self.sequence_counter);
+                    mark_buffer_as_good(pw_buffer, &mut self.sequence_counter, len);
                     trace!("queueing clear buffer with seq={}", self.sequence_counter);
-                    self.queue_after_sync(pw_buffer, sync_point);
+                    self.queue_after_sync(renderer, pw_buffer, sync_point, None);
                     true
                 }
                 Err(err) => {
@@ -1259,12 +1370,14 @@ fn pw_version_supports_cursor_metadata() -> bool {
     version >= (1, 4, 8)
 }
 
+/// GPU buffers with these modifiers, or ordinary memory without `formats`. `None` if none of the
+/// formats fit.
 fn make_video_params(
-    formats: &FormatSet,
+    formats: Option<&FormatSet>,
     size: Size<u32, Physical>,
     refresh: u32,
     alpha: bool,
-) -> pod::Object {
+) -> Option<pod::Object> {
     let format = if alpha {
         VideoFormat::BGRA
     } else {
@@ -1277,36 +1390,40 @@ fn make_video_params(
         Fourcc::Xrgb8888
     };
 
-    let formats: Vec<_> = formats
-        .iter()
-        .filter_map(|f| (f.code == fourcc).then_some(u64::from(f.modifier) as i64))
-        .collect();
+    let modifiers = match formats {
+        Some(formats) => {
+            let modifiers: Vec<_> = formats
+                .iter()
+                .filter_map(|f| (f.code == fourcc).then_some(u64::from(f.modifier) as i64))
+                .collect();
+            trace!("offering: {modifiers:?}");
 
-    trace!("offering: {formats:?}");
-
-    let dont_fixate = if formats.len() > 1 {
-        PropertyFlags::DONT_FIXATE
-    } else {
-        PropertyFlags::empty()
+            let dont_fixate = if modifiers.len() > 1 {
+                PropertyFlags::DONT_FIXATE
+            } else {
+                PropertyFlags::empty()
+            };
+            Some(Property {
+                key: FormatProperties::VideoModifier.as_raw(),
+                flags: PropertyFlags::MANDATORY | dont_fixate,
+                value: pod::Value::Choice(ChoiceValue::Long(Choice(
+                    ChoiceFlags::empty(),
+                    ChoiceEnum::Enum {
+                        default: *modifiers.first()?,
+                        alternatives: modifiers,
+                    },
+                ))),
+            })
+        }
+        None => None,
     };
 
-    pod::object!(
+    let mut object = pod::object!(
         SpaTypes::ObjectParamFormat,
         ParamType::EnumFormat,
         pod::property!(FormatProperties::MediaType, Id, MediaType::Video),
         pod::property!(FormatProperties::MediaSubtype, Id, MediaSubtype::Raw),
         pod::property!(FormatProperties::VideoFormat, Id, format),
-        Property {
-            key: FormatProperties::VideoModifier.as_raw(),
-            flags: PropertyFlags::MANDATORY | dont_fixate,
-            value: pod::Value::Choice(ChoiceValue::Long(Choice(
-                ChoiceFlags::empty(),
-                ChoiceEnum::Enum {
-                    default: formats[0],
-                    alternatives: formats,
-                }
-            )))
-        },
         pod::property!(
             FormatProperties::VideoSize,
             Rectangle,
@@ -1335,12 +1452,109 @@ fn make_video_params(
                 denom: 1000
             }
         ),
-    )
+    );
+    if let Some(modifiers) = modifiers {
+        // After the video format, where every consumer expects it.
+        object.properties.insert(3, modifiers);
+    }
+    Some(object)
 }
 
-fn make_pod(buffer: &mut Vec<u8>, object: pod::Object) -> &Pod {
-    PodSerializer::serialize(Cursor::new(&mut *buffer), &pod::Value::Object(object)).unwrap();
-    Pod::from_bytes(buffer).unwrap()
+fn serialize(object: pod::Object) -> Vec<u8> {
+    let mut buffer = Vec::new();
+    PodSerializer::serialize(Cursor::new(&mut buffer), &pod::Value::Object(object)).unwrap();
+    buffer
+}
+
+/// Tells PipeWire which buffers fit the format agreed on. `shm` is the size of a frame in ordinary
+/// memory.
+fn update_buffer_params(
+    stream: &Stream,
+    plane_count: i32,
+    shm: Option<Size<u32, Physical>>,
+    cursor_mode: CursorMode,
+) -> Result<(), pipewire::Error> {
+    let data_type = match shm {
+        Some(_) => DataType::MemFd,
+        None => DataType::DmaBuf,
+    };
+    let mut buffers = pod::object!(
+        SpaTypes::ObjectParamBuffers,
+        ParamType::Buffers,
+        Property::new(
+            SPA_PARAM_BUFFERS_buffers,
+            pod::Value::Choice(ChoiceValue::Int(Choice(
+                ChoiceFlags::empty(),
+                ChoiceEnum::Range {
+                    default: 8,
+                    min: 2,
+                    max: 16
+                }
+            ))),
+        ),
+        Property::new(SPA_PARAM_BUFFERS_blocks, pod::Value::Int(plane_count)),
+        Property::new(
+            SPA_PARAM_BUFFERS_dataType,
+            pod::Value::Choice(ChoiceValue::Int(Choice(
+                ChoiceFlags::empty(),
+                ChoiceEnum::Flags {
+                    default: 1 << data_type.as_raw(),
+                    flags: vec![1 << data_type.as_raw()],
+                },
+            ))),
+        ),
+    );
+    if let Some(size) = shm {
+        let stride = size.w as i32 * 4;
+        buffers.properties.extend([
+            Property::new(
+                SPA_PARAM_BUFFERS_size,
+                pod::Value::Int(stride * size.h as i32),
+            ),
+            Property::new(SPA_PARAM_BUFFERS_stride, pod::Value::Int(stride)),
+        ]);
+    }
+
+    let meta = |type_, size: usize| {
+        pod::object!(
+            SpaTypes::ObjectParamMeta,
+            ParamType::Meta,
+            Property::new(SPA_PARAM_META_type, pod::Value::Id(spa::utils::Id(type_))),
+            Property::new(SPA_PARAM_META_size, pod::Value::Int(size as i32)),
+        )
+    };
+    let mut params = vec![
+        serialize(buffers),
+        serialize(meta(SPA_META_Header, size_of::<spa_meta_header>())),
+    ];
+    if cursor_mode == CursorMode::Metadata {
+        params.push(serialize(meta(SPA_META_Cursor, CURSOR_META_SIZE)));
+    }
+    stream.update_params(&mut as_pods(&params))
+}
+
+unsafe fn add_shm_buffer(
+    buffer: *mut pw_buffer,
+    size: Size<u32, Physical>,
+) -> std::io::Result<(i64, ShmBuffer)> {
+    let stride = size.w * 4;
+    let len = stride as usize * size.h as usize;
+    let shm = ShmBuffer::new(len)?;
+    let fd = shm.fd.as_raw_fd() as i64;
+
+    let spa_data = (*(*buffer).buffer).datas;
+    (*spa_data).type_ = DataType::MemFd.as_raw();
+    (*spa_data).flags = SPA_DATA_FLAG_READWRITE | DATA_FLAG_MAPPABLE;
+    (*spa_data).fd = fd;
+    (*spa_data).mapoffset = 0;
+    (*spa_data).maxsize = len as u32;
+    (*spa_data).data = shm.ptr.as_ptr().cast();
+    let chunk = (*spa_data).chunk;
+    (*chunk).offset = 0;
+    (*chunk).size = len as u32;
+    (*chunk).stride = stride as i32;
+
+    Ok((fd, shm))
 }
 
 fn find_preferred_modifier(
@@ -1426,7 +1640,7 @@ unsafe fn return_unused_buffer(stream: &Stream, pw_buffer: NonNull<pw_buffer>) {
     pw_stream_queue_buffer(stream.as_raw_ptr(), pw_buffer);
 }
 
-unsafe fn mark_buffer_as_good(pw_buffer: NonNull<pw_buffer>, sequence: &mut u64) {
+unsafe fn mark_buffer_as_good(pw_buffer: NonNull<pw_buffer>, sequence: &mut u64, len: usize) {
     let pw_buffer = pw_buffer.as_ptr();
     let spa_buffer = (*pw_buffer).buffer;
     let chunk = (*(*spa_buffer).datas).chunk;
@@ -1437,8 +1651,8 @@ unsafe fn mark_buffer_as_good(pw_buffer: NonNull<pw_buffer>, sequence: &mut u64)
     // https://docs.pipewire.org/page_dma_buf.html
     //
     // However, OBS checks for size != 0 as a workaround for old compositor versions,
-    // so we set it to 1.
-    (*chunk).size = 1;
+    // so `len` is 1 for them.
+    (*chunk).size = len as u32;
     // Clear the corrupted flag we may have set before.
     (*chunk).flags = SPA_CHUNK_FLAG_NONE as i32;
 

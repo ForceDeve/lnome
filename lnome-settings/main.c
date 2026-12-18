@@ -1138,11 +1138,15 @@ static void update_file_label(void) {
 	}
 }
 
-static void set_wallpaper_file(const char *path) {
+// The picture goes behind the hands: it doesn't replace them.
+static gboolean shown_behind_hands(void) {
 	g_autofree char *gen = settings_get_string(app.kf, "wallpaper", "generated");
 	g_autofree char *behind = settings_get_string(app.kf, "wallpaper", "hands-background");
-	// Behind the hands, it doesn't replace them.
-	if (g_strcmp0(gen, "hands") || g_strcmp0(behind, "picture")) {
+	return !g_strcmp0(gen, "hands") && !g_strcmp0(behind, "picture");
+}
+
+static void set_wallpaper_file(const char *path) {
+	if (!shown_behind_hands()) {
 		g_key_file_set_string(app.kf, "wallpaper", "generated", "none");
 		if (generated_dd)
 			gtk_drop_down_set_selected(GTK_DROP_DOWN(generated_dd), 0);
@@ -2145,10 +2149,16 @@ static void on_set(GSimpleAction *a, GVariant *text, gpointer _) {
 	changed(o);
 }
 
+static void on_wallpaper(GSimpleAction *a, GVariant *file, gpointer _) {
+	set_wallpaper_file(g_variant_get_string(file, NULL));
+	gallery_fill();
+}
+
 static void startup(GtkApplication *gapp, gpointer _) {
 	trace("startup");
 	static const GActionEntry actions[] = {{.name = "page", .activate = on_page, .parameter_type = "s"},
-		{.name = "set", .activate = on_set, .parameter_type = "s"}};
+		{.name = "set", .activate = on_set, .parameter_type = "s"},
+		{.name = "wallpaper", .activate = on_wallpaper, .parameter_type = "s"}};
 	g_action_map_add_action_entries(G_ACTION_MAP(gapp), actions, G_N_ELEMENTS(actions), gapp);
 	if (service_mode) {
 		g_application_hold(G_APPLICATION(gapp));
@@ -2228,12 +2238,21 @@ int main(int argc, char **argv) {
 	GtkApplication *gapp = gtk_application_new(id ? id : APP_ID, flags);
 	g_signal_connect(gapp, "startup", G_CALLBACK(startup), NULL);
 	g_signal_connect(gapp, "activate", G_CALLBACK(activate), NULL);
-	if (argc > 2 && !strcmp(argv[1], "--set")) {
+	gboolean wallpaper = argc > 2 && !strcmp(argv[1], "--wallpaper");
+	if (wallpaper || (argc > 2 && !strcmp(argv[1], "--set"))) {
 		// The running one keeps the settings: it has to do it.
 		if (g_application_register(G_APPLICATION(gapp), NULL, NULL) && g_application_get_is_remote(G_APPLICATION(gapp))) {
-			g_action_group_activate_action(G_ACTION_GROUP(gapp), "set", g_variant_new_string(argv[2]));
+			g_action_group_activate_action(G_ACTION_GROUP(gapp), wallpaper ? "wallpaper" : "set", g_variant_new_string(argv[2]));
 			g_dbus_connection_flush_sync(g_application_get_dbus_connection(G_APPLICATION(gapp)), NULL, NULL);
 			return 0;
+		}
+		if (wallpaper) {
+			g_key_file_set_string(app.kf, "wallpaper", "file", argv[2]);
+			if (!shown_behind_hands())
+				g_key_file_set_string(app.kf, "wallpaper", "generated", "none");
+			gboolean ok = settings_save(app.kf, NULL);
+			ensure_wallpaper();
+			return ok ? 0 : 1;
 		}
 		return set_option(app.kf, argv[2]) && settings_save(app.kf, NULL) ? 0 : 1;
 	}

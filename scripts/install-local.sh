@@ -63,7 +63,7 @@ cmake -S "$REPO/lnome-dialogs" -B "$TARGET/lnome-dialogs" -G Ninja -DCMAKE_C_FLA
 ninja -C "$TARGET/lnome-dialogs"
 install -m755 "$TARGET/lnome-dialogs/lnome-dialogs" "$BIN/.lnome-dialogs.new" && mv -f "$BIN/.lnome-dialogs.new" "$BIN/lnome-dialogs"
 
-echo "==> lnome-portal (C/GTK4): file chooser, screenshots, permissions and settings for sandboxed apps"
+echo "==> lnome-portal (C/GTK4): the desktop portals (files, screen sharing, notifications, permissions...)"
 cmake -S "$REPO/lnome-portal" -B "$TARGET/lnome-portal" -G Ninja -DCMAKE_C_FLAGS="-march=native" >/dev/null
 ninja -C "$TARGET/lnome-portal"
 install -m755 "$TARGET/lnome-portal/lnome-portal" "$BIN/.lnome-portal.new" && mv -f "$BIN/.lnome-portal.new" "$BIN/lnome-portal"
@@ -71,6 +71,7 @@ install -m755 "$TARGET/lnome-portal/lnome-portal" "$BIN/.lnome-portal.new" && mv
 PORTALS="$PREFIX/share/xdg-desktop-portal/portals"
 DBUS="${XDG_DATA_HOME:-$HOME/.local/share}/dbus-1/services"
 mkdir -p "$PORTALS" "$DBUS"
+rm -f "$PORTALS/gnome.portal" "$PORTALS/gtk.portal" # from when those did some of them
 install -m644 "$REPO"/resources/portals/*.portal "$REPO/resources/lnome-portals.conf" "$PORTALS/"
 sed "s|@HOME@|$HOME|" "$REPO/resources/org.freedesktop.impl.portal.desktop.lnome.service.in" \
     >"$DBUS/org.freedesktop.impl.portal.desktop.lnome.service"

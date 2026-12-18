@@ -1106,6 +1106,12 @@ pub enum OutputAction {
         #[cfg_attr(feature = "clap", command(subcommand))]
         position: PositionToSet,
     },
+    /// Show another output's picture instead of a desktop of its own.
+    Mirror {
+        /// Output to mirror. Without it, stop mirroring.
+        #[cfg_attr(feature = "clap", arg())]
+        source: Option<String>,
+    },
     /// Set the variable refresh rate mode.
     Vrr {
         /// Variable refresh rate mode to set.
@@ -1243,6 +1249,9 @@ pub struct Output {
     ///
     /// `None` if the output is not mapped to any logical output (for example, if it is disabled).
     pub logical: Option<LogicalOutput>,
+    /// Name of the output whose picture this one shows. `logical` is `None` then.
+    #[serde(default)]
+    pub mirror_of: Option<String>,
 }
 
 /// Output mode.

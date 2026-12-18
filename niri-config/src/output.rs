@@ -59,6 +59,9 @@ pub struct Output {
     pub transform: Transform,
     #[knuffel(child)]
     pub position: Option<Position>,
+    /// lnome: show this output's picture (named as in `output`) instead of a desktop of its own.
+    #[knuffel(child, unwrap(argument))]
+    pub mirror: Option<String>,
     #[knuffel(child)]
     pub mode: Option<Mode>,
     #[knuffel(child)]
@@ -101,6 +104,7 @@ impl Default for Output {
             scale: None,
             transform: Transform::Normal,
             position: None,
+            mirror: None,
             mode: None,
             modeline: None,
             variable_refresh_rate: None,

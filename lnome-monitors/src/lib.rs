@@ -177,31 +177,42 @@ pub fn matches(spec: &Spec, out: &Output) -> bool {
 }
 
 /// One connected output and where the saved layout puts it.
-pub type Placement<'a> = (String, &'a Logical, &'a MonitorConf);
+pub struct Placement<'a> {
+    pub name: String,
+    pub logical: &'a Logical,
+    pub conf: &'a MonitorConf,
+    /// The output whose picture it shows, if not its own desktop.
+    pub mirror: Option<String>,
+}
 
 /// Finds the first layout whose monitors are exactly the connected outputs; returns, for each
-/// output name, its logical monitor and mode. Layouts with mirroring are skipped (niri can't
-/// mirror yet).
+/// output, its logical monitor and mode. In a logical monitor with more than one, the first is the
+/// desktop and the others are its mirrors.
 pub fn find<'a>(layouts: &'a [Layout], outputs: &HashMap<String, Output>) -> Option<Vec<Placement<'a>>> {
     'layouts: for layout in layouts {
         // All of them off would leave nothing to undo it with.
         if layout.iter().all(|l| l.off) {
             continue;
         }
-        if layout.iter().any(|l| l.monitors.len() != 1) || layout.len() != outputs.len() {
+        if layout.iter().any(|l| l.monitors.is_empty())
+            || layout.iter().map(|l| l.monitors.len()).sum::<usize>() != outputs.len()
+        {
             continue;
         }
         let mut used: Vec<&str> = Vec::new();
         let mut result = Vec::new();
         for logical in layout {
-            let mc = &logical.monitors[0];
+            let mut source = None;
+            for mc in &logical.monitors {
             let mut candidates: Vec<&Output> =
                 outputs.values().filter(|o| !used.contains(&o.name.as_str()) && matches(&mc.spec, o)).collect();
             // Two identical monitors: prefer the one on the same port.
             candidates.sort_by_key(|o| !same_connector(&o.name, &mc.spec.connector));
             let Some(out) = candidates.first() else { continue 'layouts };
             used.push(&out.name);
-            result.push((out.name.clone(), logical, mc));
+            result.push(Placement { name: out.name.clone(), logical, conf: mc, mirror: source.clone() });
+            source.get_or_insert_with(|| out.name.clone());
+            }
         }
         return Some(result);
     }
@@ -212,8 +223,9 @@ pub fn find<'a>(layouts: &'a [Layout], outputs: &HashMap<String, Output>) -> Opt
 /// panel (mutter's default), else the top-left one.
 pub fn primary(layouts: &[Layout], outputs: &HashMap<String, Output>) -> Option<String> {
     if let Some(plan) = find(layouts, outputs) {
-        if let Some((name, _, _)) = plan.iter().find(|(n, l, _)| l.primary && outputs[n].logical.is_some()) {
-            return Some(name.clone());
+        let main = plan.iter().find(|p| p.logical.primary && p.mirror.is_none() && outputs[&p.name].logical.is_some());
+        if let Some(p) = main {
+            return Some(p.name.clone());
         }
     }
     let mut names: Vec<&Output> = outputs.values().filter(|o| o.logical.is_some()).collect();
@@ -268,6 +280,7 @@ mod tests {
                 scale: 1.,
                 transform: Transform::Normal,
             }),
+            mirror_of: None,
         };
         (name.to_owned(), o)
     }
@@ -285,14 +298,15 @@ mod tests {
             output("eDP-1", "0x0838", None, 0),
         ]);
         let plan = find(&layouts, &outputs).unwrap();
-        let samsung = plan.iter().find(|(n, _, _)| n == "HDMI-A-1").unwrap();
-        assert_eq!((samsung.1.x, samsung.1.y), (0, 0));
+        let samsung = plan.iter().find(|p| p.name == "HDMI-A-1").unwrap();
+        assert_eq!((samsung.logical.x, samsung.logical.y), (0, 0));
+        assert!(plan.iter().all(|p| p.mirror.is_none()));
         assert_eq!(primary(&layouts, &outputs).as_deref(), Some("HDMI-A-1"));
 
         // Laptop alone: the second configuration.
         let outputs = HashMap::from([output("eDP-1", "0x0838", None, 0)]);
         let plan = find(&layouts, &outputs).unwrap();
-        assert_eq!(plan[0].1.transform, Transform::_90);
+        assert_eq!(plan[0].logical.transform, Transform::_90);
 
         // The laptop panel saved as off: still matches both monitors.
         let off = parse(
@@ -307,10 +321,23 @@ mod tests {
             output("eDP-1", "0x0838", None, 0),
         ]);
         let plan = find(&off, &outputs).unwrap();
-        for (name, logical, mc) in plan {
-            assert_eq!(logical.off, name == "eDP-1");
-            assert_eq!(mc.vrr, (name == "HDMI-A-1").then_some(true));
+        for p in plan {
+            assert_eq!(p.logical.off, p.name == "eDP-1");
+            assert_eq!(p.conf.vrr, (p.name == "HDMI-A-1").then_some(true));
         }
+
+        // The Samsung shows the laptop's picture.
+        let mirrored = parse(
+            "<configuration><logicalmonitor><x>0</x><y>0</y><scale>1</scale><primary>yes</primary>\
+             <monitor><monitorspec><connector>eDP-1</connector><product>0x0838</product><serial>0x0</serial></monitorspec></monitor>\
+             <monitor><monitorspec><connector>HDMI-1</connector><product>LF24T35</product><serial>H4ZN904635</serial></monitorspec></monitor>\
+             </logicalmonitor></configuration>",
+        );
+        let plan = find(&mirrored, &outputs).unwrap();
+        let of = |n: &str| plan.iter().find(|p| p.name == n).unwrap().mirror.clone();
+        assert_eq!(of("eDP-1"), None);
+        assert_eq!(of("HDMI-A-1").as_deref(), Some("eDP-1"));
+        assert_eq!(primary(&mirrored, &outputs).as_deref(), Some("eDP-1"));
 
         // An unknown monitor: no saved layout; the laptop panel is the main display.
         let outputs = HashMap::from([output("DP-1", "OTHER", Some("1"), 0), output("eDP-1", "X", None, 1920)]);

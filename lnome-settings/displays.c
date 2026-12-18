@@ -28,6 +28,7 @@ typedef struct {
 	double scale;
 	guint transform; // as in Wayland: quarter turns, + 4 for mirrored
 	int mode;        // index into modes
+	int mirror;      // shows what this other monitor shows; -1: its own part of the desktop
 } State;
 
 typedef struct {
@@ -52,6 +53,7 @@ static struct {
 	GtkWidget *list;
 	GtkWidget *pick_row, *pick;
 	GtkWidget *on_row, *on;
+	GtkWidget *shows_row, *shows;
 	GtkWidget *primary_row, *primary;
 	GtkWidget *res_row, *res;
 	GtkWidget *rate_row, *rate;
@@ -70,6 +72,7 @@ static struct {
 	GArray *res_modes;  // int: any mode of that size
 	GArray *rate_modes; // int
 	GArray *scales;     // double
+	GArray *shown;      // int: the monitor to mirror, -1: none
 
 	// Trying a layout out.
 	GtkWidget *keep_window, *keep_label;
@@ -86,6 +89,11 @@ static Mon *mon(guint i) {
 
 static Mode *mode_of(Mon *m) {
 	return m->now.mode >= 0 && m->now.mode < (int)m->modes->len ? &g_array_index(m->modes, Mode, m->now.mode) : NULL;
+}
+
+// It's a part of the desktop (and not off, or another one's mirror).
+static gboolean is_desk(Mon *m) {
+	return m->now.on && m->now.mirror < 0;
 }
 
 // Its size on the desktop, rounded as niri does.
@@ -172,10 +180,10 @@ static void place(int i, guint32 placed) {
 static void tidy(int anchor, int last) {
 	guint n = MIN(d.mons->len, 32);
 	guint32 placed = 0;
-	if (anchor == last || anchor < 0 || !mon(anchor)->now.on) {
+	if (anchor == last || anchor < 0 || !is_desk(mon(anchor))) {
 		anchor = -1;
 		for (guint i = 0; i < n && anchor < 0; i++)
-			if (mon(i)->now.on && (int)i != last)
+			if (is_desk(mon(i)) && (int)i != last)
 				anchor = (int)i;
 	}
 	if (anchor >= 0)
@@ -185,7 +193,7 @@ static void tidy(int anchor, int last) {
 		gboolean fits = FALSE;
 		double best = INFINITY;
 		for (guint i = 0; i < n && !fits; i++) {
-			if (!mon(i)->now.on || (placed & (1u << i)) || (int)i == last)
+			if (!is_desk(mon(i)) || (placed & (1u << i)) || (int)i == last)
 				continue;
 			GdkRectangle r = rect_of(mon(i));
 			fits = touches_any(r, placed) && !overlaps_any(r, (int)i, placed);
@@ -200,15 +208,15 @@ static void tidy(int anchor, int last) {
 			place(next, placed);
 		placed |= 1u << next;
 	}
-	if (last >= 0 && mon(last)->now.on && anchor >= 0)
+	if (last >= 0 && is_desk(mon(last)) && anchor >= 0)
 		place(last, placed);
 
 	int x0 = G_MAXINT, y0 = G_MAXINT;
 	for (guint i = 0; i < n; i++)
-		if (mon(i)->now.on)
+		if (is_desk(mon(i)))
 			x0 = MIN(x0, mon(i)->now.x), y0 = MIN(y0, mon(i)->now.y);
 	for (guint i = 0; i < n; i++)
-		if (mon(i)->now.on)
+		if (is_desk(mon(i)))
 			mon(i)->now.x -= x0, mon(i)->now.y -= y0;
 }
 
@@ -217,7 +225,7 @@ static void resized(int i, GdkRectangle old) {
 	GdkRectangle r = rect_of(mon(i));
 	for (guint j = 0; j < d.mons->len; j++) {
 		Mon *o = mon(j);
-		if ((int)j == i || !o->now.on)
+		if ((int)j == i || !is_desk(o))
 			continue;
 		if (o->now.x >= old.x + old.width)
 			o->now.x += r.width - old.width;
@@ -232,7 +240,7 @@ static void resized(int i, GdkRectangle old) {
 static void fit_view(int width, int height) {
 	int x0 = G_MAXINT, y0 = G_MAXINT, x1 = G_MININT, y1 = G_MININT;
 	for (guint i = 0; i < d.mons->len; i++) {
-		if (!mon(i)->now.on)
+		if (!is_desk(mon(i)))
 			continue;
 		GdkRectangle r = rect_of(mon(i));
 		x0 = MIN(x0, r.x), y0 = MIN(y0, r.y);
@@ -288,7 +296,7 @@ static void draw(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpoin
 		// The picked one last, over the others.
 		guint i = n == d.mons->len - 1 ? (guint)d.sel : n < (guint)d.sel ? n : n + 1;
 		Mon *m = mon(i);
-		if (!m->now.on)
+		if (!is_desk(m))
 			continue;
 		GdkRectangle r = rect_of(m);
 		double x = d.view_x + r.x * d.view_scale + 2, y = d.view_y + r.y * d.view_scale + 2;
@@ -333,7 +341,7 @@ static void on_drag_begin(GtkGestureDrag *g, double x, double y, gpointer _) {
 		Mon *m = mon(i);
 		GdkRectangle r = rect_of(m);
 		double lx = (x - d.view_x) / d.view_scale, ly = (y - d.view_y) / d.view_scale;
-		if (m->now.on && lx >= r.x && lx < r.x + r.width && ly >= r.y && ly < r.y + r.height) {
+		if (is_desk(m) && lx >= r.x && lx < r.x + r.width && ly >= r.y && ly < r.y + r.height) {
 			d.drag = d.sel = (int)i;
 			d.drag_x = m->now.x, d.drag_y = m->now.y;
 			fill();
@@ -366,6 +374,8 @@ static void on_drag_end(GtkGestureDrag *g, double dx, double dy, gpointer _) {
 static gboolean same_state(const State *a, const State *b) {
 	if (a->on != b->on)
 		return FALSE;
+	if (a->on && (a->mirror >= 0 || b->mirror >= 0))
+		return a->mirror == b->mirror && a->mode == b->mode;
 	return !a->on || (a->primary == b->primary && a->vrr == b->vrr && a->x == b->x && a->y == b->y
 		&& fabs(a->scale - b->scale) < 1e-6 && a->transform == b->transform && a->mode == b->mode);
 }
@@ -402,10 +412,10 @@ static const char *aspect(int w, int h) {
 	return NULL;
 }
 
-static guint count_on(void) {
+static guint count_desks(void) {
 	guint n = 0;
 	for (guint i = 0; i < d.mons->len; i++)
-		n += mon(i)->now.on;
+		n += is_desk(mon(i));
 	return n;
 }
 
@@ -439,8 +449,23 @@ static void fill(void) {
 
 	gtk_widget_set_visible(d.on_row, several);
 	gtk_switch_set_active(GTK_SWITCH(d.on), m->now.on);
-	gtk_widget_set_sensitive(d.on, !m->now.on || count_on() > 1);
-	gtk_widget_set_visible(d.primary_row, several && m->now.on);
+	gtk_widget_set_sensitive(d.on, !is_desk(m) || count_desks() > 1);
+	GPtrArray *shows = g_ptr_array_new_with_free_func(g_free);
+	int own = -1, shown = 0;
+	g_array_set_size(d.shown, 0);
+	g_array_append_val(d.shown, own);
+	g_ptr_array_add(shows, g_strdup("Its own desktop"));
+	for (int i = 0; i < (int)d.mons->len; i++) {
+		if (i == d.sel || !is_desk(mon(i)))
+			continue;
+		if (i == m->now.mirror)
+			shown = (int)d.shown->len;
+		g_array_append_val(d.shown, i);
+		g_ptr_array_add(shows, g_strdup_printf("Same as %s", mon(i)->name));
+	}
+	gtk_widget_set_visible(d.shows_row, m->now.on && d.shown->len > 1);
+	set_choices(d.shows, shows, shown);
+	gtk_widget_set_visible(d.primary_row, several && is_desk(m));
 	gtk_switch_set_active(GTK_SWITCH(d.primary), m->now.primary);
 	gtk_widget_set_sensitive(d.primary, !m->now.primary);
 
@@ -448,8 +473,8 @@ static void fill(void) {
 	gboolean usable = m->now.on && cur;
 	gtk_widget_set_visible(d.res_row, usable);
 	gtk_widget_set_visible(d.rate_row, usable);
-	gtk_widget_set_visible(d.scale_row, usable);
-	gtk_widget_set_visible(d.turn_row, usable);
+	gtk_widget_set_visible(d.scale_row, usable && is_desk(m));
+	gtk_widget_set_visible(d.turn_row, usable && is_desk(m));
 	gtk_widget_set_visible(d.vrr_row, usable && m->has_vrr);
 	g_autofree char *light = backlight("brightness"), *max = backlight("max_brightness");
 	gtk_widget_set_visible(d.light_row, m->now.on && m->builtin && light && max);
@@ -552,34 +577,70 @@ static void on_pick(GObject *dd, GParamSpec *ps, gpointer _) {
 	fill_later();
 }
 
+// The picked monitor joins the desktop, to the right of the rest.
+static void to_desktop(int i) {
+	int right = 0;
+	for (guint k = 0; k < d.mons->len; k++) {
+		GdkRectangle r = rect_of(mon(k));
+		if ((int)k != i && is_desk(mon(k)))
+			right = MAX(right, r.x + r.width);
+	}
+	Mon *m = mon(i);
+	m->now.mirror = -1;
+	m->now.x = right, m->now.y = 0;
+	tidy(-1, i);
+}
+
+// Monitor `i` isn't a part of the desktop any more: `to` (or -1) shows what its mirrors did.
+static void left_desktop(int i, int to) {
+	for (guint k = 0; k < d.mons->len; k++) {
+		if (!mon(k)->now.on || mon(k)->now.mirror != i || (int)k == i)
+			continue;
+		if (to >= 0)
+			mon(k)->now.mirror = to;
+		else
+			to_desktop((int)k);
+	}
+	if (mon(i)->now.primary) {
+		mon(i)->now.primary = FALSE;
+		for (guint k = 0; k < d.mons->len; k++)
+			if (to >= 0 ? (int)k == to : is_desk(mon(k))) {
+				mon(k)->now.primary = TRUE;
+				break;
+			}
+	}
+	tidy(-1, -1);
+}
+
 static void on_use(GObject *sw, GParamSpec *ps, gpointer _) {
 	if (!editable())
 		return;
 	Mon *m = mon(d.sel);
-	gboolean on = gtk_switch_get_active(GTK_SWITCH(sw));
-	if (on == m->now.on || (!on && count_on() < 2))
+	gboolean on = gtk_switch_get_active(GTK_SWITCH(sw)), was_desk = is_desk(m);
+	if (on == m->now.on || (was_desk && count_desks() < 2))
 		return;
 	m->now.on = on;
-	if (on) { // to the right of the rest
-		int right = 0;
-		for (guint i = 0; i < d.mons->len; i++) {
-			GdkRectangle r = rect_of(mon(i));
-			if ((int)i != d.sel && mon(i)->now.on)
-				right = MAX(right, r.x + r.width);
-		}
-		m->now.x = right, m->now.y = 0;
-		tidy(-1, d.sel);
-	} else {
-		if (m->now.primary) {
-			m->now.primary = FALSE;
-			for (guint i = 0; i < d.mons->len; i++)
-				if (mon(i)->now.on) {
-					mon(i)->now.primary = TRUE;
-					break;
-				}
-		}
-		tidy(-1, -1);
-	}
+	if (on)
+		to_desktop(d.sel);
+	else if (was_desk)
+		left_desktop(d.sel, -1);
+	fill_later();
+}
+
+static void on_shows(GObject *dd, GParamSpec *ps, gpointer _) {
+	guint k = gtk_drop_down_get_selected(GTK_DROP_DOWN(dd));
+	if (!editable() || k >= d.shown->len)
+		return;
+	Mon *m = mon(d.sel);
+	int to = g_array_index(d.shown, int, k);
+	if (to == m->now.mirror)
+		return;
+	gboolean was_desk = is_desk(m);
+	m->now.mirror = to;
+	if (to < 0)
+		to_desktop(d.sel);
+	else if (was_desk)
+		left_desktop(d.sel, to);
 	fill_later();
 }
 
@@ -712,6 +773,7 @@ static void read_state(GVariant *reply) {
 		g_variant_lookup(props, "is-builtin", "b", &m->builtin);
 		m->has_vrr = g_variant_lookup(props, "lnome-vrr", "b", &m->now.vrr);
 		m->now.mode = -1;
+		m->now.mirror = -1;
 		m->now.scale = 1;
 		m->modes = g_array_new(FALSE, TRUE, sizeof(Mode));
 		g_array_set_clear_func(m->modes, mode_clear);
@@ -739,7 +801,8 @@ static void read_state(GVariant *reply) {
 	}
 	for (gsize i = 0; i < g_variant_n_children(logical); i++) {
 		g_autoptr(GVariant) v = g_variant_get_child_value(logical, i), list = NULL;
-		State s = {.on = TRUE};
+		State s = {.on = TRUE, .mirror = -1};
+		int source = -1;
 		g_variant_get(v, "(iidub@a(ssss)a{sv})", &s.x, &s.y, &s.scale, &s.transform, &s.primary, &list, NULL);
 		for (gsize k = 0; k < g_variant_n_children(list); k++) {
 			g_autoptr(GVariant) names = g_variant_get_child_value(list, k);
@@ -751,7 +814,13 @@ static void read_state(GVariant *reply) {
 					continue;
 				s.mode = m->now.mode;
 				s.vrr = m->now.vrr;
+				// The first one is the desktop, the others are its mirrors.
+				s.mirror = source;
+				s.primary &= source < 0;
 				m->now = s;
+				if (source < 0)
+					source = (int)j;
+				break;
 			}
 		}
 	}
@@ -800,6 +869,17 @@ static void on_monitors_changed(GDBusConnection *c, const char *sender, const ch
 	refresh();
 }
 
+static void add_monitor(GVariantBuilder *b, Mon *m, State *s) {
+	g_variant_builder_open(b, G_VARIANT_TYPE("(ssa{sv})"));
+	g_variant_builder_add(b, "s", m->connector);
+	g_variant_builder_add(b, "s", g_array_index(m->modes, Mode, s->mode).id);
+	g_variant_builder_open(b, G_VARIANT_TYPE("a{sv}"));
+	if (m->has_vrr)
+		g_variant_builder_add(b, "{sv}", "lnome-vrr", g_variant_new_boolean(s->vrr));
+	g_variant_builder_close(b);
+	g_variant_builder_close(b);
+}
+
 // `was`: as it was before, rather than as edited.
 static void apply(guint32 method, gboolean was, GAsyncReadyCallback done) {
 	GVariantBuilder b;
@@ -807,7 +887,7 @@ static void apply(guint32 method, gboolean was, GAsyncReadyCallback done) {
 	for (guint i = 0; i < d.mons->len; i++) {
 		Mon *m = mon(i);
 		State *s = was ? &m->was : &m->now;
-		if (!s->on || s->mode < 0)
+		if (!s->on || s->mode < 0 || s->mirror >= 0)
 			continue;
 		g_variant_builder_open(&b, G_VARIANT_TYPE("(iiduba(ssa{sv}))"));
 		g_variant_builder_add(&b, "i", s->x);
@@ -816,14 +896,12 @@ static void apply(guint32 method, gboolean was, GAsyncReadyCallback done) {
 		g_variant_builder_add(&b, "u", s->transform);
 		g_variant_builder_add(&b, "b", s->primary);
 		g_variant_builder_open(&b, G_VARIANT_TYPE("a(ssa{sv})"));
-		g_variant_builder_open(&b, G_VARIANT_TYPE("(ssa{sv})"));
-		g_variant_builder_add(&b, "s", m->connector);
-		g_variant_builder_add(&b, "s", g_array_index(m->modes, Mode, s->mode).id);
-		g_variant_builder_open(&b, G_VARIANT_TYPE("a{sv}"));
-		if (m->has_vrr)
-			g_variant_builder_add(&b, "{sv}", "lnome-vrr", g_variant_new_boolean(s->vrr));
-		g_variant_builder_close(&b);
-		g_variant_builder_close(&b);
+		add_monitor(&b, m, s);
+		for (guint k = 0; k < d.mons->len; k++) {
+			State *o = was ? &mon(k)->was : &mon(k)->now;
+			if (o->on && o->mode >= 0 && o->mirror == (int)i)
+				add_monitor(&b, mon(k), o);
+		}
 		g_variant_builder_close(&b);
 		g_variant_builder_close(&b);
 	}
@@ -972,6 +1050,7 @@ GtkWidget *displays_page(void) {
 	d.res_modes = g_array_new(FALSE, FALSE, sizeof(int));
 	d.rate_modes = g_array_new(FALSE, FALSE, sizeof(int));
 	d.scales = g_array_new(FALSE, FALSE, sizeof(double));
+	d.shown = g_array_new(FALSE, FALSE, sizeof(int));
 
 	GtkWidget *column;
 	GtkWidget *scroll = new_page(&column);
@@ -1011,6 +1090,7 @@ GtkWidget *displays_page(void) {
 	gtk_box_append(GTK_BOX(d.content), d.list);
 	d.pick_row = row("Display", "Which one the settings below are for", d.pick = drop_down(G_CALLBACK(on_pick)));
 	d.on_row = row("Use this display", NULL, d.on = toggle(G_CALLBACK(on_use)));
+	d.shows_row = row("Shows", "A desktop of its own, or the same picture as another display", d.shows = drop_down(G_CALLBACK(on_shows)));
 	d.primary_row = row("Main display", "Has the top bar and the dock", d.primary = toggle(G_CALLBACK(on_primary)));
 	d.res_row = row("Resolution", NULL, d.res = drop_down(G_CALLBACK(on_res)));
 	d.rate_row = row("Refresh rate", NULL, d.rate = drop_down(G_CALLBACK(on_rate)));
