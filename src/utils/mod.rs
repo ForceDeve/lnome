@@ -44,6 +44,7 @@ pub mod signals;
 pub mod spawning;
 pub mod transaction;
 pub mod vblank_throttle;
+pub mod wake_guard;
 pub mod watcher;
 pub mod xwayland;
 

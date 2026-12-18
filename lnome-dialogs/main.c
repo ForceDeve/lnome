@@ -95,6 +95,8 @@ static void on_startup(GApplication *app, gpointer _) {
 			events_start();
 		if (want("nm-agent"))
 			nm_agent_start();
+		if (want("reopen"))
+			reopen_start();
 #ifdef HAVE_GCR
 		if (want("keyring"))
 			keyring_start();

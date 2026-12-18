@@ -594,6 +594,13 @@ impl Tty {
             SessionEvent::PauseSession => {
                 debug!("pausing session");
 
+                // lnome: what's open, in case the GPU doesn't come back (utils/wake_guard.rs).
+                crate::utils::wake_guard::disarm();
+                crate::utils::wake_guard::save_apps(niri.layout.windows().map(|(_, mapped)| {
+                    let app_id = crate::utils::with_toplevel_role(mapped.toplevel(), |role| role.app_id.clone());
+                    (app_id.unwrap_or_default(), mapped.credentials().map(|c| c.pid))
+                }));
+
                 self.libinput.suspend();
 
                 for device in self.devices.values_mut() {
@@ -607,6 +614,8 @@ impl Tty {
             SessionEvent::ActivateSession => {
                 debug!("resuming session");
 
+                crate::utils::wake_guard::arm(&niri.event_loop);
+
                 if self.libinput.resume().is_err() {
                     warn!("error resuming libinput");
                 }
@@ -614,6 +623,20 @@ impl Tty {
                 // While the session was suspended, GPUs could have been added, so
                 // /dev/dri/by-path/... symlinks need to be re-resolved.
                 self.ignored_nodes = self.compute_ignored_nodes();
+
+                // lnome: a GPU that lost what it held while asleep (NVIDIA without saved video
+                // memory) would draw nothing from now on. Such devices are rebuilt: removed and
+                // added again, as if unplugged and plugged back in.
+                let reset_nodes = self.reset_render_nodes();
+                let lost: HashSet<DrmNode> = self
+                    .devices
+                    .iter()
+                    .filter(|(_, d)| d.render_node.is_some_and(|n| reset_nodes.contains(&n)))
+                    .map(|(node, _)| *node)
+                    .collect();
+                if !lost.is_empty() {
+                    crate::utils::wake_guard::rebuilding_gpu();
+                }
 
                 let mut device_list = self
                     .udev_dispatcher
@@ -628,6 +651,7 @@ impl Tty {
                     .filter(|node| {
                         !device_list.contains_key(&node.dev_id())
                             || self.ignored_nodes.contains(node)
+                            || lost.contains(node)
                     })
                     .copied()
                     .collect::<Vec<_>>();
@@ -638,13 +662,17 @@ impl Tty {
                     .filter(|node| {
                         device_list.contains_key(&node.dev_id())
                             && !self.ignored_nodes.contains(node)
+                            && !lost.contains(node)
                     })
                     .copied()
                     .collect::<Vec<_>>();
 
                 // Remove removed devices.
                 for node in removed_devices {
-                    device_list.remove(&node.dev_id());
+                    // Lost ones stay in the list, to be added again below.
+                    if !lost.contains(&node) {
+                        device_list.remove(&node.dev_id());
+                    }
                     self.device_removed(node.dev_id(), niri);
                 }
 
@@ -719,6 +747,16 @@ impl Tty {
                     }
                 }
 
+                if !lost.is_empty() {
+                    let rebuilt = self.reset_render_nodes().is_empty()
+                        && lost.iter().all(|node| self.devices.contains_key(node));
+                    if rebuilt {
+                        info!("rebuilt {} GPU device(s) after waking", lost.len());
+                    } else {
+                        crate::utils::wake_guard::give_up("couldn't rebuild the GPU after waking");
+                    }
+                }
+
                 if self.update_output_config_on_resume {
                     self.on_output_config_changed(niri);
                 }
@@ -731,6 +769,35 @@ impl Tty {
                 niri.queue_redraw_all();
             }
         }
+    }
+
+    /// The render nodes whose GPU context says it was reset (lost what it held), or can't be
+    /// used at all. Asked on wake; drivers that don't tell (no robustness) say "fine".
+    fn reset_render_nodes(&mut self) -> HashSet<DrmNode> {
+        let nodes: HashSet<DrmNode> = self.devices.values().filter_map(|d| d.render_node).collect();
+        let mut lost = HashSet::new();
+        for node in nodes {
+            let status = match self.gpu_manager.single_renderer(&node) {
+                Ok(mut renderer) => renderer.as_gles_renderer().with_context(|gl| unsafe { gpu_reset_status(gl) }),
+                Err(err) => {
+                    warn!("GPU {node}: no renderer after waking: {err}");
+                    lost.insert(node);
+                    continue;
+                }
+            };
+            match status {
+                Ok(0) => (),
+                Ok(status) => {
+                    warn!("GPU {node} lost what it held while asleep (reset status {status:#x}); rebuilding it");
+                    lost.insert(node);
+                }
+                Err(err) => {
+                    warn!("GPU {node} can't be used after waking ({err:?}); rebuilding it");
+                    lost.insert(node);
+                }
+            }
+        }
+        lost
     }
 
     fn device_added(
@@ -3598,4 +3665,26 @@ mod tests {
         }
         "#);
     }
+}
+
+/// glGetGraphicsResetStatus (OpenGL ES 3.2), or 0 (no reset) where there's no such call. A context
+/// that can't even say its version is as good as lost.
+unsafe fn gpu_reset_status(gl: &smithay::backend::renderer::gles::ffi::Gles2) -> u32 {
+    use smithay::backend::renderer::gles::ffi;
+    let version = gl.GetString(ffi::VERSION);
+    if version.is_null() {
+        return 0x8255; // GL_UNKNOWN_CONTEXT_RESET
+    }
+    let version = std::ffi::CStr::from_ptr(version as *const std::ffi::c_char).to_string_lossy();
+    let es32 = version
+        .strip_prefix("OpenGL ES ")
+        .and_then(|v| {
+            let mut it = v.split(|c: char| !c.is_ascii_digit());
+            Some((it.next()?.parse::<u32>().ok()?, it.next()?.parse::<u32>().ok()?))
+        })
+        .is_some_and(|v| v >= (3, 2));
+    if !es32 || !gl.GetGraphicsResetStatus.is_loaded() {
+        return 0;
+    }
+    gl.GetGraphicsResetStatus()
 }

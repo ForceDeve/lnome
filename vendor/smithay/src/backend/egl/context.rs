@@ -287,20 +287,52 @@ impl EGLContext {
             }
         }
 
+        // lnome: ask to be told when the GPU loses what it held (a GPU reset, or NVIDIA's
+        // proprietary driver waking from sleep without having saved video memory). Without this
+        // the context silently draws nothing from then on: a black screen. With it,
+        // glGetGraphicsResetStatus says so and the compositor can rebuild. Only where the driver
+        // offers it; LNOME_EGL_NO_ROBUSTNESS=1 turns it off.
+        let has = |name: &str| display.extensions().iter().any(|x| x == name);
+        let mut robust_attributes = Vec::new();
+        if has("EGL_EXT_create_context_robustness") && std::env::var_os("LNOME_EGL_NO_ROBUSTNESS").is_none() {
+            const RESET_NOTIFICATION_STRATEGY_EXT: i32 = 0x3138;
+            const LOSE_CONTEXT_ON_RESET_EXT: i32 = 0x31BF;
+            const GENERATE_RESET_ON_VIDEO_MEMORY_PURGE_NV: i32 = 0x334C;
+            robust_attributes.extend([RESET_NOTIFICATION_STRATEGY_EXT, LOSE_CONTEXT_ON_RESET_EXT]);
+            if has("EGL_NV_robustness_video_memory_purge") {
+                robust_attributes.extend([GENERATE_RESET_ON_VIDEO_MEMORY_PURGE_NV, ffi::egl::TRUE as i32]);
+            }
+        }
+        let plain_attributes = {
+            let mut a = context_attributes.clone();
+            a.push(ffi::egl::NONE as i32);
+            a
+        };
+        context_attributes.extend(robust_attributes.iter().copied());
         context_attributes.push(ffi::egl::NONE as i32);
 
+        let create = |attributes: &[i32]| {
+            wrap_egl_call_ptr(|| unsafe {
+                ffi::egl::CreateContext(
+                    **display.get_display_handle(),
+                    config_id,
+                    shared
+                        .map(|context| context.context)
+                        .unwrap_or(ffi::egl::NO_CONTEXT),
+                    attributes.as_ptr(),
+                )
+            })
+        };
+
         trace!("Creating EGL context...");
-        let context = wrap_egl_call_ptr(|| unsafe {
-            ffi::egl::CreateContext(
-                **display.get_display_handle(),
-                config_id,
-                shared
-                    .map(|context| context.context)
-                    .unwrap_or(ffi::egl::NO_CONTEXT),
-                context_attributes.as_ptr(),
-            )
-        })
-        .map_err(Error::CreationFailed)?;
+        let context = match create(&context_attributes) {
+            Ok(context) => context,
+            Err(err) if !robust_attributes.is_empty() => {
+                warn!(?err, "couldn't create a context that is told about GPU resets; making a plain one");
+                create(&plain_attributes).map_err(Error::CreationFailed)?
+            }
+            Err(err) => return Err(Error::CreationFailed(err)),
+        };
         span.record("ptr", context as usize);
 
         let context_priority = if has_context_priority {

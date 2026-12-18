@@ -9,6 +9,7 @@
 //   hang.c    — "… isn't responding"
 //   events.c  — Bluetooth and media, for lnome-shell's small pop-ups
 //   nmagent.c — NetworkManager's secret agent: Wi-Fi, work/school, mobile and VPN passwords
+//   reopen.c  — after the screen didn't come back from sleep: reopen the apps that were open
 //   popups.c  — lnome Settings → Pop-ups, lnome-shell's small pop-up, notifications
 //   ask.c     — the card that asks for a password
 //   ui.c      — the shared dialog card (lnome-common/dialog-style.h)
@@ -70,6 +71,9 @@ typedef void (*AskDone)(gboolean ok, const char *password, gboolean choice, gpoi
 Ask *ask_show(const AskSpec *spec, AskDone done, gpointer data);
 void ask_cancel(Ask *a); // without calling `done`
 void ask_demo(void);
+
+// ---- reopen.c ----
+void reopen_start(void);
 
 // ---- nmagent.c ----
 void nm_agent_start(void);
