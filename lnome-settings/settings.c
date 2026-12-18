@@ -381,7 +381,7 @@ static const Option OPTIONS[] = {
 	{"keyboard", "compose", OPT_CHOICE, "none", 0, 0, 0, "Compose key",
 	 "Press it, then two characters that make a third: e and ' for é", NULL, "Special keys", NULL,
 	 "none=None|ralt=Right Alt|rctrl=Right Ctrl|rwin=Right Super|menu=Menu"},
-	{"keyboard", "numlock", OPT_BOOL, "true", 0, 0, 0, "Num Lock on at login", NULL, NULL, "Special keys", NULL},
+	{"keyboard", "numlock", OPT_BOOL, "false", 0, 0, 0, "Num Lock on at login", NULL, NULL, "Special keys", NULL},
 	{"keyboard", "repeat-delay", OPT_INT, "600", 100, 2000, 50, "Repeat after", "How long a key is held before it repeats",
 	 "ms", "Holding a key", NULL},
 	{"keyboard", "repeat-rate", OPT_INT, "25", 1, 100, 1, "Repeat speed", NULL, "a second", "Holding a key", NULL},

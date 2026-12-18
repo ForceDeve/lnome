@@ -2467,9 +2467,6 @@ mod tests {
         +                layout: "ro,us,gb",
         +                variant: ",,pl",
 
-        -            numlock: false,
-        +            numlock: true,
-
         -            natural_scroll: false,
         +            natural_scroll: true,
 
