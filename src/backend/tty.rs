@@ -627,7 +627,14 @@ impl Tty {
                 // lnome: a GPU that lost what it held while asleep (NVIDIA without saved video
                 // memory) would draw nothing from now on. Such devices are rebuilt: removed and
                 // added again, as if unplugged and plugged back in.
-                let reset_nodes = self.reset_render_nodes();
+                let mut reset_nodes = self.reset_render_nodes();
+                // For trying the rebuild without sleeping: make this file, switch VT and back.
+                if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+                    if std::fs::remove_file(Path::new(&dir).join("lnome-test-gpu-rebuild")).is_ok() {
+                        warn!("rebuilding the GPU because a test asked for it");
+                        reset_nodes.extend(self.devices.values().filter_map(|d| d.render_node));
+                    }
+                }
                 let lost: HashSet<DrmNode> = self
                     .devices
                     .iter()
@@ -748,13 +755,7 @@ impl Tty {
                 }
 
                 if !lost.is_empty() {
-                    let rebuilt = self.reset_render_nodes().is_empty()
-                        && lost.iter().all(|node| self.devices.contains_key(node));
-                    if rebuilt {
-                        info!("rebuilt {} GPU device(s) after waking", lost.len());
-                    } else {
-                        crate::utils::wake_guard::give_up("couldn't rebuild the GPU after waking");
-                    }
+                    self.check_rebuilt_later(niri, lost, 1);
                 }
 
                 if self.update_output_config_on_resume {
@@ -769,6 +770,93 @@ impl Tty {
                 niri.queue_redraw_all();
             }
         }
+    }
+
+    /// Looks at rebuilt GPUs again in a moment, when the driver has finished waking.
+    ///
+    /// A reset report alone doesn't mean the rebuild failed: NVIDIA also reports a purge for mode
+    /// switches, and the rebuild does one. What counts is whether the GPU draws.
+    fn check_rebuilt_later(&mut self, niri: &mut Niri, nodes: HashSet<DrmNode>, attempt: u32) {
+        let delay = Duration::from_millis(500 * u64::from(attempt));
+        let res = niri.event_loop.insert_source(Timer::from_duration(delay), move |_, _, state| {
+            state.backend.tty().check_rebuilt(&mut state.niri, nodes.clone(), attempt);
+            TimeoutAction::Drop
+        });
+        if let Err(err) = res {
+            warn!("couldn't schedule the check of the rebuilt GPU: {err}");
+        }
+    }
+
+    fn check_rebuilt(&mut self, niri: &mut Niri, nodes: HashSet<DrmNode>, attempt: u32) {
+        const ATTEMPTS: u32 = 5;
+
+        // Asleep or on another VT again: the next activation looks for itself.
+        if !self.session.is_active() {
+            return;
+        }
+
+        let mut broken = HashSet::new();
+        for node in nodes {
+            let Some(render_node) = self.devices.get(&node).map(|d| d.render_node) else {
+                warn!("GPU {node} wasn't added again (attempt {attempt})");
+                broken.insert(node);
+                continue;
+            };
+            let Some(render_node) = render_node else {
+                warn!("GPU {node} has no renderer (attempt {attempt})");
+                broken.insert(node);
+                continue;
+            };
+            let res = match self.gpu_manager.single_renderer(&render_node) {
+                Ok(mut renderer) => renderer
+                    .as_gles_renderer()
+                    .with_context(|gl| unsafe { (gpu_reset_status(gl), gpu_draws(gl)) })
+                    .map_err(|err| format!("{err:?}")),
+                Err(err) => Err(format!("{err}")),
+            };
+            match res {
+                Ok((status, true)) => {
+                    info!("GPU {node} draws after the rebuild (attempt {attempt}, reset status {status:#x})");
+                }
+                res => {
+                    warn!("GPU {node} doesn't draw after the rebuild (attempt {attempt}): {res:?}");
+                    broken.insert(node);
+                }
+            }
+        }
+
+        if !broken.is_empty() {
+            if attempt >= ATTEMPTS {
+                crate::utils::wake_guard::give_up("couldn't rebuild the GPU after waking");
+            }
+
+            let mut paths = self
+                .udev_dispatcher
+                .as_source_ref()
+                .device_list()
+                .map(|(device_id, path)| (device_id, path.to_owned()))
+                .collect::<HashMap<_, _>>();
+            let mut order: Vec<_> = broken.iter().copied().collect();
+            order.sort_by_key(|node| *node != self.primary_node);
+            for node in &order {
+                if self.devices.contains_key(node) {
+                    self.device_removed(node.dev_id(), niri);
+                }
+            }
+            for node in &order {
+                let Some(path) = paths.remove(&node.dev_id()) else {
+                    continue;
+                };
+                if let Err(err) = self.device_added(node.dev_id(), &path, niri) {
+                    warn!("error adding device: {err:?}");
+                }
+            }
+            self.refresh_ipc_outputs(niri);
+            self.check_rebuilt_later(niri, broken, attempt + 1);
+        }
+
+        self.set_monitors_active(true);
+        niri.queue_redraw_all();
     }
 
     /// The render nodes whose GPU context says it was reset (lost what it held), or can't be
@@ -3687,4 +3775,37 @@ unsafe fn gpu_reset_status(gl: &smithay::backend::renderer::gles::ffi::Gles2) ->
         return 0;
     }
     gl.GetGraphicsResetStatus()
+}
+
+/// Whether the GPU really draws: clears a small texture to a colour and reads it back.
+unsafe fn gpu_draws(gl: &smithay::backend::renderer::gles::ffi::Gles2) -> bool {
+    use smithay::backend::renderer::gles::ffi;
+
+    let mut old_fbo = 0;
+    gl.GetIntegerv(ffi::FRAMEBUFFER_BINDING, &mut old_fbo);
+    let mut old_tex = 0;
+    gl.GetIntegerv(ffi::TEXTURE_BINDING_2D, &mut old_tex);
+    let scissor = gl.IsEnabled(ffi::SCISSOR_TEST) == ffi::TRUE;
+
+    let (mut tex, mut fbo) = (0, 0);
+    gl.GenTextures(1, &mut tex);
+    gl.BindTexture(ffi::TEXTURE_2D, tex);
+    gl.TexStorage2D(ffi::TEXTURE_2D, 1, ffi::RGBA8, 4, 4);
+    gl.GenFramebuffers(1, &mut fbo);
+    gl.BindFramebuffer(ffi::FRAMEBUFFER, fbo);
+    gl.FramebufferTexture2D(ffi::FRAMEBUFFER, ffi::COLOR_ATTACHMENT0, ffi::TEXTURE_2D, tex, 0);
+    gl.Disable(ffi::SCISSOR_TEST);
+    gl.ClearColor(1., 0., 1., 1.);
+    gl.Clear(ffi::COLOR_BUFFER_BIT);
+    let mut px = [0u8; 4];
+    gl.ReadPixels(1, 1, 1, 1, ffi::RGBA, ffi::UNSIGNED_BYTE, px.as_mut_ptr().cast());
+
+    gl.BindFramebuffer(ffi::FRAMEBUFFER, old_fbo as u32);
+    gl.BindTexture(ffi::TEXTURE_2D, old_tex as u32);
+    if scissor {
+        gl.Enable(ffi::SCISSOR_TEST);
+    }
+    gl.DeleteFramebuffers(1, &fbo);
+    gl.DeleteTextures(1, &tex);
+    px == [255, 0, 255, 255]
 }
