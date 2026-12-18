@@ -4316,7 +4316,7 @@ impl Niri {
         let config = self.config.borrow();
         self.layout.with_windows_mut(|mapped, _output| {
             mapped.update_tiled_state(config.prefer_no_csd);
-            mapped.set_title_bar_config(config.title_bar);
+            mapped.set_title_bar_config(&config.title_bar);
         });
         drop(config);
     }

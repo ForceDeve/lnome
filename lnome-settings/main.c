@@ -1618,7 +1618,23 @@ static void on_look_file(GFileMonitor *m, GFile *f, GFile *other, GFileMonitorEv
 		look_follow();
 }
 
+// niri's title bar goes by some settings of GTK's (settings_generate_kdl).
+static void on_title_bar_setting(GSettings *gs, const char *key, gpointer _) {
+	settings_write_kdl(app.kf, NULL);
+}
+
+static void title_bar_follow(const char *schema, const char *key) {
+	if (!gsettings_has(schema, key))
+		return;
+	GSettings *gs = g_settings_new(schema); // as long as the app
+	g_autofree char *signal = g_strconcat("changed::", key, NULL);
+	g_free(g_settings_get_string(gs, key)); // it only says "changed" of keys that were read
+	g_signal_connect(gs, signal, G_CALLBACK(on_title_bar_setting), NULL);
+}
+
 static void look_start(void) {
+	title_bar_follow("org.gnome.desktop.wm.preferences", "button-layout");
+	title_bar_follow("org.gnome.desktop.interface", "font-name");
 	const char *display = g_getenv("WAYLAND_DISPLAY");
 	g_autofree char *base = g_path_get_basename(display && *display ? display : "wayland-0");
 	g_autofree char *name = g_strdup_printf("lnome-night-%s", base);

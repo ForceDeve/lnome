@@ -38,22 +38,48 @@ impl Default for Cursor {
     }
 }
 
-/// lnome: `title-bar { background "#fafafb"; foreground "#2e2e33"; }`: the colours of the title bar
-/// niri draws for programs that can't draw their own (src/ui/title_bar.rs). lnome Settings writes the
-/// theme's.
-#[derive(knuffel::Decode, Debug, Clone, Copy, PartialEq)]
+/// lnome: how the title bar looks that niri draws for programs that can't draw their own
+/// (src/ui/title_bar.rs). lnome Settings writes what the theme and the system's settings say, so it
+/// looks like lnome's own windows.
+#[derive(knuffel::Decode, Debug, Clone, PartialEq)]
 pub struct TitleBar {
     #[knuffel(child, default = Self::default().background)]
     pub background: Color,
     #[knuffel(child, default = Self::default().foreground)]
     pub foreground: Color,
+    /// Of the buttons, and the line under the bar.
+    #[knuffel(child, default = Self::default().border)]
+    pub border: Color,
+    #[knuffel(child, default = Self::default().button)]
+    pub button: Color,
+    #[knuffel(child, default = Self::default().button_hover)]
+    pub button_hover: Color,
+    #[knuffel(child, default = Self::default().button_pressed)]
+    pub button_pressed: Color,
+    #[knuffel(child, unwrap(argument), default = Self::default().button_radius)]
+    pub button_radius: FloatOrInt<0, 64>,
+    /// Like GTK's `button-layout`: `left:right`, of `minimize`, `maximize`, `close`.
+    #[knuffel(child, unwrap(argument), default = Self::default().layout)]
+    pub layout: String,
+    /// A Pango font; the title is bold.
+    #[knuffel(child, unwrap(argument), default = Self::default().font)]
+    pub font: String,
 }
 
 impl Default for TitleBar {
     fn default() -> Self {
+        // The theme "gnomelike".
+        let rgb = |r, g, b| Color::from_rgba8_unpremul(r, g, b, 255);
         Self {
-            background: Color::from_rgba8_unpremul(38, 38, 44, 255),
-            foreground: Color::from_rgba8_unpremul(240, 240, 245, 255),
+            background: rgb(38, 38, 44),
+            foreground: rgb(240, 240, 245),
+            border: Color::from_rgba8_unpremul(240, 240, 245, 31),
+            button: rgb(52, 52, 58),
+            button_hover: rgb(64, 64, 70),
+            button_pressed: rgb(82, 82, 88),
+            button_radius: FloatOrInt(8.),
+            layout: String::from(":minimize,maximize,close"),
+            font: String::from("sans 11"),
         }
     }
 }

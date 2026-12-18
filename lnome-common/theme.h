@@ -234,6 +234,21 @@ static inline GPtrArray *lnome_theme_list(void) {
 	return out;
 }
 
+// The corners of buttons and lists.
+static inline int lnome_theme_radius(const LnomeTheme *t) {
+	return t->radius >= 0 ? t->radius : 8;
+}
+
+// How see-through the text colour is as a button's or a header bar's border.
+#define LNOME_BORDER_ALPHA 0.12
+
+// A button's colours: as it is (lists and entries, too), hovered, pressed (troughs, too).
+static inline void lnome_theme_button(const LnomeTheme *t, guint8 normal[3], guint8 hover[3], guint8 pressed[3]) {
+	lnome_theme_mix(t->bg, t->fg, 0.07, normal);
+	lnome_theme_mix(t->bg, t->fg, 0.13, hover);
+	lnome_theme_mix(t->bg, t->fg, 0.22, pressed);
+}
+
 // @define-color lnome_bg / lnome_fg / lnome_panel / lnome_accent / lnome_on_accent / lnome_red.
 static inline char *lnome_theme_defines(const LnomeTheme *t) {
 	char bg[8], fg[8], panel[8], acc[8], red[8];
@@ -294,16 +309,15 @@ static inline char *lnome_theme_gtk_css(const LnomeTheme *t) {
 	lnome_theme_hex(t->panel, p);
 	lnome_theme_hex(t->accent, a);
 	lnome_theme_hex(t->red, r);
-	lnome_theme_mix(t->bg, t->fg, 0.07, m);   // lists, entries, buttons
-	lnome_theme_hex(m, b1);
-	lnome_theme_mix(t->bg, t->fg, 0.13, m);   // hovered
-	lnome_theme_hex(m, b2);
-	lnome_theme_mix(t->bg, t->fg, 0.22, m);   // pressed, troughs
-	lnome_theme_hex(m, b3);
+	guint8 btn[3][3];
+	lnome_theme_button(t, btn[0], btn[1], btn[2]);
+	lnome_theme_hex(btn[0], b1);
+	lnome_theme_hex(btn[1], b2);
+	lnome_theme_hex(btn[2], b3);
 	lnome_theme_mix(t->accent, BLACK, t->dark ? 0.35 : 0.0, m);
 	lnome_theme_hex(m, sel);
 	const char *af = lnome_theme_luminance(t->accent) > 0.62 ? "#1e1e1e" : "#ffffff";
-	int rad = t->radius >= 0 ? t->radius : 8;
+	int rad = lnome_theme_radius(t);
 	GString *s = g_string_new(NULL);
 	g_autofree char *defs = lnome_theme_defines(t);
 	g_string_append(s, defs);

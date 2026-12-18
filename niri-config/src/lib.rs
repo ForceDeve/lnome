@@ -1522,6 +1522,35 @@ mod tests {
                     b: 0.9607843,
                     a: 1.0,
                 },
+                border: Color {
+                    r: 0.9411765,
+                    g: 0.9411765,
+                    b: 0.9607843,
+                    a: 0.12156863,
+                },
+                button: Color {
+                    r: 0.20392157,
+                    g: 0.20392157,
+                    b: 0.22745098,
+                    a: 1.0,
+                },
+                button_hover: Color {
+                    r: 0.2509804,
+                    g: 0.2509804,
+                    b: 0.27450982,
+                    a: 1.0,
+                },
+                button_pressed: Color {
+                    r: 0.32156864,
+                    g: 0.32156864,
+                    b: 0.34509805,
+                    a: 1.0,
+                },
+                button_radius: FloatOrInt(
+                    8.0,
+                ),
+                layout: ":minimize,maximize,close",
+                font: "sans 11",
             },
             screenshot_path: ScreenshotPath(
                 Some(

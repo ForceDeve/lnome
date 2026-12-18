@@ -210,6 +210,9 @@ keys and reloads on change (`lnome-shell/src/settings.rs`). Runs resident (`--se
 - [r] Startup apps (GNOME hides this in Tweaks)
   - *Status 2026-12-11: Startup Apps page (lnome only).*
 - [ ] Window buttons (min/max/close) layout, focus mode (click/hover) (title bar double-click works)
+  - *Status 2026-12-19:* niri draws a title bar for programs that can't (Spotify and other CEF ones, `src/ui/title_bar.rs`);
+    its look comes from the theme, its buttons from GNOME's `button-layout`, like GTK's. **The OS must change that key's
+    default** (`appmenu:close`: only a close button) with a gschema override. To do: a Settings row for the layout.
 
 ---
 

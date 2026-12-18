@@ -96,9 +96,6 @@ pub struct Mapped {
     /// lnome: the title bar niri draws for it, for programs that can't (see `bar()`).
     title_bar: Option<TitleBar>,
 
-    /// The title bar's colours.
-    title_bar_config: niri_config::TitleBar,
-
     /// Whether the window was last told that it's active.
     is_activated: bool,
 
@@ -295,8 +292,7 @@ impl Mapped {
             .unwrap_or(false);
         let mut rv = Self {
             window,
-            title_bar: is_cef.then(TitleBar::default),
-            title_bar_config: config.title_bar,
+            title_bar: is_cef.then(|| TitleBar::new(config.title_bar.clone())),
             is_activated: false,
             id: MappedId::next(),
             credentials,
@@ -371,8 +367,10 @@ impl Mapped {
         self.title_bar.as_ref()
     }
 
-    pub fn set_title_bar_config(&mut self, config: niri_config::TitleBar) {
-        self.title_bar_config = config;
+    pub fn set_title_bar_config(&mut self, config: &niri_config::TitleBar) {
+        if let Some(bar) = &mut self.title_bar {
+            bar.set_config(config);
+        }
     }
 
     fn title_bar_texture(
@@ -397,8 +395,6 @@ impl Mapped {
             } else {
                 0.
             },
-            background: self.title_bar_config.background,
-            foreground: self.title_bar_config.foreground,
         };
         bar.texture(renderer, scale, look)
     }
@@ -748,7 +744,8 @@ impl LayoutElement for Mapped {
     }
 
     fn frame_part(&self, point: Point<f64, Logical>, gap: f64) -> Option<FramePart> {
-        if self.title_bar.is_none() || self.bar() == 0 {
+        let bar = self.title_bar.as_ref()?;
+        if self.bar() == 0 {
             return None;
         }
         let (min, max) = (self.min_size(), self.max_size());
@@ -759,7 +756,7 @@ impl LayoutElement for Mapped {
         } else {
             f64::min(gap, 10.)
         };
-        title_bar::part_at(point, self.size().to_f64(), margin)
+        bar.part_at(point, self.size().to_f64(), margin)
     }
 
     fn render_normal<R: NiriRenderer>(
