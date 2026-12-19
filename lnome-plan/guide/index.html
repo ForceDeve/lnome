@@ -1286,51 +1286,41 @@ return mix(bg, fg, cov);</script></div>
 </section>
 
 <section class="pg" id="wp-gen" data-t="Generated scenes" data-up="wallpaper">
-  <h1>Normal and Dithered scenes are computed by niri's shader for every pixel, every frame. ASCII scenes now go another way.</h1>
-  <p class="lede">For the seven scenes in Normal and Dithered, the wallpaper only sends the current time (and, for the black hole, a map traced once), and niri's shader works out each pixel's colour. ASCII scenes switched to <a href="#wp-text">text mode</a> on 2026-12-13. This page describes the per-pixel path. It still runs ASCII when the wallpaper can't get a GPU context of its own.</p>
-  <figure><div class="gwrap" data-g="wp-gen"></div><figcaption>Lighter boxes run in niri. The "2,073,600 px" edge is the expensive one: the whole screen, every frame, while visible. The dashed branch at the bottom left is text mode.</figcaption></figure>
-  <div class="code-src" data-lang="rust" data-src="src/render_helpers/scaled_surface.rs — damage_since() for generated">
-<script type="text/plain">if self.generated.is_some() {
-    // A new time (or map): every pixel of the picture moves.
-    if damage.is_empty() {
-        return damage;
-    }
-    return DamageSet::from_slice(&[Rectangle::from_size(self.inner.geometry(scale).size)]);
+  <h1>niri moves the generated scenes by itself; the wallpaper program sleeps</h1>
+  <p class="lede">For the seven scenes the wallpaper sends one small picture with the settings in its first row: which scene, the time it starts at and the frames a second. From then on niri keeps the clock, and lnome-wallpaper does nothing until a setting changes. (Since 2026-12-19. Before, it woke up for every frame just to send the time.)</p>
+  <figure><div class="gwrap" data-g="wp-gen"></div><figcaption>Lighter boxes run in niri. The left column happens once; the rest is one frame.</figcaption></figure>
+  <div class="code-src" data-lang="rust" data-src="src/render_helpers/gen_cells.rs — frame()">
+<script type="text/plain">/// Any other redraw carries the wallpaper's next frame along once this much of its time is over.
+const RIDE: f32 = 0.85;
+/// While other programs redraw the screen anyway, how long the wallpaper waits for one of those
+/// redraws before it asks for its own, in frames.
+const PATIENCE: f32 = 1.35;
+...
+if c.visible && now - c.drawn_at >= frame.mul_f32(RIDE) {
+    let ms = (now - c.since).as_millis() as u32;
+    c.time_ms = c.header[2].wrapping_add(ms) & 0xffffff;
+    c.drawn_at = now;
+    c.serial.increment();   // what tells niri the picture changed
 }</script></div>
   <ol class="notes">
-    <li>Every commit (one per tick: 30 a second, 24 in Power Saver) damages the whole screen. niri must then repaint the whole output, including re-blending every window on top of the wallpaper.</li>
-    <li>That is true for Normal, Dithered and ASCII scenes alike. The style changes what the shader does per pixel, not how many pixels it does.</li>
+    <li><b>Sharing frames.</b> A new wallpaper frame means repainting the whole screen. If a terminal is drawing ten times a second anyway, the wallpaper joins those redraws instead of adding its own. Its rate then bends a little (about 9 to 14 a second at a setting of 12), but the time it shows is always the real one, so it never speeds up or slows down.</li>
+    <li><b>Alone</b>, a timer asks for the next redraw (<code>schedule_wallpaper</code>).</li>
+    <li><b>Covered</b> by windows or with the screen off there's no timer at all, until something uncovers it.</li>
+    <li><b>ASCII and Dithered</b> work the scene out once per character or block, into a small texture. Other redraws in between only look it up. Normal works out every pixel.</li>
+    <li><b>The black hole's map</b> (where each light ray ends) is traced once on a worker thread. For ASCII it has one entry per character: 0.17 MB at 384 × 108 instead of 8.3 MB, held several times over.</li>
   </ol>
-  <div class="code-src" data-lang="text" data-src="scaled_surface.frag — generated(), the ASCII part">
-<script type="text/plain">// The picture is worked out once per character or dithered pixel (at its centre), never per
-// screen pixel: the text-mode trick, on the GPU.
-vec2 c = floor(pp / g4.xy);                 // which character cell
-at = g4.zw + (c + 0.5) * g4.xy;             // its centre
-vec3 col = generate(at);                    // the whole scene maths, for this pixel
-...
-float gi = min(floor(pow(luma3(col), 0.55) * g3.w), g3.w - 1.0);
-float cov = texel(vec2(gi * g4.x + ip.x, 1.0 + grid.y + ip.y)).r;</script></div>
+  <h3>Not checking what can't have changed</h3>
+  <div class="code-src" data-lang="rust" data-src="src/niri.rs — needs_refresh()">
+<script type="text/plain">if all > 0 && all == quiet && !due && !old {
+    return false;
+}</script></div>
   <ol class="notes">
-    <li><b>The comment is wrong about the cost.</b> A fragment shader runs once per screen pixel, and pixels can't share results. All 50 pixels of a 5×10 character call <code>generate(at)</code> with the same <code>at</code> and each computes the same answer again.</li>
-    <li>So on this path ASCII does the full scene maths for every pixel, like Normal does, <i>plus</i> a <code>pow</code>, a brightness calculation and a font read. It looks coarse but costs slightly more than Normal. That's why <a href="#wp-text">text mode</a> exists.</li>
-    <li>The same is still true of Dithered with a big pixel size: coarse to look at, full cost. Making it cheaper is still on the to-do list (<a href="#wp-cost">What each path costs</a>).</li>
-    <li>For the black hole, <code>generate()</code> = 1 map read + 2 × <code>disk_tex</code> (10 value-noise samples, 40 hash calls) + 3 <code>pow</code> + 1 <code>exp</code> per disk pixel. At 1920×1080 × 24 fps that is ~50 million evaluations a second. The 41,472 characters would need ~1 million.</li>
+    <li>After every event niri goes through about 25 checks: focus, windows, what's under the pointer, workspaces and more. The wallpaper's timer and the screen's refresh signal can't change any of those, so they say so (<code>quiet_event</code>).</li>
+    <li>It's safe the other way round: the event loop (<code>vendor/calloop</code>, one counter added) counts everything that ran, and a source that didn't say it was quiet always gets the checks. They also run after every animation, while locked, and at least once a second while anything happens.</li>
   </ol>
-  <h3>What the wallpaper does per tick</h3>
-  <div class="code-src" data-lang="c" data-src="lnome-wallpaper/main.c — draw_generated_gpu()">
-<script type="text/plain">uint32_t ms = (uint32_t)((g_get_monotonic_time() - W.gen_t0) / 1000) & 0xffffff;
-uint64_t layout = (uint64_t)W.bh_gen << 32 | 3;
-gboolean full = b->layout != layout;
-if (full) {
-	// map (black hole: where each pixel's light ray ends), font, palette: once
-}
-// every tick: header row 0 = magic, program, time, parameters → commit</script></div>
-  <ol class="notes">
-    <li>The CPU side is tiny: fill one header row and commit. lnome-wallpaper measured 0.7% CPU.</li>
-    <li>The black hole map is traced once on a worker thread (<code>blackhole.c</code>, real light bending) and sent once.</li>
-    <li>On compositors without lnome's protocol, only the black hole works (<code>draw_generated_cpu</code> shades every pixel on the CPU). The other scenes show a plain colour there.</li>
-  </ol>
-  <div class="where">main.c: draw_generated_gpu() L768, gen_header() L719 (the numbers, shared with text mode), gen_text() L836 (which path) · blackhole.c · frag: generated(), gen_black_hole(), disk_tex(), nearest()</div>
+  <div class="lever"><b>Levers here</b>Frames a second (<code>ascii-fps</code>, <code>fps</code>), columns, and how far the rate may bend to share frames (<code>RIDE</code>, <code>PATIENCE</code>).</div>
+  <div class="lever warn"><b>Keep in step</b>The header is described in <code>resources/lnome-wallpaper-v1.xml</code> (version 4) and written by <code>gen_header()</code>. An older niri or wallpaper still works with a newer other half: the wallpaper then ticks itself, as before.</div>
+  <div class="where">gen_cells.rs: frame() L71, next_frame() L132, prepare() L320 · niri.rs: needs_refresh() L4226, schedule_wallpaper() L4244 · main.c: gen_clock() L708, gen_header() L738, draw_generated_gpu() L787, bh_grid_for() L1666</div>
   <div class="kids"><a href="#wp-text">Text mode ›</a></div>
 </section>
 
@@ -2319,11 +2309,11 @@ e:[["t","vp"],["vp","af"],["af","ak"],["ak","dd","keys"],["dd","dm"],["dm","cm"]
 ["f",20,210,960,"rows after the grid — the font","glyph coverage in red, glyphs side by side (10 × 5 px for classic)"]],
 e:[["h","g","then"],["g","f","then"]]},
 
-"wp-gen":{w:1000,h:560,n:[
-["tk",20,30,200,"tick timer","fps_now(30): 30, 24 Saver"],["tx",20,450,220,"ASCII: text mode","once per character,|in the wallpaper","wp-text","core"],["dg",270,30,220,"draw_generated_gpu()","header row: time, params"],["bh",270,150,220,"blackhole.c","map traced once,|worker thread","","file"],["cm",560,30,200,"commit()","~1 row changed"],
-["ds",800,30,180,"damage_since()","whole screen, always","","ext"],["rp",800,150,180,"niri repaints output","+ every window on top","","ext"],
-["ge",820,290,160,"generated()","per screen pixel","","ext"],["sc",560,290,190,"generate(at)","full scene maths,|same for 50 px/char","","ext"],["gl",270,290,220,"ASCII: pow + glyph","1 font read","","ext"]],
-e:[["tk","dg"],["bh","dg","once","d"],["dg","cm"],["cm","ds"],["ds","rp","2,073,600 px"],["rp","ge"],["ge","sc","each pixel"],["sc","gl","ascii"],["tk","tx","style=ascii","d"]]},
+"wp-gen":{w:1000,h:500,n:[
+["bh",20,30,200,"blackhole.c","map traced once,|worker thread","","file"],["dg",20,170,200,"draw_generated_gpu()","settings, start time,|frames a second","","core"],["zz",20,320,200,"asleep","until a setting changes"],
+["ot",290,30,200,"another program draws","its redraw is shared","","ext"],["ti",290,320,200,"schedule_wallpaper()","timer, if nobody|else redraws","","ext"],["rd",290,170,200,"niri redraws","","","ext"],
+["fr",560,170,180,"frame()","time for the next one?","","ext"],["pr",800,170,180,"prepare()","scene once per|character or block","","ext"],["sc",800,320,180,"screen","looks characters up,|windows on top","","ext"]],
+e:[["bh","dg","once","d"],["dg","zz"],["dg","rd","once"],["ot","rd"],["ti","rd"],["rd","fr"],["fr","pr","yes"],["pr","sc"]]},
 
 "wp-text":{w:1000,h:540,n:[
 ["fr",20,30,210,"scaled_surface.frag","the 7 scenes, once","comp-wallpaper-gpu","file"],["cm",290,30,210,"scene-glsl.cmake","cuts them out,|at build time","","file"],["hd",560,30,210,"gen_header()","time + parameters,|same as niri's"],

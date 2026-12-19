@@ -303,7 +303,9 @@ static struct {
 	// Generated (black hole): where each pixel's light ray ends, traced once in a thread.
 	uint32_t *bh_map;
 	int bh_w, bh_h;
-	BhParams bh_params; // what bh_map was traced with
+	BhParams bh_params; // what bh_map was traced with: the camera, the screen, the characters
+	int bh_pw, bh_ph;
+	BhGrid bh_grid;
 	guint bh_gen;       // bumped on every reload: a trace that finishes late is dropped
 	char *hands_key, *hands_want; // what the hands' map has behind them: the one in bh_map, the one asked for
 	int hands_pw, hands_ph;       // that picture's size, 0 = none
@@ -424,6 +426,9 @@ static gboolean on_tick(gpointer data);
 static gboolean gen_ready(void);
 static gboolean gen_text(void);
 static int gen_fps(void);
+static guint gen_tick_ms(void);
+static gboolean gen_clock(void);
+static void draw_dirty(void);
 
 static void frame_done(void *data, struct wl_callback *cb, uint32_t t) {
 	Output *o = data;
@@ -439,8 +444,10 @@ static void frame_done(void *data, struct wl_callback *cb, uint32_t t) {
 				W.tick = g_idle_add(on_tick, NULL);
 		}
 		if (W.cfg.generated && gen_ready() && !W.tick && !W.on_battery)
-			W.tick = g_timeout_add(MAX(1000 / gen_fps(), 4), on_tick, NULL);
+			W.tick = g_timeout_add(gen_tick_ms(), on_tick, NULL);
 	}
+	if (o->dirty && W.cfg.generated && gen_clock())
+		draw_dirty(); // changed while the last picture wasn't on screen yet
 }
 static const struct wl_callback_listener frame_listener = {frame_done};
 
@@ -689,11 +696,21 @@ static long draw_text_cells(Output *o, const uint32_t *keys, int gw, int gh, int
 }
 
 #define GEN_MAGIC 0x4c4e47
-#define GEN_HEADER 28
+#define GEN_HEADER 29
 #define GEN_PALETTE_AT 32
 
 static gboolean gen_on_gpu(void) {
 	return W.lw && W.lw_version >= 2;
+}
+static gboolean gen_text(void);
+static int gen_fps(void);
+// niri moves the scene's time on by itself (version 4): nothing for us to do between changes.
+static gboolean gen_clock(void) {
+	return W.lw && W.lw_version >= 4 && !gen_text();
+}
+// What it's told: frames a second, 0 = hold still.
+static uint32_t gen_clock_fps(void) {
+	return gen_clock() && !W.on_battery && !W.held_until ? (uint32_t)CLAMP(gen_fps(), 1, 240) : 0;
 }
 
 // Ready to draw: the black hole once its map is traced, the hands once they're read; the others straight away.
@@ -744,7 +761,7 @@ static void gen_header(uint32_t vals[GEN_HEADER], int pw, int ph, int npal, int 
 		(uint32_t)(W.cfg.gen_scale * 10), W.cfg.gen_drift ? 6u : 0u,
 		ascii ? 2u : dither ? 1u : 0u, (uint32_t)MAX(W.cfg.pixel_size, 1), matrix, (uint32_t)npal, (uint32_t)nglyph,
 		(uint32_t)cw, (uint32_t)ch, (uint32_t)ox & 0xffffff, (uint32_t)oy & 0xffffff, (uint32_t)cols, (uint32_t)rows,
-		flags, mono, W.pal ? (uint32_t)CLAMP(palette_spread(W.pal), 0, 255) : 0};
+		flags, mono, W.pal ? (uint32_t)CLAMP(palette_spread(W.pal), 0, 255) : 0, gen_clock_fps()};
 	if (W.cfg.gen_program == MEADOW) {
 		v[5] = (uint32_t)lround(meadow_hour() * 1000);
 		v[6] = (uint32_t)W.cfg.meadow_wind * 10;
@@ -806,6 +823,7 @@ static gboolean draw_generated_gpu(Output *o, int pw, int ph) {
 		b->layout = layout;
 	}
 	hdr[2] = vals[2] | 0xff000000;
+	hdr[28] = vals[28] | 0xff000000;
 	if (W.cfg.gen_program == MEADOW)
 		hdr[5] = vals[5] | 0xff000000;
 	if (!full)
@@ -852,6 +870,15 @@ static int gen_fps(void) {
 	if (gen_text() || (W.cfg.style == STYLE_ASCII && W.ascii && niri_cells()))
 		return W.slow ? MIN(W.cfg.ascii_fps, SAVER_FPS) : W.cfg.ascii_fps;
 	return fps_now(30);
+}
+
+// How often we draw a generated scene ourselves, in ms. When niri moves it, only the meadow's hour
+// is left to tell.
+static guint gen_tick_ms(void) {
+	return gen_clock() ? 30 * 1000 : (guint)MAX(1000 / gen_fps(), 4);
+}
+static gboolean gen_ticks(void) {
+	return gen_clock() ? W.cfg.gen_program == MEADOW && W.cfg.meadow_clock : gen_on_gpu() || gen_text();
 }
 
 static gboolean draw_generated_text(Output *o, int pw, int ph) {
@@ -1064,7 +1091,7 @@ out:
 }
 
 static void draw_dirty(void) {
-	if (W.held_until)
+	if (W.held_until && !(W.cfg.generated && gen_clock()))
 		return; // held still (SIGUSR2): drawn when it ends
 	for (GList *l = W.outputs; l; l = l->next) {
 		Output *o = l->data;
@@ -1301,7 +1328,7 @@ static gboolean on_tick(gpointer _) {
 			if (o->configured && (!o->frame_cb || now - o->frame_req < G_USEC_PER_SEC))
 				waiting = FALSE;
 		}
-		if (waiting) {
+		if (waiting && !gen_clock()) {
 			W.hidden = TRUE;
 			W.tick = 0;
 			return G_SOURCE_REMOVE;
@@ -1313,7 +1340,7 @@ static gboolean on_tick(gpointer _) {
 				o->dirty = TRUE;
 		}
 		draw_dirty();
-		if (!gen_on_gpu() && !gen_text()) {
+		if (!gen_ticks()) {
 			W.tick = 0;
 			return G_SOURCE_REMOVE;
 		}
@@ -1622,15 +1649,40 @@ typedef struct {
 	guint gen;
 	int w, h;
 	BhParams params;
+	BhGrid grid; // ASCII drawn by niri: one ray per character; all 0 = one per pixel
 	uint32_t *map;
 	gint64 started;
 } BhTrace;
 
+static int bh_map_w(const BhTrace *t) {
+	return t->grid.cols > 0 ? t->grid.cols : t->w;
+}
+static int bh_map_h(const BhTrace *t) {
+	return t->grid.cols > 0 ? t->grid.rows : t->h;
+}
+
+// The characters a black hole on this screen needs rays for. Several screens share the map, so
+// only if they're all the same size.
+static BhGrid bh_grid_for(int pw, int ph) {
+	BhGrid g = {0};
+	if (!(W.cfg.style == STYLE_ASCII && W.ascii && gen_clock()))
+		return g;
+	for (GList *l = W.outputs; l; l = l->next) {
+		int w, h;
+		phys_size(l->data, &w, &h);
+		if (((Output *)l->data)->configured && (w != pw || h != ph))
+			return g;
+	}
+	g.cw = ascii_cell_w(W.ascii), g.ch = ascii_cell_h(W.ascii);
+	gen_layout(pw, ph, &g.cols, &g.rows, &g.ox, &g.oy);
+	return g;
+}
+
 static void gen_go(void) {
 	mark_all_dirty();
 	draw_dirty();
-	if (!W.tick && !W.on_battery && (gen_on_gpu() || gen_text())) {
-		W.tick = g_timeout_add(MAX(1000 / gen_fps(), 4), on_tick, NULL);
+	if (!W.tick && !W.on_battery && gen_ticks()) {
+		W.tick = g_timeout_add(gen_tick_ms(), on_tick, NULL);
 	}
 }
 
@@ -1638,7 +1690,8 @@ static gboolean bh_traced(gpointer data) {
 	BhTrace *t = data;
 	if (t->gen == W.bh_gen && W.cfg.gen_program == 1) {
 		g_free(W.bh_map);
-		W.bh_map = t->map, W.bh_w = t->w, W.bh_h = t->h, W.bh_params = t->params;
+		W.bh_map = t->map, W.bh_w = bh_map_w(t), W.bh_h = bh_map_h(t), W.bh_params = t->params;
+		W.bh_pw = t->w, W.bh_ph = t->h, W.bh_grid = t->grid;
 		t->map = NULL;
 		W.bh_waiting = FALSE;
 		if (W.debug)
@@ -1657,6 +1710,7 @@ typedef struct {
 	char magic[8];
 	int32_t w, h;
 	BhParams params;
+	BhGrid grid;
 } BhSaved;
 
 static char *bh_saved_path(void) {
@@ -1666,18 +1720,19 @@ static char *bh_saved_path(void) {
 static uint32_t *bh_load(const BhTrace *t) {
 	g_autofree char *path = bh_saved_path(), *data = NULL;
 	gsize len = 0;
-	BhSaved want = {"lnbh1", t->w, t->h, t->params};
-	if (!g_file_get_contents(path, &data, &len, NULL) || len != sizeof want + (gsize)t->w * t->h * 4 ||
+	BhSaved want = {"lnbh2", t->w, t->h, t->params, t->grid};
+	gsize n = (gsize)bh_map_w(t) * bh_map_h(t) * 4;
+	if (!g_file_get_contents(path, &data, &len, NULL) || len != sizeof want + n ||
 		memcmp(data, &want, sizeof want))
 		return NULL;
-	return g_memdup2(data + sizeof want, (gsize)t->w * t->h * 4);
+	return g_memdup2(data + sizeof want, n);
 }
 
 static void bh_save(const BhTrace *t) {
 	g_autofree char *path = bh_saved_path(), *dir = g_path_get_dirname(path);
-	gsize n = (gsize)t->w * t->h * 4;
+	gsize n = (gsize)bh_map_w(t) * bh_map_h(t) * 4;
 	g_autofree char *data = g_malloc(sizeof(BhSaved) + n);
-	BhSaved head = {"lnbh1", t->w, t->h, t->params};
+	BhSaved head = {"lnbh2", t->w, t->h, t->params, t->grid};
 	memcpy(data, &head, sizeof head);
 	memcpy(data + sizeof head, t->map, n);
 	g_mkdir_with_parents(dir, 0700);
@@ -1688,7 +1743,7 @@ static gpointer bh_thread(gpointer data) {
 	BhTrace *t = data;
 	t->map = bh_load(t);
 	if (!t->map) {
-		t->map = bh_trace(t->w, t->h, &t->params);
+		t->map = bh_trace(t->w, t->h, &t->params, &t->grid);
 		bh_save(t);
 	}
 	g_idle_add(bh_traced, t);
@@ -1902,13 +1957,15 @@ static void start_generated(Output *p) {
 		return;
 	}
 	BhParams bp = {W.cfg.bh_size / 100.0, W.cfg.bh_x / 100.0, W.cfg.bh_y / 100.0, W.cfg.bh_tilt, W.cfg.gen_stars / 100.0};
-	if (W.bh_map && W.bh_w == pw && W.bh_h == ph && !memcmp(&bp, &W.bh_params, sizeof bp)) {
+	BhGrid grid = bh_grid_for(pw, ph);
+	if (W.bh_map && W.bh_pw == pw && W.bh_ph == ph && !memcmp(&bp, &W.bh_params, sizeof bp) &&
+	    !memcmp(&grid, &W.bh_grid, sizeof grid)) {
 		gen_go(); // same screen and camera: keep the map
 		return;
 	}
 	g_clear_pointer(&W.bh_map, g_free);
 	BhTrace *t = g_new0(BhTrace, 1);
-	t->gen = W.bh_gen, t->w = pw, t->h = ph, t->params = bp, t->started = g_get_monotonic_time();
+	t->gen = W.bh_gen, t->w = pw, t->h = ph, t->params = bp, t->grid = grid, t->started = g_get_monotonic_time();
 	g_thread_unref(g_thread_new("lnome-bh-trace", bh_thread, t));
 	// First time: nothing meanwhile (draw_output), for 3 s at most; afterwards black.
 	if (!W.bh_started) {
@@ -2224,7 +2281,7 @@ static void registry_global(void *data, struct wl_registry *r, uint32_t name, co
 	} else if (!strcmp(iface, wp_viewporter_interface.name)) {
 		W.viewporter = wl_registry_bind(r, name, &wp_viewporter_interface, 1);
 	} else if (!strcmp(iface, lnome_wallpaper_v1_interface.name) && !g_getenv("LNOME_WALLPAPER_NO_GPU")) {
-		W.lw_version = MIN(version, 3u);
+		W.lw_version = MIN(version, 4u);
 		W.lw = wl_registry_bind(r, name, &lnome_wallpaper_v1_interface, W.lw_version);
 	} else if (!strcmp(iface, wl_output_interface.name)) {
 		Output *o = g_new0(Output, 1);
@@ -2406,7 +2463,7 @@ static gboolean on_stats(gpointer _) {
 	double secs = W.stats_at ? (now - W.stats_at) / 1e6 : 1.0;
 	W.stats_at = now;
 	double gpu_ms = gen_text() ? gpu_cells_take_gpu_ms(W.cells) : -1;
-	double fps = W.st_commits / MAX(secs, 0.001);
+	double fps = W.cfg.generated && gen_clock() ? gen_clock_fps() : W.st_commits / MAX(secs, 0.001);
 	double cpu_ms = W.st_frames ? W.st_render_us / 1000.0 / W.st_frames : 0.0;
 	double damage = W.st_screen_px ? 100.0 * W.st_damage_px / W.st_screen_px : 0.0;
 	long cells = W.st_frames ? W.st_cells / W.st_frames : 0;
@@ -2451,12 +2508,18 @@ static gboolean on_report(gpointer _) {
 	return G_SOURCE_CONTINUE;
 }
 
+static void hold_redraw(void) {
+	if (W.cfg.generated && gen_clock()) // niri has to be told
+		mark_all_dirty();
+	draw_dirty();
+}
+
 static gboolean on_hold_end(gpointer _) {
 	W.held_id = 0;
 	W.held_until = 0;
 	if (W.video && !W.on_battery && !W.hidden)
 		video_set_paused(W.video, FALSE);
-	draw_dirty();
+	hold_redraw();
 	return G_SOURCE_REMOVE;
 }
 
@@ -2467,6 +2530,8 @@ static gboolean on_hold(gpointer _) {
 	if (W.held_id)
 		g_source_remove(W.held_id);
 	W.held_id = g_timeout_add_seconds(12, on_hold_end, NULL);
+	if (W.cfg.generated && gen_clock())
+		hold_redraw();
 	return G_SOURCE_CONTINUE;
 }
 

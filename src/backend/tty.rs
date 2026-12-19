@@ -2227,6 +2227,11 @@ impl Tty {
 
         output_state.frame_clock.presented(presentation_time);
 
+        if !output_state.unfinished_animations_remain {
+            niri.quiet_event();
+        }
+        let output_state = niri.output_state.get_mut(&output).unwrap();
+
         if redraw_needed || output_state.unfinished_animations_remain {
             let vblank_frame = tracy_client::Client::running()
                 .unwrap()
@@ -2268,6 +2273,7 @@ impl Tty {
         if output_state.unfinished_animations_remain {
             niri.queue_redraw(&output);
         } else {
+            niri.quiet_event();
             niri.send_frame_callbacks(&output);
         }
     }

@@ -157,6 +157,7 @@ use crate::protocols::screencopy::{Screencopy, ScreencopyBuffer, ScreencopyManag
 use crate::protocols::virtual_pointer::VirtualPointerManagerState;
 use crate::render_helpers::blur::BlurOptions;
 use crate::render_helpers::debug::push_opaque_regions;
+use crate::render_helpers::gen_cells;
 use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
 use crate::render_helpers::renderer::NiriRenderer;
 use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
@@ -234,6 +235,14 @@ pub struct Niri {
     pub startup_curtain: Option<std::time::Instant>,
     /// lnome: what waits for the desktop to be up, so as not to slow it down.
     pub after_curtain: Vec<Box<dyn FnOnce(&mut State)>>,
+    /// lnome: how many event sources had run by the last turn of the loop, and how many of this
+    /// turn's can't change anything `State::refresh` looks at (`quiet_event`).
+    dispatched_seen: u64,
+    quiet_events: u64,
+    last_quiet: Option<u64>,
+    /// lnome: check everything next turn, whatever causes it.
+    refresh_due: bool,
+    refreshed_at: Option<Instant>,
     /// lnome: the login screen's picture, until the desktop is up.
     pub handover: Option<crate::handover::Handover>,
 
@@ -537,6 +546,13 @@ pub struct OutputState {
     /// surface while locked (`snapshot_wallpaper`).
     lock_backdrop: Option<TextureBuffer<smithay::backend::renderer::gles::GlesTexture>>,
     screen_transition: Option<ScreenTransition>,
+    /// lnome: asks for the redraw a moving wallpaper needs, if nothing else redraws before
+    /// (`schedule_wallpaper`).
+    wallpaper_timer: Option<RegistrationToken>,
+    /// The queued redraw is that timer's.
+    wallpaper_redraw: bool,
+    /// The last redraw that wasn't.
+    other_redraw_at: Option<Instant>,
     /// Damage tracker used for the debug damage visualization.
     pub debug_damage_tracker: OutputDamageTracker,
 }
@@ -937,7 +953,9 @@ impl State {
         let _span = tracy_client::span!("State::refresh_and_flush_clients");
 
         let _loop = smithay::lnome_prof::scope("nr_loop_turn");
-        self.refresh();
+        if self.niri.needs_refresh() {
+            self.refresh();
+        }
 
         // Advance animations to the current time (not target render time) before rendering outputs
         // in order to clear completed animations and render elements. Even if we're not rendering,
@@ -2865,6 +2883,11 @@ impl Niri {
             is_at_startup: true,
             startup_curtain: None,
             after_curtain: Vec::new(),
+            dispatched_seen: 0,
+            quiet_events: 0,
+            last_quiet: None,
+            refresh_due: true,
+            refreshed_at: None,
             handover: None,
             clock: animation_clock,
 
@@ -3343,6 +3366,9 @@ impl Niri {
             curtain_picture: None,
             lock_backdrop: None,
             screen_transition: None,
+            wallpaper_timer: None,
+            wallpaper_redraw: false,
+            other_redraw_at: None,
             debug_damage_tracker: OutputDamageTracker::from_output(&output),
         };
         let rv = self.output_state.insert(output.clone(), state);
@@ -4182,6 +4208,68 @@ impl Niri {
             if state.mirror.as_ref().is_some_and(|m| m.source == *output) {
                 state.redraw_state = mem::take(&mut state.redraw_state).queue_redraw();
             }
+        }
+    }
+
+    /// lnome: the event source running now can't change anything `State::refresh` looks at.
+    pub fn quiet_event(&mut self) {
+        let this = self.event_loop.dispatched();
+        // A source can call back several times in one run (several screens' vblanks).
+        if self.last_quiet != Some(this) {
+            self.last_quiet = Some(this);
+            self.quiet_events += 1;
+        }
+    }
+
+    /// lnome: does this turn of the loop need `State::refresh`? Always, unless every event source
+    /// that ran said it's a quiet one: a source nobody thought about is never missed.
+    fn needs_refresh(&mut self) -> bool {
+        let ran = self.event_loop.dispatched();
+        let all = ran.wrapping_sub(mem::replace(&mut self.dispatched_seen, ran));
+        let quiet = mem::take(&mut self.quiet_events);
+        let due = mem::take(&mut self.refresh_due);
+        let now = Instant::now();
+        let old = self
+            .refreshed_at
+            .is_none_or(|at| now - at >= Duration::from_secs(1));
+        if all > 0 && all == quiet && !due && !old {
+            return false;
+        }
+        self.refreshed_at = Some(now);
+        true
+    }
+
+    /// lnome: a moving wallpaper's next frame comes with whatever redraws this output next. If
+    /// nothing does in time, this timer asks for one.
+    fn schedule_wallpaper(&mut self, output: &Output) {
+        let Some(state) = self.output_state.get_mut(output) else {
+            return;
+        };
+        if let Some(token) = state.wallpaper_timer.take() {
+            self.event_loop.remove(token);
+        }
+        let company = state
+            .other_redraw_at
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(300));
+        let next = layer_map_for_output(output)
+            .layers()
+            .filter_map(|layer| gen_cells::next_frame(layer.wl_surface(), company))
+            .min();
+        let Some(next) = next else { return };
+        let output = output.clone();
+        let timer = Timer::from_deadline(next);
+        let token = self.event_loop.insert_source(timer, move |_, _, state| {
+            state.niri.quiet_event();
+            if let Some(out) = state.niri.output_state.get_mut(&output) {
+                out.wallpaper_timer = None;
+                out.wallpaper_redraw = true;
+                state.niri.queue_redraw(&output);
+            }
+            TimeoutAction::Drop
+        });
+        match token {
+            Ok(token) => state.wallpaper_timer = Some(token),
+            Err(err) => warn!("error starting the wallpaper's timer: {err:?}"),
         }
     }
 
@@ -5289,6 +5377,11 @@ impl Niri {
             RedrawState::Queued | RedrawState::WaitingForEstimatedVBlankAndQueued(_)
         ));
 
+        if !mem::take(&mut state.wallpaper_redraw) {
+            state.other_redraw_at = Some(Instant::now());
+        }
+        let was_animating = state.unfinished_animations_remain;
+
         let target_presentation_time = state.frame_clock.next_presentation_time();
 
         // Freeze the clock at the target time.
@@ -5390,8 +5483,18 @@ impl Niri {
             lock_state => self.lock_state = lock_state,
         }
 
+        // Animations move what's under the pointer, and locking changes the focus.
+        self.refresh_due |= was_animating
+            || self.output_state[output].unfinished_animations_remain
+            || !matches!(self.lock_state, LockState::Unlocked)
+            || self.startup_curtain.is_some();
+
         if mirrored.is_some() {
             return;
+        }
+
+        if res != RenderResult::Skipped {
+            self.schedule_wallpaper(output);
         }
 
         self.refresh_on_demand_vrr(backend, output);
@@ -5603,6 +5706,11 @@ impl Niri {
                         id = xray_bd.id().clone();
                     }
                 }
+
+                gen_cells::set_visible(
+                    states,
+                    render_element_states.element_was_presented(id.clone()),
+                );
 
                 primary_scanout_output.update_from_render_element_states(
                     id,

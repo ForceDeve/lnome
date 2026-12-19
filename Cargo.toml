@@ -220,6 +220,11 @@ assets = [
 
 # lnome: smithay with per-step frame timing (vendor/smithay/src/lnome_prof.rs) and lnome's own
 # changes to the frame path.
+# lnome: the event loop counts what it ran, so niri can skip its checks when nothing but the
+# wallpaper's timer or a screen refresh happened (State::refresh_if_needed).
+[patch.crates-io]
+calloop = { path = "vendor/calloop" }
+
 [patch."https://github.com/Smithay/smithay.git"]
 smithay = { path = "vendor/smithay" }
 smithay-drm-extras = { path = "vendor/smithay/smithay-drm-extras" }

@@ -125,7 +125,8 @@ static uint32_t trace(V3 pos, V3 dir, double stars) {
 
 typedef struct {
 	uint32_t *map;
-	int w, h;
+	int w, h;       // the screen
+	BhGrid g;       // what's worked out: every pixel is a 1 × 1 character
 	gint next_row;
 	V3 cam, fwd, right, up;
 	double tan_half, px, py, stars;
@@ -134,20 +135,22 @@ typedef struct {
 static gpointer worker(gpointer data) {
 	Job *j = data;
 	int y;
-	while ((y = g_atomic_int_add(&j->next_row, 1)) < j->h) {
-		for (int x = 0; x < j->w; x++) {
+	while ((y = g_atomic_int_add(&j->next_row, 1)) < j->g.rows) {
+		for (int x = 0; x < j->g.cols; x++) {
+			int px = j->g.ox + x * j->g.cw + j->g.cw / 2, py = j->g.oy + y * j->g.ch + j->g.ch / 2;
 			// Off-centre projection: the hole lands at (px, py) on the screen.
-			double sx = (2.0 * (x + 0.5) / j->w - 2.0 * j->px) * j->tan_half * j->w / j->h;
-			double sy = (2.0 * j->py - 2.0 * (y + 0.5) / j->h) * j->tan_half;
+			double sx = (2.0 * (px + 0.5) / j->w - 2.0 * j->px) * j->tan_half * j->w / j->h;
+			double sy = (2.0 * j->py - 2.0 * (py + 0.5) / j->h) * j->tan_half;
 			V3 dir = norm(add(j->fwd, add(mul(j->right, sx), mul(j->up, sy))));
-			j->map[(size_t)y * j->w + x] = trace(j->cam, dir, j->stars);
+			j->map[(size_t)y * j->g.cols + x] = trace(j->cam, dir, j->stars);
 		}
 	}
 	return NULL;
 }
 
-uint32_t *bh_trace(int w, int h, const BhParams *p) {
-	Job j = {.map = g_new(uint32_t, (size_t)w * h), .w = w, .h = h};
+uint32_t *bh_trace(int w, int h, const BhParams *p, const BhGrid *grid) {
+	Job j = {.w = w, .h = h, .g = grid->cols > 0 ? *grid : (BhGrid){w, h, 1, 1, 0, 0}};
+	j.map = g_new(uint32_t, (size_t)j.g.cols * j.g.rows);
 	double elev = CLAMP(p->tilt, 0.5, 80.0) * G_PI / 180.0;
 	j.cam = v3(0, CAM_DIST * sin(elev), -CAM_DIST * cos(elev));
 	j.px = p->x, j.py = p->y, j.stars = MAX(p->stars, 0.0);

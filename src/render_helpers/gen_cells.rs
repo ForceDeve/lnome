@@ -13,17 +13,135 @@ use std::cell::RefCell;
 use std::ffi::CStr;
 use std::rc::Rc;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::gles::{ffi, link_program, GlesRenderer, GlesTexture};
 use smithay::backend::renderer::utils::{CommitCounter, RendererSurfaceStateUserData};
-use smithay::backend::renderer::{ContextId, ImportMem as _, Offscreen as _, Renderer as _, Texture as _};
+use smithay::backend::renderer::{
+    ContextId, ImportMem as _, Offscreen as _, Renderer as _, Texture as _,
+};
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Physical, Rectangle, Size};
-use smithay::wayland::compositor::with_states;
+use smithay::wayland::compositor::{with_states, SurfaceData};
 use smithay::wayland::shm::with_buffer_contents;
+
+/// Header texels niri reads (resources/lnome-wallpaper-v1.xml).
+pub const GEN_HEADER: usize = 29;
+/// Header texel with the frames a second niri moves the scene at by itself; 0 = it stands still
+/// until the next commit.
+const FPS_AT: usize = 28;
+
+/// Any other redraw carries the wallpaper's next frame along once this much of its time is over.
+const RIDE: f32 = 0.85;
+/// While other programs redraw the screen anyway, how long the wallpaper waits for one of those
+/// redraws before it asks for its own, in frames.
+const PATIENCE: f32 = 1.35;
+
+/// The scene's clock, per surface: the client says where it starts and how fast it goes, niri
+/// moves it on. Between commits the client sleeps.
+struct Clock {
+    /// The client's last commit, and its header.
+    commit: CommitCounter,
+    header: [u32; GEN_HEADER],
+    since: Instant,
+    /// The frame on screen: its time, and when it was worked out.
+    time_ms: u32,
+    drawn_at: Instant,
+    /// Counts frames, the client's and ours: what damage tracking sees instead of commits.
+    serial: CommitCounter,
+    visible: bool,
+}
+
+struct SurfaceClock(RefCell<Option<Clock>>);
+
+impl Clock {
+    fn frame(&self) -> Option<Duration> {
+        let fps = self.header[FPS_AT];
+        (1..=240)
+            .contains(&fps)
+            .then(|| Duration::from_secs(1) / fps)
+    }
+}
+
+/// The header to draw `surface` with now (its time is this frame's) and which frame that is.
+/// `read` reads the header from the client's buffer, only after a commit.
+pub fn frame(
+    surface: &WlSurface,
+    commit: CommitCounter,
+    read: impl FnOnce() -> Option<[u32; GEN_HEADER]>,
+) -> Option<([u32; GEN_HEADER], CommitCounter)> {
+    with_states(surface, |states| {
+        states
+            .data_map
+            .insert_if_missing(|| SurfaceClock(RefCell::new(None)));
+        let mut slot = states.data_map.get::<SurfaceClock>()?.0.borrow_mut();
+        let now = Instant::now();
+        match &mut *slot {
+            Some(c) if c.commit == commit => {
+                if let Some(frame) = c.frame() {
+                    if c.visible && now - c.drawn_at >= frame.mul_f32(RIDE) {
+                        let ms = (now - c.since).as_millis() as u32;
+                        c.time_ms = c.header[2].wrapping_add(ms) & 0xffffff;
+                        c.drawn_at = now;
+                        c.serial.increment();
+                    }
+                }
+            }
+            _ => {
+                let header = read()?;
+                let mut serial = match &*slot {
+                    Some(c) => c.serial,
+                    // Far above any real commit count: a surface that switches between this and
+                    // an ordinary buffer is then always redrawn whole.
+                    None => CommitCounter::from(usize::MAX / 2),
+                };
+                serial.increment();
+                let visible = slot.as_ref().is_none_or(|c| c.visible);
+                *slot = Some(Clock {
+                    commit,
+                    header,
+                    since: now,
+                    time_ms: header[2],
+                    drawn_at: now,
+                    serial,
+                    visible,
+                });
+            }
+        }
+        let c = slot.as_ref()?;
+        let mut header = c.header;
+        header[2] = c.time_ms;
+        Some((header, c.serial))
+    })
+}
+
+/// Was the surface on screen in the last frame? Covered, its clock doesn't cost anything.
+pub fn set_visible(states: &SurfaceData, visible: bool) {
+    if let Some(clock) = states.data_map.get::<SurfaceClock>() {
+        if let Some(c) = &mut *clock.0.borrow_mut() {
+            c.visible = visible;
+        }
+    }
+}
+
+/// When `surface` needs a redraw for its next frame, if nothing else causes one before. `company`:
+/// other programs are redrawing the screen right now.
+pub fn next_frame(surface: &WlSurface, company: bool) -> Option<Instant> {
+    with_states(surface, |states| {
+        let slot = states.data_map.get::<SurfaceClock>()?.0.borrow();
+        let c = slot.as_ref()?;
+        let frame = c.frame()?;
+        let wait = if company {
+            frame.mul_f32(PATIENCE)
+        } else {
+            frame
+        };
+        c.visible.then(|| c.drawn_at + wait)
+    })
+}
 
 /// The cached picture, for the screen pass.
 #[derive(Debug, Clone)]
@@ -69,6 +187,8 @@ const CELLS_BASE: usize = 15;
 struct Program {
     program: ffi::types::GLuint,
     vert: ffi::types::GLint,
+    /// Kept for as long as the context: making one for every frame costs more than the drawing.
+    fbo: ffi::types::GLuint,
     u: [ffi::types::GLint; NAMES.len()],
 }
 
@@ -82,8 +202,8 @@ fn program(renderer: &mut GlesRenderer) -> Option<Rc<Program>> {
         return p.clone();
     }
 
-    let frag = include_str!("shaders/scaled_surface.frag")
-        .replace("//_DEFINES_", "#define CELL_PASS\n");
+    let frag =
+        include_str!("shaders/scaled_surface.frag").replace("//_DEFINES_", "#define CELL_PASS\n");
     let compiled = renderer
         .with_context(|gl| unsafe {
             let program = link_program(gl, include_str!("shaders/blur.vert"), &frag)?;
@@ -91,8 +211,11 @@ fn program(renderer: &mut GlesRenderer) -> Option<Rc<Program>> {
             for (i, name) in NAMES.iter().enumerate() {
                 u[i] = gl.GetUniformLocation(program, name.as_ptr());
             }
+            let mut fbo = 0;
+            gl.GenFramebuffers(1, &mut fbo);
             Ok::<_, smithay::backend::renderer::gles::GlesError>(Program {
                 program,
+                fbo,
                 vert: gl.GetAttribLocation(program, c"vert".as_ptr()),
                 u,
             })
@@ -115,6 +238,8 @@ fn program(renderer: &mut GlesRenderer) -> Option<Rc<Program>> {
 struct State {
     ctx: Option<ContextId<GlesTexture>>,
     commit: Option<CommitCounter>,
+    /// Which frame of the scene's clock the keys hold.
+    frame: Option<CommitCounter>,
     /// Header row and map, copied from the client's buffer.
     aux: Option<GlesTexture>,
     /// ASCII: this frame's and last frame's keys; dithered: [0].
@@ -143,7 +268,11 @@ fn copy_rows(buffer: &WlBuffer, rows: i32) -> Option<(Vec<u8>, i32)> {
         {
             return None;
         }
-        let (w, stride, off) = (data.width as usize, data.stride as usize, data.offset as usize);
+        let (w, stride, off) = (
+            data.width as usize,
+            data.stride as usize,
+            data.offset as usize,
+        );
         let rows = rows as usize;
         if off + stride * (rows - 1) + w * 4 > len {
             return None;
@@ -163,21 +292,38 @@ fn copy_rows(buffer: &WlBuffer, rows: i32) -> Option<(Vec<u8>, i32)> {
 unsafe fn bind(gl: &ffi::Gles2, unit: ffi::types::GLenum, tex: ffi::types::GLuint) {
     gl.ActiveTexture(unit);
     gl.BindTexture(ffi::TEXTURE_2D, tex);
-    gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, ffi::NEAREST as i32);
-    gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, ffi::NEAREST as i32);
-    gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as i32);
-    gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as i32);
+    gl.TexParameteri(
+        ffi::TEXTURE_2D,
+        ffi::TEXTURE_MIN_FILTER,
+        ffi::NEAREST as i32,
+    );
+    gl.TexParameteri(
+        ffi::TEXTURE_2D,
+        ffi::TEXTURE_MAG_FILTER,
+        ffi::NEAREST as i32,
+    );
+    gl.TexParameteri(
+        ffi::TEXTURE_2D,
+        ffi::TEXTURE_WRAP_S,
+        ffi::CLAMP_TO_EDGE as i32,
+    );
+    gl.TexParameteri(
+        ffi::TEXTURE_2D,
+        ffi::TEXTURE_WRAP_T,
+        ffi::CLAMP_TO_EDGE as i32,
+    );
 }
 
 /// The cached picture for a generated ASCII or dithered surface, worked out again only if the
-/// surface committed since. None: draw it per pixel as before.
+/// surface committed or its clock moved on since. None: draw it per pixel as before.
 #[allow(clippy::too_many_arguments)]
 pub fn prepare(
     renderer: &mut GlesRenderer,
     surface: &WlSurface,
     buffer: &WlBuffer,
     commit: CommitCounter,
-    h: &[u32; 28],
+    frame: CommitCounter,
+    h: &[u32; GEN_HEADER],
     g: [[f32; 4]; 7],
     elem_size: Size<i32, Physical>,
 ) -> Option<Cells> {
@@ -227,14 +373,17 @@ pub fn prepare(
                 ..State::default()
             };
         }
-        if st.commit == Some(commit) && st.shape == shape {
+        if st.frame == Some(frame) && st.shape == shape {
             return st.out.clone();
         }
 
-        // The header row changes every frame (the time); the map only now and then.
+        // The header row changes with every commit, the map only now and then, and neither when
+        // only the clock moved on.
+        let same_buffer = st.commit == Some(commit) && st.aux.is_some();
         let rows = 1 + h[4] as i32;
         let map_changed = match st.commit {
             None => true,
+            Some(_) if same_buffer => false,
             Some(c) => states
                 .data_map
                 .get::<RendererSurfaceStateUserData>()
@@ -251,7 +400,7 @@ pub fn prepare(
             .aux
             .as_ref()
             .is_some_and(|t| t.size().h == rows && !map_changed);
-        if aux_ok {
+        if aux_ok && !same_buffer {
             let (row, w) = copy_rows(buffer, 1)?;
             let aux = st.aux.as_ref().unwrap();
             if aux.size().w != w {
@@ -274,8 +423,7 @@ pub fn prepare(
         let mut fresh = st.commit.is_none() || st.shape != shape;
         for i in 0..if ascii { 2 } else { 1 } {
             if st.keys[i].as_ref().map(|t| t.size()) != Some(size.into()) {
-                st.keys[i] =
-                    Some(renderer.create_buffer(Fourcc::Abgr8888, size.into()).ok()?);
+                st.keys[i] = Some(renderer.create_buffer(Fourcc::Abgr8888, size.into()).ok()?);
                 fresh = true;
             }
         }
@@ -295,9 +443,7 @@ pub fn prepare(
             .with_context(|gl| unsafe {
                 gl.Disable(ffi::BLEND);
                 gl.Disable(ffi::SCISSOR_TEST);
-                let mut fbo = 0;
-                gl.GenFramebuffers(1, &mut fbo);
-                gl.BindFramebuffer(ffi::FRAMEBUFFER, fbo);
+                gl.BindFramebuffer(ffi::FRAMEBUFFER, prog.fbo);
                 gl.FramebufferTexture2D(
                     ffi::FRAMEBUFFER,
                     ffi::COLOR_ATTACHMENT0,
@@ -305,8 +451,7 @@ pub fn prepare(
                     dst_id,
                     0,
                 );
-                let ok =
-                    gl.CheckFramebufferStatus(ffi::FRAMEBUFFER) == ffi::FRAMEBUFFER_COMPLETE;
+                let ok = gl.CheckFramebufferStatus(ffi::FRAMEBUFFER) == ffi::FRAMEBUFFER_COMPLETE;
                 if ok {
                     gl.Viewport(0, 0, size.0, size.1);
                     gl.UseProgram(prog.program);
@@ -347,7 +492,6 @@ pub fn prepare(
                     gl.BindTexture(ffi::TEXTURE_2D, 0);
                 }
                 gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
-                gl.DeleteFramebuffers(1, &fbo);
                 ok
             })
             .ok()?;
@@ -357,6 +501,7 @@ pub fn prepare(
 
         st.cur = dst;
         st.commit = Some(commit);
+        st.frame = Some(frame);
         st.shape = shape;
         st.out = Some(Cells {
             texture: st.keys[dst].clone()?,

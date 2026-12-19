@@ -280,8 +280,9 @@ static char *describe(const WpStats *s) {
 	}
 	if (!strcmp(s->mode, "niri-cells"))
 		return g_strdup_printf("niri works the scene out once per character or block, %.0f frames a second, and "
-				       "keeps it: a window moving over the wallpaper costs no scene work. The wallpaper "
-				       "only sends the time. That work is part of the compositor's below.", s->fps);
+				       "keeps it: a window moving over the wallpaper costs no scene work. It's drawn along "
+				       "with other programs' frames where it can be, and not at all while covered. That "
+				       "work is part of the compositor's below.", s->fps);
 	if (!strcmp(s->mode, "shader"))
 		return g_strdup_printf("niri works out every pixel of the scene on the graphics card, the whole screen every "
 				       "frame, %.0f frames a second. That work is part of the compositor's below.", s->fps);

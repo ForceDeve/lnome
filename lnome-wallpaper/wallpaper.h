@@ -153,7 +153,12 @@ typedef struct {
 	double tilt;  // degrees the camera sits above the disk
 	double stars; // 0 = none, 1 = normal
 } BhParams;
-uint32_t *bh_trace(int w, int h, const BhParams *p);
+// Characters on the screen: only the pixels in the middle of one are needed.
+typedef struct {
+	int cols, rows, cw, ch, ox, oy;
+} BhGrid;
+// One texel per pixel, or (grid->cols > 0) one per character.
+uint32_t *bh_trace(int w, int h, const BhParams *p, const BhGrid *grid);
 // The picture at time t (seconds), on the CPU: `map` (mw × mh) scaled to `dst`. variant: 0 gold,
 // 1 white-hot, 2 blue, 3 ember.
 void bh_shade(const uint32_t *map, int mw, int mh, double t, int variant, double speed, Image *dst);

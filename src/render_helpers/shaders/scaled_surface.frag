@@ -196,7 +196,10 @@ vec3 hot_ramp(float t, float variant) {
 // The black hole: the map (traced once by lnome-wallpaper, lnome-wallpaper/blackhole.c) says
 // where each pixel's light ray ends; this spins the disk. Keep in step with bh_disk_color there.
 vec3 gen_black_hole(vec2 q) {
-    vec2 m = clamp(floor(q / elem_size * grid), vec2(0.0), grid - 1.0);
+    vec2 m = floor(q / elem_size * grid);
+    if (g0.w > 1.5 && grid == g6.xy)
+        m = floor((q - g4.zw) / g4.xy); // ASCII: the map has one texel per character
+    m = clamp(m, vec2(0.0), grid - 1.0);
     vec4 t = texel(vec2(m.x, 1.0 + m.y));
     float gc = floor(t.a * 255.0 + 0.5);
     if (gc < 0.5)

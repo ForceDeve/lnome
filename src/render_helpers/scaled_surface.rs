@@ -16,7 +16,7 @@ use smithay::utils::user_data::UserDataMap;
 use smithay::utils::{Buffer, Physical, Point, Rectangle, Scale, Size, Transform};
 use smithay::wayland::shm::with_buffer_contents;
 
-use super::gen_cells::{self, Cells};
+use super::gen_cells::{self, Cells, GEN_HEADER};
 use super::renderer::{AsGlesFrame as _, NiriRenderer};
 use super::shaders::{mat3_uniform, Shaders};
 use crate::backend::tty::{TtyFrame, TtyRenderer, TtyRendererError};
@@ -85,12 +85,11 @@ impl TextLayout {
 /// The generated header (row 0 of the buffer); see resources/lnome-wallpaper-v1.xml.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct GenLayout {
-    /// Header texels 0..28, as 24-bit values.
+    /// The header texels, as 24-bit values.
     h: [u32; GEN_HEADER],
 }
 
 const GEN_MAGIC: u32 = 0x4c4e47;
-const GEN_HEADER: usize = 28;
 const GEN_PALETTE_AT: usize = 32;
 const GEN_PROGRAMS: u32 = 7;
 
@@ -180,6 +179,8 @@ pub struct ScaledSurfaceRenderElement<R: NiriRenderer> {
     scaling: WallpaperScaling,
     text: Option<TextLayout>,
     generated: Option<GenLayout>,
+    /// Which frame a generated picture is at: it moves without the client committing.
+    frame: Option<CommitCounter>,
     /// ASCII / dithered, worked out once per character or block (gen_cells.rs).
     cells: Option<Cells>,
     scale: Scale<f64>,
@@ -210,32 +211,43 @@ impl<R: NiriRenderer> ScaledSurfaceRenderElement<R> {
         } else {
             None
         };
-        let generated = if scaling == WallpaperScaling::Generated {
-            match GenLayout::read(&elem) {
-                Some(g) => Some(g),
-                None => return Err(elem),
+        let mut generated = None;
+        let mut frame = None;
+        let mut cells = None;
+        if scaling == WallpaperScaling::Generated {
+            if Id::from_wayland_resource(surface) == *elem.id() {
+                let commit = elem.current_commit();
+                let read = || GenLayout::read(&elem).map(|g| g.h);
+                let Some((h, at)) = gen_cells::frame(surface, commit, read) else {
+                    return Err(elem);
+                };
+                let g = GenLayout { h };
+                cells = gen_cells::prepare(
+                    renderer.as_gles_renderer(),
+                    surface,
+                    elem.buffer(),
+                    commit,
+                    at,
+                    &g.h,
+                    g.uniforms(),
+                    elem.geometry(scale).size,
+                );
+                frame = Some(at);
+                generated = Some(g);
+            } else {
+                generated = GenLayout::read(&elem);
+                if generated.is_none() {
+                    return Err(elem);
+                }
             }
-        } else {
-            None
-        };
-        let cells = match &generated {
-            Some(g) if Id::from_wayland_resource(surface) == *elem.id() => gen_cells::prepare(
-                renderer.as_gles_renderer(),
-                surface,
-                elem.buffer(),
-                elem.current_commit(),
-                &g.h,
-                g.uniforms(),
-                elem.geometry(scale).size,
-            ),
-            _ => None,
-        };
+        }
         Ok(Self {
             inner: elem,
             program,
             scaling,
             text,
             generated,
+            frame,
             cells,
             scale,
         })
@@ -380,7 +392,7 @@ impl<R: NiriRenderer> Element for ScaledSurfaceRenderElement<R> {
     }
 
     fn current_commit(&self) -> CommitCounter {
-        self.inner.current_commit()
+        self.frame.unwrap_or_else(|| self.inner.current_commit())
     }
 
     fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
@@ -400,10 +412,13 @@ impl<R: NiriRenderer> Element for ScaledSurfaceRenderElement<R> {
         scale: Scale<f64>,
         commit: Option<CommitCounter>,
     ) -> DamageSet<i32, Physical> {
+        // Generated, with a new time (or map): every pixel of the picture moves.
+        if self.frame.is_some() && self.frame == commit {
+            return DamageSet::default();
+        }
         let damage = self.inner.damage_since(scale, commit);
         if self.generated.is_some() {
-            // A new time (or map): every pixel of the picture moves.
-            if damage.is_empty() {
+            if self.frame.is_none() && damage.is_empty() {
                 return damage;
             }
             return DamageSet::from_slice(&[Rectangle::from_size(self.inner.geometry(scale).size)]);

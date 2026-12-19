@@ -10,7 +10,7 @@
     one. The global's presence tells the client the compositor can do it.
   </description>
 
-  <interface name="lnome_wallpaper_v1" version="3">
+  <interface name="lnome_wallpaper_v1" version="4">
     <request name="destroy" type="destructor"/>
 
     <enum name="scaling">
@@ -46,14 +46,18 @@
         [24] rows, [25] flags (bit 0 tinted cell background, bit 1 characters in palette
         colours, bits 8-15 since version 3: steadiness, how far past a character's brightness
         level a cell must go before it changes, in hundredths of a level; never held when the
-        cell goes dark), [26] fixed character colour (0 = own), [27] dither spread (0..255);
+        cell goes dark), [26] fixed character colour (0 = own), [27] dither spread (0..255),
+        [28] (since version 4) frames a second: the compositor moves the time on from [2] by
+        itself at about this rate, with no commits from the client, for as long as the surface can
+        be seen; 0 = it stands still until the next commit;
         [32 + i] palette colour i.
         The meadow has its own meaning for [5] hour of the day * 1000, [6] wind * 1000, [8]
         clouds * 1000, [10] the grass's colour. So have the hands: [5] angle they come in at
         (degrees) * 1000, [6] 1000 = another angle each time, [10] the colour behind them, [9] and
         [11] height and width * 1000 of a picture behind them instead, in the map's first rows (0 =
         none). The map's last rows are resources/hands.png, premultiplied.
-        rows 1 to map height: the black hole map, one texel per screen pixel: alpha 0 = sky,
+        rows 1 to map height: the black hole map, one texel per screen pixel (ASCII, since version
+        4: a map of [23] by [24] has one texel per character): alpha 0 = sky,
         RGB its colour; otherwise alpha = 1 + Doppler factor (0.2 to 1.8) in 254 steps, RGB =
         (1 + disk radius in 4094 steps) * 4096 + disk angle in 4096 steps.
         ASCII: the next cell-height rows hold the font, glyph i at x = i * cell width, coverage
