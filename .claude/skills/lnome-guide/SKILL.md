@@ -19,7 +19,7 @@ design tasks, so every claim must match the code as it is now.
 - **Don't change lnome's code** while updating the guide unless asked. No Rust builds for the guide.
 - **Never put the user's real name or e-mail in it.** Never publish it as a claude.ai artifact: that
   was refused once (sensitive information). Hand it over with SendUserFile (`display: render`).
-- **Commit only when the user says so** (`lnome-plan/guide/` was untracked as of 2026-12-13).
+- The guide is in git: commit it with the change it describes.
 
 ## Anatomy of the file
 
@@ -121,13 +121,14 @@ nvidia-smi --query-gpu=pstate,power.draw,utilization.gpu,clocks.gr --format=csv
 powerprofilesctl get; sed -n '/^\[wallpaper\]/,/^\[/p' ~/.config/lnome/settings.ini
 ```
 
-## Page map (as of 2026-12-13, 51 pages, 47 graphs)
+## Page map (as of 2026-12-19, 57 pages, 53 graphs)
 
-start · boot · talk · config · theme · compositor (comp-windows, comp-hang, comp-curtain,
-comp-wallpaper-gpu, comp-cursor, comp-screenshot, comp-displays, comp-ipc) · shell (shell-dock,
-shell-topbar, shell-quick, shell-notes, shell-osd, shell-grid, shell-lock, shell-greet, shell-style) ·
+start · map (everything on one page: keep it complete) · boot · talk · config · theme · compositor
+(comp-windows, comp-hang, comp-curtain, comp-wallpaper-gpu, comp-cursor, comp-screenshot,
+comp-displays, comp-ipc, comp-titlebar, comp-cast, comp-sleep) · shell (shell-dock, shell-topbar,
+shell-quick, shell-notes, shell-osd, shell-grid, shell-lock, shell-greet, shell-style, shell-media) ·
 lnome-settings (set-table, set-pages, set-idle, packages) · dialogs · notifyd · portal · wallpaper
-(wp-pick, wp-video, wp-normal, wp-ascii, wp-gen → wp-text, wp-power, wp-cost) · nightlight · recorder ·
-askpass · fhi · apps · build · debian12 · flows · tasks · glossary.
+(wp-pick, wp-video, wp-normal, wp-ascii, wp-gen, wp-text, wp-power, wp-cost) · widgets · nightlight ·
+recorder · askpass · fhi · apps · build · debian12 · flows · tasks · glossary.
 
 Update this map when you add pages.

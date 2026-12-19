@@ -65,6 +65,7 @@ svg .ah{fill:var(--soft)}
 .ideas{counter-reset:i;list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:14px}
 .ideas li{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;max-width:none}
 .ideas li b{display:block;font:700 18px/1.3 Cantarell,Inter,sans-serif;margin-bottom:4px}
+.code pre code{padding:0}
 .code{margin:18px 0 8px;border-radius:12px;overflow:hidden;border:1px solid var(--line)}
 .code .bar{display:flex;justify-content:space-between;align-items:center;gap:10px;background:var(--panel);padding:6px 8px 6px 14px;font:13px "JetBrains Mono",monospace;color:var(--soft)}
 .code button{font:600 13px Inter,sans-serif;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;min-height:34px;padding:4px 12px;cursor:pointer}
@@ -103,7 +104,7 @@ th{font-weight:600;color:var(--soft);font-size:13.5px}
 <header class="top">
   <div class="row"><a class="brand" href="#start">lnome, explained</a><span class="crumbs" id="crumbs"></span></div>
   <nav class="scroll" id="nav">
-    <a href="#start">Overview</a><a href="#boot">Start-up</a><a href="#talk">How parts talk</a><a href="#config">Settings flow</a><a href="#theme">Themes</a><a href="#compositor">Compositor</a><a href="#shell">Shell</a><a href="#lnome-settings">Settings app</a><a href="#dialogs">Dialogs</a><a href="#notifyd">Notifications</a><a href="#portal">Portal</a><a href="#wallpaper">Wallpaper</a><a href="#nightlight">Night Light</a><a href="#recorder">Recorder</a><a href="#askpass">Askpass</a><a href="#fhi">FHI</a><a href="#apps">Your apps</a><a href="#packages">Packages</a><a href="#build">Build + repo</a><a href="#debian12">Debian 12</a><a href="#flows">Traces</a><a href="#tasks">Giving tasks</a><a href="#glossary">Glossary</a>
+    <a href="#start">Overview</a><a href="#map">Full map</a><a href="#boot">Start-up</a><a href="#talk">How parts talk</a><a href="#config">Settings flow</a><a href="#theme">Themes</a><a href="#compositor">Compositor</a><a href="#shell">Shell</a><a href="#lnome-settings">Settings app</a><a href="#dialogs">Dialogs</a><a href="#notifyd">Notifications</a><a href="#portal">Portal</a><a href="#wallpaper">Wallpaper</a><a href="#widgets">Widgets</a><a href="#nightlight">Night Light</a><a href="#recorder">Recorder</a><a href="#askpass">Askpass</a><a href="#fhi">FHI</a><a href="#apps">Your apps</a><a href="#packages">Packages</a><a href="#build">Build + repo</a><a href="#debian12">Debian 12</a><a href="#flows">Traces</a><a href="#tasks">Giving tasks</a><a href="#glossary">Glossary</a>
   </nav>
 </header>
 <main>
@@ -111,18 +112,19 @@ th{font-weight:600;color:var(--soft);font-size:13.5px}
 <!-- ============================== OVERVIEW ============================== -->
 <section class="pg" id="start" data-t="Overview">
   <h1>lnome is niri plus a dozen small programs, each with one job</h1>
-  <p class="lede">The compositor is the only program that draws the screen and reads the keyboard and mouse. Everything you see around your windows (dock, top bar, wallpaper, dialogs, lock screen) is a separate small program that asks niri to show it. Click any box to open that part.</p>
+  <p class="lede">The compositor is the only program that draws the screen and reads the keyboard and mouse. Everything you see around your windows (dock, top bar, wallpaper, widgets, dialogs, lock screen) is a separate small program that asks niri to show it. Click any box to open that part.</p>
   <figure>
     <div class="gwrap" data-g="start"></div>
     <figcaption>Top: programs that put things on screen. Middle: niri, which composes them. Below it: the message bus that system programs talk over. Bottom: the one settings file everything reads. Dashed boxes are files.</figcaption>
   </figure>
+  <p><a href="#map"><b>The full map</b></a> shows every program, the parts inside niri, the system services and the files, on one page.</p>
   <p class="hint">Boxes with › open their own page. Boxes without it jump to their notes further down the same page.</p>
 
   <div class="stats">
-    <div><b class="big">70</b><span>commits of lnome's own, 7 to 11 December 2026, on top of niri v26.04</span></div>
-    <div><b class="big">~40k</b><span>lines of lnome's own code: ~15.6k Rust in the shell, ~13.2k C in Settings, the rest in small programs</span></div>
-    <div><b class="big">~4k</b><span>lines changed or added inside niri itself, across 47 files</span></div>
-    <div><b class="big">196</b><span>settings, each one row in one table (lnome-settings/settings.c)</span></div>
+    <div><b class="big">88</b><span>commits of lnome's own, 7 to 19 December 2026, on top of niri v26.04</span></div>
+    <div><b class="big">~50k</b><span>lines of lnome's own code: ~18.1k Rust in the shell, ~14.2k C in Settings, the rest in small programs</span></div>
+    <div><b class="big">~7.3k</b><span>lines added inside niri itself, across 58 files (tests included)</span></div>
+    <div><b class="big">212</b><span>settings, each one row in one table (lnome-settings/settings.c)</span></div>
   </div>
 
   <h2>Five ideas that explain almost everything</h2>
@@ -139,6 +141,29 @@ th{font-weight:600;color:var(--soft);font-size:13.5px}
     <thead><tr><th>On screen</th><th>Program</th><th>Where in the repo</th></tr></thead>
     <tbody id="seeTable"></tbody>
   </table></div>
+</section>
+
+<!-- ============================== MAP ============================== -->
+<section class="pg" id="map" data-t="Full map" data-up="start">
+  <h1>The whole of lnome on one page, from what you see down to the files</h1>
+  <p class="lede">Read it top to bottom. Your apps show themselves through niri, and under niri are the parts lnome added to it. Then come lnome's own programs: first those that draw on the screen, then those that work behind it, between the two message buses. The last rows are files, and helpers that aren't lnome's. Every box with › opens its page.</p>
+  <figure><div class="gwrap" data-g="map"></div>
+  <figcaption>Filled: the main actor. Lighter: not lnome's own. Dashed: files. The wide grey bands are what programs talk through.</figcaption></figure>
+  <h2>What runs when</h2>
+  <div class="tw"><table class="stack"><thead><tr><th>When</th><th>Programs</th></tr></thead><tbody>
+    <tr><td>Always, from login</td><td>niri, lnome-shell, lnome-wallpaper, lnome-nightlight, lnome-notifyd, lnome-dialogs, the hidden lnome-settings, swayidle, FHI's service, the keyring</td></tr>
+    <tr><td>When the first app asks</td><td>lnome-portal (D-Bus starts it), xwayland-satellite (the first X11 app)</td></tr>
+    <tr><td>Only while you use the feature</td><td><b>lnome-widgets</b> (there is a widget on the desktop), <b>lnome-media</b> (the now-playing pill or the menu's section is on), <b>lnome-recorder</b> (recording), the lock screen, lnome-askpass</td></tr>
+    <tr><td>Before login</td><td>greetd, with its own niri and <code>lnome-shell --greet</code></td></tr>
+  </tbody></table></div>
+  <h2>What breaks if one crashes</h2>
+  <div class="tw"><table class="stack"><thead><tr><th>Program</th><th>What happens</th></tr></thead><tbody>
+    <tr><td>niri</td><td>The session ends and the login screen comes back</td></tr>
+    <tr><td>lnome-shell</td><td><code>lnome-shell-run</code> starts it again; your apps don't notice</td></tr>
+    <tr><td>lnome-widgets, lnome-media</td><td>The shell starts them again. If one keeps crashing it stops trying, so a bad widget can't keep the computer busy</td></tr>
+    <tr><td>The lock screen</td><td>niri keeps the screen locked: nothing is shown until a lock screen is back</td></tr>
+    <tr><td>The others</td><td>Only their own feature is gone until they're started again</td></tr>
+  </tbody></table></div>
 </section>
 
 <!-- ============================== BOOT ============================== -->
@@ -303,7 +328,7 @@ pub fn accent(a: u8) -> Color {
 
 <!-- ============================== COMPOSITOR ============================== -->
 <section class="pg" id="compositor" data-t="Compositor" data-up="start">
-  <h1>The compositor is niri v26.04, with about 4,000 lines of lnome changes</h1>
+  <h1>The compositor is niri v26.04, with about 7,300 lines added by lnome</h1>
   <p class="lede">niri is a Wayland compositor written in Rust on top of the Smithay library: it owns the screens, input devices, window layout, animations and rendering. lnome merged it on 7 December and changed it where a full desktop needed things niri didn't have. Each change is marked with a <code>lnome:</code> comment, which makes future niri merges easier.</p>
   <figure><div class="gwrap" data-g="compositor"></div>
   <figcaption>The core in the middle is upstream niri. Each box around it is an lnome change with its own page.</figcaption></figure>
@@ -312,11 +337,11 @@ pub fn accent(a: u8) -> Color {
     <div class="box"><h3>Layout</h3><p>Columns of windows on an endless strip that scrolls sideways (niri's idea), plus a floating layer. lnome makes <b>floating the default</b> with one window rule (<code>open-floating true</code>), so it feels like GNOME, and tiling is a switch.</p></div>
     <div class="box"><h3>Input and binds</h3><p>libinput devices, keyboard layouts (xkb), the <code>binds {}</code> section of the config, gestures, the hotkey overlay (Super+Shift+/).</p></div>
     <div class="box"><h3>Rendering</h3><p>GPU rendering through Smithay's GLES renderer, animations, rounded corners, shadows, focus ring, screen transitions, screenshots and the screenshot UI.</p></div>
-    <div class="box"><h3>Compatibility</h3><p>Implements GNOME's D-Bus APIs <code>org.gnome.Mutter.DisplayConfig</code>, <code>…ScreenCast</code> and <code>org.gnome.Shell.Screenshot</code>, so GNOME's portal backend and GNOME Settings work with it. Starts X11 apps through xwayland-satellite.</p></div>
+    <div class="box"><h3>Compatibility</h3><p>Implements GNOME's D-Bus APIs <code>org.gnome.Mutter.DisplayConfig</code>, <code>…ScreenCast</code> and <code>org.gnome.Shell.Screenshot</code>, which lnome's own Settings and portal use too. Starts X11 apps through xwayland-satellite.</p></div>
   </div>
-  <div class="where">src/ (~82k lines in total) · niri-config/ (the KDL format) · niri-ipc/ (the IPC types)</div>
+  <div class="where">src/ (~87k lines in total) · niri-config/ (the KDL format) · niri-ipc/ (the IPC types)</div>
   <div class="lever"><b>Levers here</b>Anything about windows, animations, input, rendering speed, multi-monitor, or things the shell "can't do because it can't see other windows" (like real glass blur behind the bar) goes here. Changes in niri are riskier: a niri crash ends the session. Test in a nested niri window first.</div>
-  <div class="kids"><a href="#comp-windows">Minimize + tiling ›</a><a href="#comp-hang">Not responding ›</a><a href="#comp-curtain">Curtain + stills ›</a><a href="#comp-wallpaper-gpu">Wallpaper on the GPU ›</a><a href="#comp-cursor">Cursor glow ›</a><a href="#comp-screenshot">Screenshot + Record ›</a><a href="#comp-displays">Displays ›</a><a href="#comp-ipc">IPC + config ›</a></div>
+  <div class="kids"><a href="#comp-windows">Minimize + tiling ›</a><a href="#comp-hang">Not responding ›</a><a href="#comp-curtain">Curtain + stills ›</a><a href="#comp-wallpaper-gpu">Wallpaper on the GPU ›</a><a href="#comp-cursor">Cursor glow ›</a><a href="#comp-screenshot">Screenshot + Record ›</a><a href="#comp-displays">Displays ›</a><a href="#comp-ipc">IPC + config ›</a><a href="#comp-titlebar">Title bars ›</a><a href="#comp-cast">Screen sharing ›</a><a href="#comp-sleep">Waking from sleep ›</a></div>
 </section>
 
 <section class="pg" id="comp-windows" data-t="Minimize + tiling" data-up="compositor">
@@ -358,9 +383,11 @@ pub fn accent(a: u8) -> Color {
     // where they come back to.
     for (window, floating, is_floating) in windows {
         if self.niri.layout.is_window_minimized(&window) {
-            self.niri.layout.set_unminimize_to_tiling(&window, !floating);
+            self.niri.layout
+                .set_unminimize_to_tiling(&window, !floating);
         } else if floating != is_floating {
-            self.niri.layout.set_window_floating(Some(&window), floating);
+            self.niri.layout
+                .set_window_floating(Some(&window), floating);
         }
     }
     self.niri.queue_redraw_all();
@@ -513,7 +540,18 @@ if self.niri.screenshot_ui.is_record_mode() {
   <figure><div class="gwrap" data-g="comp-displays"></div></figure>
   <p>niri implements <code>org.gnome.Mutter.DisplayConfig</code>. lnome extended it so "Keep Changes" (method 2, persistent) saves the layout into <code>~/.config/lnome/monitors.xml</code>, in mutter's format, one block per set of connected monitors. The small <code>lnome-monitors</code> crate reads both lnome's and GNOME's monitors.xml and matches monitors by <b>model and serial</b>, because GNOME-on-X11, GNOME-on-Wayland and the kernel all name the same port differently (HDMI-0, HDMI-1, HDMI-A-1).</p>
   <p>lnome-shell uses the same crate at start and on every plug or unplug: it applies the saved layout through niri IPC and puts the dock and top bar on the main display.</p>
-  <div class="lever"><b>Levers here</b>Mirroring displays (needs niri work). External monitor brightness over DDC (could be a package). Which display counts as "main" when nothing is saved (now: the laptop panel).</div>
+  <h2>Mirroring: one screen shows another one's picture</h2>
+  <p>Settings → Displays → <b>Shows</b> sets <code>mirror</code> on an output. Such an output isn't part of the desktop: it has no workspaces, no dock, and apps never see it, so nothing can open on it. niri draws the source's picture into a texture of its own, then puts that on the mirror as big as it fits, with black around it. If the source is unplugged, the mirror becomes a normal desktop by itself.</p>
+  <div class="code-src" data-lang="rust" data-src="src/niri.rs — render_mirror() (shortened)">
+<script type="text/plain">let into = picture_size(output).to_f64();
+let from = size.to_f64();
+let fit = f64::min(into.w / from.w, into.h / from.h);
+let (w, h) = ((from.w * fit).round(), (from.h * fit).round());
+// This output's scale is 1.
+let loc = Point::from((((into.w - w) / 2.).floor(), ((into.h - h) / 2.).floor()));</script></div>
+  <ol class="notes"><li><code>fit</code> is the largest size that keeps the shape: a 16:10 screen on a 16:9 TV gets black bars at the sides, never a stretched picture.</li><li>The picture is kept and only its changed parts are drawn again.</li><li>In monitors.xml, mirrors are several monitors in one <code>&lt;logicalmonitor&gt;</code>, as GNOME writes it. The first one is the desktop.</li><li>Tested with pretend displays (<code>src/tests/mirror.rs</code>). Not yet tried on a real second monitor (19 Dec 2026).</li></ol>
+  <div class="where">src/niri.rs: refresh_mirrors() L3108, render_mirror() L4611 · src/dbus/mutter_display_config.rs · lnome-monitors/src/lib.rs: Placement L180 · lnome-settings/displays.c</div>
+  <div class="lever"><b>Levers here</b>External monitor brightness over DDC (could be a package). Which display counts as "main" when nothing is saved (now: the laptop panel).</div>
 </section>
 
 <section class="pg" id="comp-ipc" data-t="IPC + config" data-up="compositor">
@@ -540,9 +578,93 @@ if self.niri.screenshot_ui.is_record_mode() {
 </section>
 
 <!-- ============================== SHELL ============================== -->
+<section class="pg" id="comp-titlebar" data-t="Title bars" data-up="compositor">
+  <h1>niri draws a title bar for the few programs that can't draw one themselves</h1>
+  <p class="lede">On Wayland most apps draw their own title bar. Programs built on CEF (Chromium packed inside another program, such as Spotify) expect the desktop to do it, or show an old-fashioned grey one. niri gives those a bar that looks like lnome's own windows.</p>
+  <figure><div class="gwrap" data-g="comp-titlebar"></div></figure>
+  <div class="code-src" data-lang="rust" data-src="src/window/mapped.rs — normal_bar()">
+<script type="text/plain">/// lnome: the height of the title bar niri draws over the window when it's not fullscreen.
+fn normal_bar(&self) -> i32 {
+    if self.title_bar.is_some() && self.has_ssd() {
+        title_bar::HEIGHT
+    } else {
+        0
+    }
+}</script></div>
+  <ol class="notes">
+    <li><b>Which programs:</b> <code>is_cef()</code> looks at what the program behind the connection has loaded. <code>libcef.so</code> among it means CEF. No list of app names.</li>
+    <li><b>The layout doesn't know.</b> The bar counts as part of the window's size, so tiling, floating, maximizing and animations work without a single special case. In fullscreen its height is 0.</li>
+    <li><b>The look comes from outside.</b> Settings writes a <code>title-bar { }</code> block into settings.kdl: colours and corner radius from the theme, and the font and which buttons on which side from the system's settings (<code>button-layout</code>, <code>font-name</code>), the same ones GTK apps follow.</li>
+    <li>Dragging it moves the window, a double click maximizes, the window's edges resize. Buttons act when you let go, so you can slide off one to change your mind.</li>
+  </ol>
+  <div class="lever"><b>Levers here</b>Bar height and button size (constants at the top of <code>title_bar.rs</code>, GTK's sizes). Giving the bar to other programs: one condition in <code>mapped.rs</code>.</div>
+  <div class="lever warn"><b>For the OS</b>On a fresh Debian, <code>button-layout</code> has only a close button. The distro must ship <code>:minimize,maximize,close</code> as its default.</div>
+  <div class="where">title_bar.rs: part_at() L97, draw() L179 · mapped.rs: normal_bar() L337, bar() L347 · input/mod.rs: on_frame_pressed() L3138, on_frame_released() L3203 · utils/mod.rs: is_cef() L153 · lnome-settings/settings.c (title-bar block) L953</div>
+</section>
+
+<section class="pg" id="comp-cast" data-t="Screen sharing" data-up="compositor">
+  <h1>Screen sharing is a PipeWire stream that niri draws into, in the kind of memory each app can take</h1>
+  <p class="lede">PipeWire is the system's pipe for sound and video. When Discord, OBS or a browser shares, lnome-portal asks you what to show, niri makes a stream, and the app reads frames from it. niri never sends pictures to the app directly.</p>
+  <figure><div class="gwrap" data-g="comp-cast"></div><figcaption>The top row happens once, when you click Share. The bottom row is every frame.</figcaption></figure>
+  <h2>Two kinds of memory</h2>
+  <div class="cols">
+    <div class="box"><h3>GPU memory (dmabuf)</h3><p>The app gets a handle to a picture that stays on the graphics card. Nothing is copied. niri offers it first.</p></div>
+    <div class="box"><h3>Ordinary memory</h3><p>For programs that can't read GPU memory. niri draws, then copies the picture back from the card. Costs more, works everywhere.</p></div>
+  </div>
+  <h2>The old-PipeWire problem, and the way around it</h2>
+  <div class="code-src" data-lang="rust" data-src="src/screencasting/pw_utils.rs">
+<script type="text/plain">/// lnome: PipeWire before 1.0 hands the first buffers to the app before it has told it about the
+/// link they're for. Newer libraries (in Flatpaks) turn those down and then get no frames at all,
+/// so once such an app is connected, the format is changed a little, which makes new buffers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SecondBuffers {
+    /// Nobody is connected, or just now.
+    Due,
+    /// Waiting for the changed format.
+    Asked,
+    Done,
+}</script></div>
+  <ol class="notes">
+    <li>That is why OBS stayed blank: Debian 12's PipeWire is 0.3.65, OBS's Flatpak brings 1.6. They disagree on the order of two messages.</li>
+    <li>niri changes the offered frame rate by a thousandth of a frame per second once the app is connected. PipeWire takes that as a new format and hands out new buffers, this time in an order the app accepts.</li>
+    <li>With PipeWire 1.0 or newer (Debian 13) it starts at <code>Done</code> and none of this runs. Workaround 26.</li>
+  </ol>
+  <div class="lever"><b>Levers here</b>Remote control of your screen by an app (the RemoteDesktop portal) doesn't exist yet. The portal side, with the picker, is on the <a href="#portal">Portal</a> page.</div>
+  <div class="where">pw_utils.rs: SecondBuffers L114, start_cast() L373, dequeue_buffer_and_render() L1189, pw_version() L1405 · src/dbus/mutter_screen_cast.rs</div>
+</section>
+
+<section class="pg" id="comp-sleep" data-t="Waking from sleep" data-up="compositor">
+  <h1>If the graphics card forgot everything during sleep, niri rebuilds it, and never stays on a black screen</h1>
+  <p class="lede">NVIDIA's closed driver empties video memory during sleep unless a driver setting tells it to save it. Then everything drawn before is gone, and frames can vanish without any error. niri checks for that after every wake, repairs it, and if nothing helps ends the session so the login screen comes back.</p>
+  <figure><div class="gwrap" data-g="comp-sleep"></div><figcaption>Left to right on a good wake. Down: only when something is wrong.</figcaption></figure>
+  <ol class="steps">
+    <li data-n="1"><b>Before sleep.</b> The list of open apps is written to <code>~/.local/state/lnome/session-apps</code>.</li>
+    <li data-n="2"><b>On waking.</b> niri asks the card whether it lost its memory. If it slept without saving it, niri rebuilds in any case, because the card has said "fine" and failed seconds later.</li>
+    <li data-n="3"><b>Rebuilding</b> treats the card as unplugged and plugged back in: new drawing context, all pictures loaded again. Windows survive.</li>
+    <li data-n="4"><b>Watching.</b> For 40 seconds it counts frames that really reached the screen, and draws a test. No frame for 3 seconds: rebuild, at most 4 times.</li>
+    <li data-n="5"><b>The guard.</b> For a minute, a separate thread checks that niri still answers. Stuck for 15 seconds: the session ends.</li>
+    <li data-n="6"><b>After logging in again</b>, lnome-dialogs offers to reopen the apps from step 1.</li>
+  </ol>
+  <div class="code-src" data-lang="rust" data-src="src/backend/tty.rs (on waking)">
+<script type="text/plain">// The GPU's own word can't be trusted right after waking: it has said "fine" and
+// failed seconds later. If it slept without its memory, rebuild in any case.
+let slept = crate::utils::wake_guard::sleep_count() != self.sleeps_before_pause;
+if slept && smithay::backend::drm::compositor::nvidia_memory_lost() {
+    info!("slept without the GPU's memory being kept");
+    reset_nodes.extend(self.devices.values().filter_map(|d| d.render_node));
+}</script></div>
+  <ol class="notes">
+    <li><b>The hidden trap</b> was in NVIDIA's driver: frames sent with a "wait for this" marker (a fence) need a piece of the memory that was wiped. The driver drops such frames and still says "OK". After a sleep like that, niri sends frames without fences (changed in <code>vendor/smithay</code>).</li>
+    <li>Without the driver setting, text in apps that were open can look garbled, since their own letters were in that memory, and X11 apps close. With <code>NVreg_PreserveVideoMemoryAllocations=1</code>, or NVIDIA's open driver, nothing is lost and none of this has to act.</li>
+    <li>Outside those minutes nothing runs: no thread, no timer.</li>
+  </ol>
+  <div class="lever"><b>Trying it without sleeping</b><code>touch $XDG_RUNTIME_DIR/lnome-test-gpu-rebuild</code>, then switch to another text screen (Ctrl+Alt+F3) and back.</div>
+  <div class="where">tty.rs: watch_display() L806, rebuild_all() L899 · wake_guard.rs: save_apps() L74, arm() L99, give_up() L144 · vendor/smithay/src/backend/drm/compositor/mod.rs: nvidia_memory_lost() · lnome-dialogs/reopen.c</div>
+</section>
+
 <section class="pg" id="shell" data-t="Shell" data-up="start">
   <h1>lnome-shell draws the dock, top bar and pop-ups on the CPU, from one event loop</h1>
-  <p class="lede">One Rust program, ~15,600 lines, no GTK and no GPU context. It is a Wayland client that asks niri for layer surfaces, draws them with tiny-skia (shapes) and resvg (icons and text), and reacts to events: niri's IPC stream, the settings file, the notification daemon, and system tools like <code>pactl</code> and <code>nmcli</code>.</p>
+  <p class="lede">One Rust program, ~18,100 lines, no GTK and no GPU context. It is a Wayland client that asks niri for layer surfaces, draws them with tiny-skia (shapes) and resvg (icons and text), and reacts to events: niri's IPC stream, the settings file, the notification daemon, and system tools like <code>pactl</code> and <code>nmcli</code>.</p>
   <figure><div class="gwrap" data-g="shell"></div>
   <figcaption>Top: what it draws. Bottom: what it listens to. The lock and login screens are the same binary started in another mode, as separate processes.</figcaption></figure>
   <h2>How it stays fast</h2>
@@ -579,7 +701,7 @@ if self.niri.screenshot_ui.is_record_mode() {
     <li>The dock is drawn as if it were on the left edge, then turned to where it really is (left, bottom or right).</li>
   </ol>
   <div class="lever"><b>Levers here</b>Anything visible around your windows: looks, timings, what's in the bar, what a click does. The shell can't see other windows' pixels, so blur behind the bar needs niri. Safe to experiment: a crash only restarts the shell.</div>
-  <div class="kids"><a href="#shell-dock">Dock ›</a><a href="#shell-topbar">Top bar ›</a><a href="#shell-quick">Quick settings ›</a><a href="#shell-notes">Notifications UI ›</a><a href="#shell-osd">Pop-ups ›</a><a href="#shell-grid">App grid ›</a><a href="#shell-lock">Lock screen ›</a><a href="#shell-greet">Login screen ›</a><a href="#shell-style">Bar style ›</a></div>
+  <div class="kids"><a href="#shell-dock">Dock ›</a><a href="#shell-topbar">Top bar ›</a><a href="#shell-quick">Quick settings ›</a><a href="#shell-notes">Notifications UI ›</a><a href="#shell-osd">Pop-ups ›</a><a href="#shell-grid">App grid ›</a><a href="#shell-lock">Lock screen ›</a><a href="#shell-greet">Login screen ›</a><a href="#shell-style">Bar style ›</a><a href="#shell-media">Now playing ›</a></div>
 </section>
 
 <section class="pg" id="shell-dock" data-t="Dock" data-up="shell">
@@ -596,9 +718,10 @@ if self.niri.screenshot_ui.is_record_mode() {
 </section>
 
 <section class="pg" id="shell-topbar" data-t="Top bar" data-up="shell">
-  <h1>The top bar is two pills on a transparent strip, fed by events instead of timers</h1>
+  <h1>The top bar is up to three pills on a transparent strip, fed by events instead of timers</h1>
   <figure><div class="gwrap" data-g="shell-topbar"></div></figure>
   <ul>
+    <li><b>Now-playing pill</b> (left, off by default): the song, with its own page: <a href="#shell-media">Now playing</a>.</li>
     <li><b>Clock pill</b> (centre): time and date in the formats from Settings, a dot or a bell pill for unread notifications, a red dot while recording.</li>
     <li><b>Status pill</b> (right): keyboard layout, volume, network, battery, optional CPU/RAM/disk, a cup for Caffeine.</li>
     <li><b>Reserved strip:</b> by default its height is kept free so maximized windows aren't covered. With "Keep windows below it" off, <code>cover.rs</code> watches where windows are and the bar hides while a window reaches under a pill.</li>
@@ -611,7 +734,7 @@ if self.niri.screenshot_ui.is_record_mode() {
 - microphone and speakers (for the pop-ups): the same, and `pactl list sinks`
 - brightness (for the pop-ups): inotify on sysfs
 - keyboard layout: niri IPC events (handled in status.rs)</script></div>
-  <div class="lever"><b>Open idea from the plan</b>A media widget (now playing, play/pause), and a "cost view" in Settings that shows what each widget costs in CPU and wake-ups (parity checklist, section E).</div>
+  <div class="lever"><b>Open idea from the plan</b>A "cost view" in Settings that shows what each widget costs in CPU and wake-ups (parity checklist, section E).</div>
 </section>
 
 <section class="pg" id="shell-quick" data-t="Quick settings" data-up="shell">
@@ -735,6 +858,34 @@ pub enum Material { Flat, Glass, Holo, Gold, Dots, Metal, Neon, Carbon }</script
 </section>
 
 <!-- ============================== SETTINGS APP ============================== -->
+<section class="pg" id="shell-media" data-t="Now playing" data-up="shell">
+  <h1>Now playing is a small helper that talks to the players, and three places that show it</h1>
+  <p class="lede">The same song can show in the top bar's pill (and the panel it grows into), beside the notification list, and in a <a href="#widgets">widget</a> on the desktop. All of it is off by default, and what is off doesn't run.</p>
+  <figure><div class="gwrap" data-g="shell-media"></div><figcaption>The widget uses the same two files, but inside lnome-widgets, so it doesn't need the shell.</figcaption></figure>
+  <div class="code-src" data-lang="c" data-src="lnome-media/main.c (header)">
+<script type="text/plain">// lnome-media: tells lnome-shell what's playing, for the now-playing pill and the notification menu.
+// The shell starts it only while one of them is on, and it ends when the shell closes its input.
+//
+//   out:  {"title":…}   the song, one JSON object a line, whenever something changes ({} = nothing)
+//         =0a1f…        the visualiser's bars, two hex digits each
+//         !             the volume couldn't be changed: the player has none
+//   in:   media.h's commands, and
+//         bars <frames a second> <how many>    the visualiser on; "bars 0 0": off (and not listening)</script></div>
+  <ol class="notes">
+    <li><b>media.c</b> follows every player over MPRIS, the standard way for a player to say what it plays and take commands. It only listens for signals; nothing polls. When several play, it shows one, and you can go to the next.</li>
+    <li><b>Covers</b> are fetched on a thread, cut square to at most 360 px, kept in a cache, and their main colour is worked out for the visualiser and buttons.</li>
+    <li><b>Volume</b> is the player's own. Players without one (browsers) get their sound turned up or down in PipeWire instead.</li>
+    <li><b>The visualiser</b> (<code>spectrum.c</code>) listens to the sound output, splits it into low to high notes (an FFT) and sends 32 bar heights. Only while it's visible and something plays; the microphone is never used and nothing is kept.</li>
+  </ol>
+  <div class="cols">
+    <div class="box"><h3>Pill</h3><p>Cover, or a turning record, the song, buttons if you like, a small visualiser. Scrolling on it changes the volume. Long names slide.</p></div>
+    <div class="box"><h3>Panel</h3><p>Click the pill and it grows into cover, progress, buttons, volume and visualiser. Wide or tall.</p></div>
+    <div class="box"><h3>Notification menu</h3><p>A section at the right of the notification list, with the same parts.</p></div>
+  </div>
+  <div class="lever"><b>Levers here</b>16 options in <code>[nowplaying]</code> (Settings → Now Playing). New visualiser looks: the <code>Look</code> list and <code>draw_bars()</code>. The panel's layout: <code>draw_panel()</code> and <code>draw_tall()</code>.</div>
+  <div class="where">media.rs: Config L86, Media::run() L424, draw_bars() L685, draw_panel() L1082 · lnome-common/media.c: pick() L489, art_thread() L140, sound_volume() L643 · lnome-common/spectrum.c: spectrum_read() L131</div>
+</section>
+
 <section class="pg" id="lnome-settings" data-t="Settings app" data-up="start">
   <h1>lnome Settings is one table of options plus hand-written pages for the things a table can't express</h1>
   <p class="lede">C and GTK4, ~13,200 lines in 27 files. Most pages are generated from the options table: a row says what the setting is, the page draws a switch or slider for it, and the generator knows what niri should get. Pages that talk to system services (Wi-Fi, Bluetooth, Sound, Displays, Users...) are written by hand.</p>
@@ -833,7 +984,7 @@ if (lock-before-suspend) before-sleep "lnome-lock";</script></div>
 
 <!-- ============================== DIALOGS ============================== -->
 <section class="pg" id="dialogs" data-t="Dialogs" data-up="start">
-  <h1>lnome-dialogs is one background program that answers eight different system questions</h1>
+  <h1>lnome-dialogs is one background program that answers ten different system questions</h1>
   <p class="lede">GNOME spreads these across gnome-shell, gnome-session and helpers. lnome puts them in one GTK app started at login with <code>--service</code>. A second start (<code>lnome-dialogs --end-session power-off</code>) passes its command line to the running one, a GtkApplication feature.</p>
   <figure><div class="gwrap" data-g="dialogs"></div><figcaption>Click a module to jump to its notes.</figcaption></figure>
   <div class="code-src" data-lang="c" data-src="lnome-dialogs/main.c (on_startup)">
@@ -841,16 +992,29 @@ if (lock-before-suspend) before-sleep "lnome-lock";</script></div>
 	ui_init();
 	g_application_hold(app); // a session service: stays until logout
 	if (!g_getenv("LNOME_DIALOGS_NO_SERVICES")) {
-		polkit_agent_start();
-		session_manager_start();
-		battery_start();
-		awake_start();
-		usb_start();
-		events_start();
-		keyring_start();   // only when built with gcr
+		if (want("polkit"))
+			polkit_agent_start();
+		if (want("session"))
+			session_manager_start();
+		if (want("battery"))
+			battery_start();
+		if (want("awake"))
+			awake_start();
+		if (want("usb"))
+			usb_start();
+		if (want("events"))
+			events_start();
+		if (want("nm-agent"))
+			nm_agent_start();
+		if (want("reopen"))
+			reopen_start();
+#ifdef HAVE_GCR
+		if (want("keyring"))
+			keyring_start();
+#endif
 	}
 }</script></div>
-  <ol class="notes"><li>Each module registers its D-Bus name or starts watching its service. <code>LNOME_DIALOGS_NO_SERVICES=1</code> skips all of them, for testing next to a running copy. <code>--demo polkit</code> etc. shows a dialog's looks without acting.</li></ol>
+  <ol class="notes"><li><code>want()</code> lets a test start just one module. Each module registers its D-Bus name or starts watching its service. <code>LNOME_DIALOGS_NO_SERVICES=1</code> skips all of them, for testing next to a running copy. <code>--demo polkit</code> etc. shows a dialog's looks without acting.</li></ol>
   <div class="cols">
     <div class="box" id="dlg-polkit"><h3>polkit.c: admin password</h3><p>polkitd asks over the system bus; the dialog shows "Authentication Required"; polkit's own setuid helper runs PAM. The typed password goes straight from the field to the helper and is never checked or kept here.</p></div>
     <div class="box" id="dlg-session"><h3>session.c: Log Out / Restart / Power Off</h3><p>Owns <code>org.gnome.SessionManager</code>. Apps register "unsaved work" inhibitors here. Shows a 60 s countdown, or the list of blocking apps with "… Anyway".</p></div>
@@ -860,8 +1024,10 @@ if (lock-before-suspend) before-sleep "lnome-lock";</script></div>
     <div class="box" id="dlg-events"><h3>events.c: device and media pop-ups</h3><p>Bluetooth devices connecting and the next song, as small pop-ups through lnome-shell.</p></div>
     <div class="box" id="dlg-hang"><h3>hang.c: not responding</h3><p>Started by niri after 5 s without a pong. Wait, or Force Quit. Goes away if the app answers.</p></div>
     <div class="box" id="dlg-keyring"><h3>keyring.c: keyring prompts</h3><p>"Unlock keyring" and gpg's pinentry in lnome's look instead of gcr-prompter's. gcr does the talking with the passwords encrypted on the bus. Off in Settings → Pop-ups.</p></div>
+    <div class="box" id="dlg-nm"><h3>nmagent.c: network passwords</h3><p>NetworkManager asks it for what it doesn't have: a new Wi-Fi network's password, one that changed, a work or school login, a VPN. Looks in the keyring first, under GNOME's names, so old connections keep working. No password is ever on a command line.</p></div>
+    <div class="box" id="dlg-reopen"><h3>reopen.c: after a failed wake</h3><p>If the screen didn't come back from sleep and the session had to end, it offers at the next login to open your apps again. <a href="#comp-sleep">How waking works</a></p></div>
   </div>
-  <div class="where">lnome-dialogs/ (2,600 lines) · shared look: lnome-common/dialog-style.h · window rule in config.kdl: centred, rounded, never in screenshots</div>
+  <div class="where">lnome-dialogs/ (3,300 lines) · shared look: lnome-common/dialog-style.h · window rule in config.kdl: centred, rounded, never in screenshots</div>
 </section>
 
 <!-- ============================== NOTIFYD ============================== -->
@@ -903,7 +1069,7 @@ if (lock-before-suspend) before-sleep "lnome-lock";</script></div>
 <script type="text/plain">[preferred]
 default=lnome;
 org.freedesktop.impl.portal.Secret=gnome-keyring;</script></div>
-  <ol class="notes"><li>Debian 12's xdg-desktop-portal 1.16 ignores this file, so lnome also ships its own list of <code>.portal</code> files (<code>resources/portals/</code>) and points <code>XDG_DESKTOP_PORTAL_DIR</code> at them (workaround 16). </li><li><b>Screen sharing</b> (<code>cast.c</code>): the app asks, lnome-portal shows the picker (screens and windows), then asks niri for the stream through its Mutter ScreenCast API. niri offers GPU memory first and ordinary memory for apps that can't take that.</li><li>The rest: <code>apps.c</code> (Open with, web apps, your name and picture, wallpaper), <code>session.c</code> (staying awake, background, privacy switches, e-mail), <code>notify.c</code> (passed on to lnome-notifyd), <code>print.c</code>.</li></ol>
+  <ol class="notes"><li>Debian 12's xdg-desktop-portal 1.16 ignores this file, so lnome also ships its own list of <code>.portal</code> files (lnome's and the keyring's) (<code>resources/portals/</code>) and points <code>XDG_DESKTOP_PORTAL_DIR</code> at them (workaround 16). </li><li><b>Screen sharing</b> (<code>cast.c</code>): the app asks, lnome-portal shows the picker (screens and windows), then asks niri for the stream through its Mutter ScreenCast API. The frames themselves: <a href="#comp-cast">Screen sharing</a>.</li><li>The rest: <code>apps.c</code> (Open with, web apps, your name and picture, wallpaper), <code>session.c</code> (staying awake, background, privacy switches, e-mail), <code>notify.c</code> (passed on to lnome-notifyd), <code>print.c</code>.</li></ol>
   <div class="code-src" data-lang="c" data-src="lnome-portal/chooser.c (fhi_chooser)">
 <script type="text/plain">static gboolean fhi_chooser(Request *r, const char *title, GVariant *opts) {
 	Chooser *c = r->data;
@@ -925,6 +1091,9 @@ org.freedesktop.impl.portal.Secret=gnome-keyring;</script></div>
     <li><code>start_folder</code>: where the app asked, else the folder last used from that app (<code>~/.local/state/lnome/portal-folders.ini</code>), else Downloads or home.</li>
     <li>FHI missing, too old or crashed: GTK's chooser appears instead.</li>
   </ol>
+  <div class="lever warn"><b>A trap</b>xdg-desktop-portal may kill apps it believes run without a window, if an old "no" for background is stored. That is what "crashed" Discord. <code>session.c</code> therefore reports every running Flatpak as having a window.</div>
+  <div class="lever"><b>Not there yet</b>RemoteDesktop (an app controlling your mouse and keyboard), and location.</div>
+  <div class="where">lnome-portal/: main.c (requests, sessions) · ui.c (the dialogs' shared look) · cast.c: start_sharing() L246, find_again() L443 (shares remembered) · session.c: running_apps() L138</div>
   <p><b>Can't be reached:</b> programs that build their own GTK dialog (file-roller, gnome-disks, LibreOffice's GTK plugin, Audacity) or draw their own (Java). <b>Settings portal:</b> tells apps dark/light, the accent colour and contrast, with a signal when they change.</p>
 </section>
 
@@ -978,7 +1147,7 @@ if (!W.media.image && small) { ... W.bake = video_bake(W.uri, W.frame_w, W.frame
     <li>Normal and Dithered use <code>render_size</code>: Normal = the "resolution" percentage of the screen, Dithered = one pixel per <code>pixel-size</code> block.</li>
     <li>"small" = the frames are at most a quarter of the video's pixels. Then a smaller copy of the video is pre-rendered once (<a href="#wp-video">Decoding</a>), and later runs decode that copy.</li>
   </ol>
-  <div class="where">main.c: reload() ~L1765, render_size() L485, stop_playback() L1447, schedule_reload()</div>
+  <div class="where">main.c: reload() ~L1909, render_size() L501, stop_playback() L1583, schedule_reload()</div>
 </section>
 
 <section class="pg" id="wp-video" data-t="Decoding" data-up="wallpaper">
@@ -1002,7 +1171,7 @@ appsink name=sink max-buffers=1 drop=true sync=true enable-last-sample=false</sc
     <tr><td data-l="Stop">Loop cache</td><td data-l="When">An animation that fits in 64 MB after one pass (<code>loop_capture</code>, <code>LOOP_CACHE_MAX</code>)</td><td data-l="Saves">Decoding: GStreamer is stopped and frames replay from memory. ASCII frames are stored as character keys, XOR'd with the previous frame and zlib'd, so minutes fit.</td></tr>
     <tr><td data-l="Stop">Pre-rendered copy</td><td data-l="When">Frames ≤ ¼ of the video's pixels (ASCII nearly always)</td><td data-l="Saves">A VP8 WebM at exactly the frame size, made once in the background and kept in a cache folder. Decoding 384×108 instead of 1920×1080 or 4K.</td></tr>
   </tbody></table></div>
-  <div class="where">video.c: video_new() L197, on_bus() L114, video_bake() · main.c: loop_capture() ~L1005, loop_tick() L1131, on_tick() L1153</div>
+  <div class="where">video.c: video_new() L197, on_bus() L114, video_bake() · main.c: loop_capture() ~L1140, loop_tick() L1269, on_tick() L1288</div>
 </section>
 
 <section class="pg" id="wp-normal" data-t="Normal + Dithered" data-up="wallpaper">
@@ -1026,7 +1195,7 @@ appsink name=sink max-buffers=1 drop=true sync=true enable-last-sample=false</sc
     <li>It is fully damaged every frame (<code>commit(o, b, TRUE)</code>). The comment explains why: for a small buffer, checking what changed costs more than uploading it.</li>
     <li><b>blit_changed</b> is only for compositors without lnome's protocol: the CPU upscales into a full-screen buffer and damages only bands of 16 rows that changed.</li>
   </ol>
-  <div class="where">main.c: draw_output() L780, blit_changed() L511 · effects.c: effect_place() L361, effect_dither() L316, effect_upscale_nearest() L327</div>
+  <div class="where">main.c: draw_output() L913, blit_changed() L527 · effects.c: effect_place() L365, effect_dither() L320, effect_upscale_nearest() L331</div>
 </section>
 
 <section class="pg" id="wp-ascii" data-t="ASCII from a file" data-up="wallpaper">
@@ -1101,7 +1270,7 @@ return mix(bg, fg, cov);</script></div>
     <li>Per pixel: two texture reads and a dozen arithmetic operations. That is about as cheap as a shader gets, close to drawing a plain texture.</li>
     <li>It only runs on damaged rectangles. If the wallpaper is covered by windows, niri doesn't draw it at all.</li>
   </ol>
-  <div class="where">effects.c: ascii_new() L405, ascii_cell_key() L504, ascii_keys() L519, ascii_render() L527 (CPU fallback) · main.c: ascii_frame() L1098, draw_text_cells() L565 · niri: scaled_surface.rs text_damage() L305, scaled_surface.frag text_cells() L52</div>
+  <div class="where">effects.c: ascii_new() L409, ascii_cell_key() L508, ascii_keys() L523, ascii_render() L531 (CPU fallback) · main.c: ascii_frame() L1233, draw_text_cells() L586 · niri: scaled_surface.rs text_damage() L333, scaled_surface.frag text_cells() L60</div>
 </section>
 
 <section class="pg" id="wp-gen" data-t="Generated scenes" data-up="wallpaper">
@@ -1149,7 +1318,7 @@ if (full) {
     <li>The black hole map is traced once on a worker thread (<code>blackhole.c</code>, real light bending) and sent once.</li>
     <li>On compositors without lnome's protocol, only the black hole works (<code>draw_generated_cpu</code> shades every pixel on the CPU). The other scenes show a plain colour there.</li>
   </ol>
-  <div class="where">main.c: draw_generated_gpu() L755, gen_header() L707 (the numbers, shared with text mode), gen_text() L823 (which path) · blackhole.c · frag: generated(), gen_black_hole(), disk_tex(), nearest()</div>
+  <div class="where">main.c: draw_generated_gpu() L768, gen_header() L719 (the numbers, shared with text mode), gen_text() L836 (which path) · blackhole.c · frag: generated(), gen_black_hole(), disk_tex(), nearest()</div>
   <div class="kids"><a href="#wp-text">Text mode ›</a></div>
 </section>
 
@@ -1211,7 +1380,7 @@ if (!dark && g->steady > 0.0f) {
   <p>A star is about 1 pixel wide. Sampled once per character, it would almost never land on the sample point, and the sky would go empty. <code>stars()</code> in the shader therefore shows the brightest star <i>inside</i> each character when it runs per character (<code>g0.w = 2</code>), and the starfield's stars are made at least half a character big. In niri's per-pixel path nothing changes (<code>stars_px</code>).</p>
   <div class="lever"><b>Levers here</b><code>ascii-fps</code> and <code>ascii-steadiness</code> (Settings → Wallpaper → ASCII style). Characters across (<code>columns</code>): the work grows with the number of characters, but even at 400 across the GPU part is 0.3 ms. Next steps: the same idea for Dithered (worked out per block, not per pixel), and an idle slowdown.</div>
   <div class="lever warn"><b>Keep in step</b><code>gen_uniforms()</code> in main.c turns the header into the shader's numbers exactly like <code>GenLayout::uniforms</code> in niri's scaled_surface.rs. Change one, change the other, or text mode and niri's path will draw different scenes.</div>
-  <div class="where">cells.c: gpu_cells_new() L105, gpu_cells_set_map() L194, fetch() L217, gpu_cells_render() L237, gpu_cells_take_gpu_ms() L314, level_table() L350, text_grid_update() L361 · main.c: DAMAGE_GAP L581, draw_text_cells() L586, gen_header() L707, gen_uniforms() L805, gen_text() L823, gen_fps() L829, draw_generated_text() L835, start_generated() L1844 · scene-glsl.cmake · frag: stars() / stars_px()</div>
+  <div class="where">cells.c: gpu_cells_new() L105, gpu_cells_set_map() L194, fetch() L217, gpu_cells_render() L237, gpu_cells_take_gpu_ms() L314, level_table() L350, text_grid_update() L361 · main.c: DAMAGE_GAP L581, draw_text_cells() L586, gen_header() L719, gen_uniforms() L818, gen_text() L836, gen_fps() L849, draw_generated_text() L855, start_generated() L1864 · scene-glsl.cmake · frag: stars() / stars_px()</div>
 </section>
 
 <section class="pg" id="wp-power" data-t="Pausing + power" data-up="wallpaper">
@@ -1239,7 +1408,7 @@ static int fps_now(int fallback) {
     <li>24 fps is the floor Power Saver goes to for Normal and Dithered scenes. ASCII scenes in text mode have their own rate, <code>ascii-fps</code> (default 12, <code>gen_fps()</code>), which Power Saver caps at 24 too.</li>
     <li>"Hidden" catches covered wallpapers, but not a wallpaper that is only partly covered: one visible pixel keeps the whole thing running.</li>
   </ol>
-  <div class="where">main.c: frame_done() L410, on_tick() L1153 (the "waiting" checks), paused_for_power() L2131, on_power_tick() L2140, fps_now() L302</div>
+  <div class="where">main.c: frame_done() L426, on_tick() L1288 (the "waiting" checks), paused_for_power() L2277, on_power_tick() L2286, fps_now() L316</div>
 </section>
 
 <section class="pg" id="wp-cost" data-t="What each path costs" data-up="wallpaper">
@@ -1311,10 +1480,69 @@ damage=64.5        # % of the screen niri redraws a frame</script></div>
     <li>Keep the screen still while it runs: windows redrawing are counted too.</li>
     <li>Or press Measure in Settings → Wallpaper, which compares with the wallpaper held still.</li>
   </ol>
-  <div class="where">wpcost.c: gpus_now() L163, battery_watts() L214, wp_stats() L246, update() L355, measure_step() L431, on_measure() L478 · main.c: stats_mode() L2279, on_stats() L2291, on_report() L2327, on_hold() L2350 · settings.c: ascii-fps L269, ascii-steadiness L273 · measure.sh</div>
+  <div class="where">wpcost.c: gpus_now() L163, battery_watts() L214, wp_stats() L246, update() L359, measure_step() L435, on_measure() L482 · main.c: stats_mode() L2299, on_stats() L2312, on_report() L2348, on_hold() L2371 · settings.c: ascii-fps L270, ascii-steadiness L274 · measure.sh</div>
 </section>
 
 <!-- ============================== NIGHT LIGHT ============================== -->
+<!-- ============================== WIDGETS ============================== -->
+<section class="pg" id="widgets" data-t="Widgets" data-up="start">
+  <h1>Widgets live in a program that isn't even started while you have none</h1>
+  <p class="lede"><code>lnome-widgets</code> gives small widgets a place on the desktop, over the wallpaper and under your windows. lnome-shell starts it when the first widget is added and stops it when the last one goes. Two exist: a clock and now playing.</p>
+  <figure><div class="gwrap" data-g="widgets"></div></figure>
+  <div class="code-src" data-lang="rust" data-src="lnome-shell/src/widgets.rs — update() (the start)">
+<script type="text/plain">let output = output.unwrap_or_default();
+if !any() {
+    if self.runner.take().is_some() {
+        info!("no widgets: lnome-widgets stops");
+    }
+    return;
+}</script></div>
+  <ol class="notes">
+    <li><code>any()</code> reads <code>~/.config/lnome/widgets.ini</code>. No group in it means no widget, and no process.</li>
+    <li><b>Each widget is its own small surface.</b> There is no screen-sized one, so clicks between widgets go through and empty space costs nothing.</li>
+    <li><b>They sit on a grid</b> of 76 px cells. Drag one and the grid appears, with the place where it will land. A right click opens its options in Settings.</li>
+  </ol>
+  <h2>A widget nobody can see stops</h2>
+  <div class="code-src" data-lang="c" data-src="lnome-widgets/main.c — on_frame()">
+<script type="text/plain">// niri wants the next frame. It asks at once while the widget can be seen, about once a second when it
+// can't (and for nothing while the screen is off).
+static void on_frame(void *data, struct wl_callback *cb, uint32_t time) {
+	LnomeWidget *w = data;
+	wl_callback_destroy(cb);
+	w->frame = NULL;
+	gint64 now = g_get_monotonic_time();
+	gboolean seen = now - w->frame_at < 400000;
+	set_seen(w, seen);
+	if (!seen) { // once more: how fast niri asks after this one tells whether it can be seen again
+		draw_now(w);
+		return;
+	}</script></div>
+  <ol class="notes"><li>niri asks visible surfaces for the next frame at once, and hidden ones about once a second. So the time between two requests tells whether windows cover the widget. Hidden, it isn't drawn, and it's told, so the now-playing widget also stops listening to the sound.</li></ol>
+  <h2>What a widget is made of</h2>
+  <div class="cols">
+    <div class="box"><h3>clock.widget</h3><p>A text file: name, icon, sizes (in grid cells) and options. Settings builds the whole options page from it and never loads the widget's code.</p></div>
+    <div class="box"><h3>clock.so</h3><p>The code: <code>create</code>, <code>destroy</code>, <code>draw</code>, and if wanted <code>click</code>, <code>scroll</code>, <code>motion</code>, <code>seen</code>. It draws with cairo and gets the theme's colours ready to use.</p></div>
+  </div>
+  <div class="code-src" data-lang="ini" data-src="lnome-packages/widget-clock/clock.widget (shortened)">
+<script type="text/plain">[Widget]
+Name=Clock
+Sizes=small:2x2:Small;wide:4x2:Wide;bar:4x1:Bar;
+Options=style;background;seconds;h12;date;
+
+[Option style]
+Title=Style
+Choices=digital:Digits;hands:Hands;
+
+[Option h12]
+Title=12-hour time
+Default=false
+Only=style=digital</script></div>
+  <p>Both files go into <code>/usr/lib/lnome/widgets</code> or <code>~/.local/share/lnome/widgets</code>, so each widget can be a package of its own, built without the rest of lnome. Like Settings packages, they carry an ABI number, and one built for another version is left out.</p>
+  <div class="lever"><b>Levers here</b>New widgets: copy <code>lnome-packages/widget-clock/</code> (about 130 lines). The grid's cell size and margins: the defines at the top of <code>lnome-widgets/main.c</code>.</div>
+  <div class="lever warn"><b>The rule</b>No widget on the desktop, nothing running. Anything added here must keep that true.</div>
+  <div class="where">lnome-widgets/widget.h · main.c: find_place() L221, on_frame() L272, load_class() L459, drag_begin() L735 · lnome-common/widgets.h · lnome-shell/src/widgets.rs · lnome-settings/desktop-widgets.c</div>
+</section>
+
 <section class="pg" id="nightlight" data-t="Night Light" data-up="start">
   <h1>Night Light sleeps almost always, and wakes to bend each screen's colour curve</h1>
   <p class="lede">Every 30 seconds, or when <code>[nightlight]</code> changes, it works out the colour temperature for now (a schedule, or sunset/sunrise from your time zone's city, so nothing asks where you are) and hands niri a new gamma ramp.</p>
@@ -1585,6 +1813,12 @@ const SEE=[
 ["Notification pop-ups and list","lnome-shell + lnome-notifyd","notify.rs; lnome-notifyd/main.c","notifyd"],
 ["Volume, brightness, Caps Lock pop-up","lnome-shell","osd.rs","shell-osd"],
 ["App grid (Super+D)","lnome-shell","appgrid.rs, apps.rs","shell-grid"],
+["Now playing: pill, panel, notification menu","lnome-shell + lnome-media","media.rs; lnome-media/, lnome-common/media.c","shell-media"],
+["Widgets on the desktop","lnome-widgets","lnome-widgets/main.c; lnome-packages/widget-*","widgets"],
+["Title bar on Spotify and the like","niri","src/ui/title_bar.rs","comp-titlebar"],
+["“What do you want to share?”","lnome-portal + niri","lnome-portal/cast.c; src/screencasting/","comp-cast"],
+["Wi-Fi or VPN password prompt","lnome-dialogs","nmagent.c","dialogs"],
+["Black, then back, after sleep","niri","src/backend/tty.rs, src/utils/wake_guard.rs","comp-sleep"],
 ["Lock screen","lnome-shell --lock","lock.rs, pam.rs, resources/lnome-lock","shell-lock"],
 ["Login screen","lnome-shell --greet","greet.rs, greetd.rs, resources/greeter/","shell-greet"],
 ["Wallpaper","lnome-wallpaper (+ niri shader)","lnome-wallpaper/; src/render_helpers/scaled_surface.rs","wallpaper"],
@@ -1606,22 +1840,25 @@ const SEE=[
 ["Bar and dock shape and material","lnome-shell","style.rs","shell-style"]];
 
 const REPO=[
-["src/","niri, with lnome's changes marked lnome:","Rust","~82k lines"],
+["src/","niri, with lnome's changes marked lnome:","Rust","~87k lines"],
 ["niri-config/, niri-ipc/","config format, IPC types","Rust","~11.7k"],
-["lnome-shell/","dock, top bar, pop-ups, grid, lock, login","Rust","15.6k"],
-["lnome-monitors/","monitors.xml parsing and matching","Rust","320"],
-["lnome-settings/","the Settings app","C, GTK4","13.2k"],
-["lnome-wallpaper/","wallpaper","C, GStreamer","3.6k"],
-["lnome-dialogs/","system dialogs","C, GTK4","2.6k"],
-["lnome-portal/","portal backend","C, GTK4","3k"],
+["lnome-shell/","dock, top bar, pop-ups, grid, lock, login","Rust","18.1k"],
+["lnome-monitors/","monitors.xml parsing and matching","Rust","0.3k"],
+["lnome-settings/","the Settings app","C, GTK4","14.2k"],
+["lnome-wallpaper/","wallpaper","C, GStreamer","4.3k"],
+["lnome-dialogs/","system dialogs","C, GTK4","3.3k"],
+["lnome-portal/","portal backend","C, GTK4","3.1k"],
 ["lnome-recorder/","screen recorder","C, GStreamer","870"],
 ["lnome-notifyd/","notification server","C, GIO","585"],
 ["lnome-nightlight/","Night Light","C","410"],
+["lnome-widgets/","runs the widgets on the desktop; widget.h, what a widget is made of","C, cairo","1.1k"],
+["lnome-media/","now playing for the shell: players and the visualiser's sound","C, GIO, PipeWire","125"],
+["vendor/smithay/","the library niri is built on, with lnome's changes for waking up on NVIDIA and step timers","Rust",""],
 ["lnome-askpass/","ssh/git password prompt","C, GTK4","310"],
-["lnome-common/","theme.h, dialog-style.h, shared by C apps","C","420"],
-["lnome-packages/","optional Settings packages (tablet)","C","260"],
+["lnome-common/","shared by the C parts: theme.h, dialog-style.h, media.c, spectrum.c, widgets.h","C","1.7k"],
+["lnome-packages/","packages of their own: the tablet page, the widgets","C","1.1k"],
 ["resources/","config, session scripts, themes, portals, greeter, units","sh, kdl, ini",""],
-["scripts/","install-local.sh, install-greeter.sh","sh","280"],
+["scripts/","install-local.sh, install-greeter.sh, faster-boot.sh","sh","280"],
 ["lnome-plan/","parity checklist, packages, workarounds, reviews, this guide","md",""]];
 
 const WK=[
@@ -1663,20 +1900,32 @@ const OPEN=[
 ["Parity","Location services on/off and per app"],
 ["Parity","Sharing: device name, file and media sharing, remote desktop, SSH"],
 ["Parity","Software updates: link to the distro updater"],
-["Parity","Window buttons layout (min/max/close), focus mode"],
+["Parity","Window buttons layout and focus mode as settings"],
+["Parity","External monitor brightness (DDC)"],
+["Recorder","Single windows, pause, separate sound tracks, webcam, replay buffer"],
+["Portal","Remote control of the screen by apps (RemoteDesktop)"],
 ["Parity","Input methods (IBus) for CJK"],
 ["Packages","Printers: built in or a package?"],
 ["Packages","Confirm dropping: online accounts, search providers, GNOME Software, problem reporting, file history"],
 ["Packages","An apt repository for packages, and an install list in Settings"],
-["Shell","Media widget; per-widget cost view in Settings"],
+["Shell","Per-widget cost view in Settings"],
 ["Shell","Real blur behind the bar (needs niri)"],
 ["Apps","Proper X11 to Wayland clipboard in satellite (data-control)"],
 ["FHI","Test Places (USB, phones, shares); thumbnails"],
+["Distro","Which apps come preinstalled?"],
+["Distro","Installer: Calamares (recommended) or Debian's own?"],
 ["Distro","Debian 13 base: undo the 26 workarounds; packaging (FHI with system defaults, Helium in GTK mode)"]];
 
 const GLOSS=[
 ["text mode","lnome-wallpaper’s way of showing a generated scene in ASCII: worked out once per character on the GPU, and only the characters that changed are sent to niri, like a real text terminal (cells.c)"],
 ["timer query","A question put to the graphics card: how long did this piece of work take? Gives the wallpaper its own GPU time (GL_EXT_disjoint_timer_query)"],
+["PipeWire","The system service sound and shared screens flow through. Programs give it streams and read from them."],
+["dmabuf","A handle to a picture that stays in the graphics card's memory, so two programs can use it without copying."],
+["Fence","A note that goes with a frame: “wait until this drawing is done”."],
+["MPRIS","The standard way media players say what they play and take commands, over D-Bus."],
+["CEF","Chromium Embedded Framework: a web browser packed inside another program. Spotify is built on it."],
+["Mirror","A display that shows another one's picture and isn't part of the desktop itself."],
+["Secret agent","The program NetworkManager asks for Wi-Fi and VPN passwords. In lnome: lnome-dialogs."],
 ["Compositor","The program that draws all windows onto the screen and routes input. In lnome: niri."],
 ["Wayland","The protocol between the compositor and programs that show windows. Replaces X11."],
 ["X11, Xwayland","The older display system. Xwayland runs X11 apps inside a Wayland session."],
@@ -1703,22 +1952,39 @@ const GLOSS=[
 const G={
 start:{w:1000,h:630,n:[
 ["shell",20,20,180,"lnome-shell","Rust: dock, top bar,|lock, login, app grid","shell"],
-["wp",215,20,180,"lnome-wallpaper","C: the background","wallpaper"],
+["wp",215,20,180,"lnome-wallpaper","C: the background,|and lnome-widgets","wallpaper"],
 ["nl",410,20,180,"lnome-nightlight","C: warmer colours","nightlight"],
 ["rec",605,20,180,"lnome-recorder","C: screen recording","recorder"],
 ["apps",800,20,180,"Your apps","GTK, Qt, Electron,|X11 via satellite","apps","ext"],
 ["niri",20,175,960,"lnome's niri, the compositor","the only program that draws the screen and reads keyboard and mouse","compositor","core"],
 ["bus",20,300,960,"D-Bus: session bus and system bus","","talk","bus"],
 ["set",20,410,180,"lnome-settings","C/GTK4: the Settings|app and helpers","lnome-settings"],
-["dlg",215,410,180,"lnome-dialogs","C/GTK4: passwords,|power off, battery","dialogs"],
+["dlg",215,410,180,"lnome-dialogs","C/GTK4: passwords,|power off, Wi-Fi keys","dialogs"],
 ["ntf",410,410,180,"lnome-notifyd","C: keeps|notifications","notifyd"],
-["por",605,410,180,"lnome-portal","C/GTK4: file dialogs,|screenshots for apps","portal"],
+["por",605,410,180,"lnome-portal","C/GTK4: file dialogs,|screen sharing","portal"],
 ["fhi",800,410,180,"FHI","terminal + files|(its own repo)","fhi","ext"],
 ["ini",130,550,360,"settings.ini + theme files","~/.config/lnome: one writer, many readers","config","file"],
 ["boot",530,550,360,"Start-up chain","greetd → lnome-session → systemd → niri","boot","ext"]],
 e:[["shell","niri","layer-shell + IPC"],["wp","niri","lnome_wallpaper_v1"],["nl","niri","gamma control"],["rec","niri","screencopy"],["apps","niri","Wayland / X11"],
-["niri","bus","Mutter + GNOME APIs","b"],["set","bus","NM, BlueZ, UPower…"],["dlg","bus","polkit, logind"],["ntf","bus","Notify()"],["por","bus","portal backend"],["fhi","bus","FileManager1"],
+["niri","bus","Mutter + GNOME APIs","b"],["set","bus","NM, BlueZ, UPower…"],["dlg","bus","polkit, logind, NM"],["ntf","bus","Notify()"],["por","bus","portal backend"],["fhi","bus","FileManager1"],
 ["set","ini","writes"]]},
+
+map:{w:1000,h:1300,n:[
+["a1",20,20,225,"Your apps","GTK, Qt, Chromium","apps","ext"],["a2",265,20,225,"xwayland-satellite","X11 apps","apps","ext"],["a3",510,20,225,"Flatpak apps","Discord, OBS…","portal","ext"],["a4",755,20,225,"FHI","terminal + files","fhi","ext"],
+["wl",20,120,960,"Wayland: how every program shows something","","talk","bus"],
+["n",20,210,960,"lnome's niri, the compositor","the only program that draws the screen and reads keyboard and mouse","compositor","core"],
+["c1",20,310,180,"Windows","minimize, tiling","comp-windows"],["c2",215,310,180,"Title bars","for apps without one","comp-titlebar"],["c3",410,310,180,"Displays","layouts, mirroring","comp-displays"],["c4",605,310,180,"Screen sharing","PipeWire streams","comp-cast"],["c5",800,310,180,"Waking up","GPU rebuild, guard","comp-sleep"],
+["c6",20,370,180,"Not responding","5 s without an answer","comp-hang"],["c7",215,370,180,"Screenshots","and the Record chip","comp-screenshot"],["c8",410,370,180,"GPU wallpaper","its shaders","comp-wallpaper-gpu"],["c9",605,370,180,"Curtain, cursor","start-up fade, glow","comp-curtain"],["c0",800,370,180,"IPC socket","actions + events","comp-ipc"],
+["w2",20,460,960,"Wayland again: lnome's own programs use it too, with a few extra protocols","","talk","bus"],
+["s1",20,570,180,"lnome-shell","dock, top bar, pop-ups,|now playing, app grid","shell"],["s2",215,570,180,"lock + login","the shell, as programs|of their own","shell-lock"],["s3",410,570,180,"lnome-wallpaper","file, video or a|generated scene","wallpaper"],["s4",605,570,180,"lnome-widgets","only while there|are widgets","widgets"],["s5",800,570,180,"nightlight, recorder","warmer colours,|screen videos","recorder"],
+["b",20,690,960,"D-Bus, session bus: you and your programs","","talk","bus"],
+["d1",20,790,180,"lnome-dialogs","passwords, power off,|battery, USB, Wi-Fi keys","dialogs"],["d2",215,790,180,"lnome-notifyd","keeps the|notifications","notifyd"],["d3",410,790,180,"lnome-portal","what apps ask for:|files, sharing, printing","portal"],["d4",605,790,180,"lnome-media","what's playing,|only when shown","shell-media"],["d5",800,790,180,"lnome-settings","the app, and its|hidden service","lnome-settings"],
+["sb",20,920,960,"D-Bus, system bus: the computer","","talk","bus"],
+["y1",20,1020,180,"logind, polkit","sleep, admin rights","","ext"],["y2",215,1020,180,"UPower, UDisks","battery, USB sticks","","ext"],["y3",410,1020,180,"NetworkManager","Wi-Fi, VPN","","ext"],["y4",605,1020,180,"BlueZ","Bluetooth","","ext"],["y5",800,1020,180,"AccountsService…","users, date, language","","ext"],
+["f1",20,1130,225,"settings.ini","Settings writes,|the others read","config","file"],["f2",265,1130,225,"theme files","colours, corners","theme","file"],["f3",510,1130,225,"settings.kdl + config.kdl","what niri reads","set-table","file"],["f4",755,1130,225,"widgets.ini, monitors.xml","which widgets and where;|display layouts","widgets","file"],
+["g1",20,1230,225,"greetd → lnome-session","login, before all this","boot","ext"],["g2",265,1230,225,"swayidle","dim, lock, sleep","set-idle","ext"],["g3",510,1230,225,"PipeWire","sound and shared screens","comp-cast","ext"],["g4",755,1230,225,"GNOME Keyring","saved passwords","dialogs","ext"]],
+e:[["a1","wl"],["a2","wl"],["a3","wl"],["a4","wl"],["wl","n","","b"],["s1","w2","layer-shell, IPC"],["s2","w2","session lock"],["s3","w2","lnome_wallpaper_v1"],["s4","w2","layer-shell"],["s5","w2","gamma, screencopy"],
+["b","d1","session manager"],["b","d2","Notify()"],["b","d3","portals"],["b","d4","MPRIS players"],["b","d5","Mutter displays"],["d1","sb","polkit, NM, UPower"],["d5","sb","its pages"],["sb","y1"],["sb","y2"],["sb","y3"],["sb","y4"],["sb","y5"]]},
 
 boot:{w:1000,h:640,n:[
 ["gd",20,20,200,"greetd","Debian's login daemon,|runs as root","","ext"],
@@ -1748,7 +2014,7 @@ talk:{w:1000,h:520,n:[
 ["h2",270,20,230,"niri IPC socket","$NIRI_SOCKET, JSON","","bus"],
 ["h3",520,20,230,"D-Bus","session + system bus","","bus"],
 ["h4",770,20,210,"Files + small sockets","watched or read","","bus"],
-["w1",20,110,230,"layer-shell","dock, bar, wallpaper, pop-ups","shell"],
+["w1",20,110,230,"layer-shell","dock, bar, wallpaper, widgets","shell"],
 ["w2",20,180,230,"ext-session-lock","the lock screen","shell-lock"],
 ["w3",20,250,230,"wlr-gamma-control","Night Light","nightlight"],
 ["w4",20,320,230,"wlr-screencopy","the recorder","recorder"],
@@ -1757,10 +2023,12 @@ talk:{w:1000,h:520,n:[
 ["i2",270,200,230,"Event stream","windows, workspaces, layout,|Caps Lock, recording","comp-ipc"],
 ["i3",270,290,230,"niri msg","the same, from a terminal","","ext"],
 ["d1",520,110,230,"Notifications","→ lnome-notifyd","notifyd"],
-["d2",520,180,230,"polkit, SessionManager","→ lnome-dialogs","dialogs"],
+["d2",520,180,230,"polkit, session, NM agent","→ lnome-dialogs","dialogs"],
 ["d3",520,250,230,"Portals","→ lnome-portal","portal"],
 ["d4",520,320,230,"Mutter, GNOME Screenshot","→ niri","comp-displays"],
 ["d5",520,390,230,"NM, BlueZ, UPower, logind","system services","set-pages","ext"],
+["d6",520,460,230,"MPRIS players","← lnome-media","shell-media"],
+["i4",270,390,230,"lnome-media's pipes","lines in and out of it,|to the shell only","shell-media"],
 ["f1",770,110,210,"settings.ini","watched by readers","config","file"],
 ["f2",770,180,210,"settings.kdl","niri reloads it","set-table","file"],
 ["f3",770,250,210,"lnome-shell-*.sock","--toggle-apps, --osd","comp-ipc","file"],
@@ -1780,9 +2048,10 @@ config:{w:1000,h:560,n:[
 ["r2",760,105,220,"lnome-wallpaper","applies live","wallpaper"],
 ["r3",760,180,220,"lnome-nightlight","applies live","nightlight"],
 ["r4",760,255,220,"lnome-dialogs","battery, pop-ups, USB","dialogs"],
-["r5",760,330,220,"lnome-recorder","read at each start","recorder"]],
-e:[["app","ini","saves"],["ini","try","generates"],["try","kdl","if valid"],["try","app","refused: put back","d"],["kdl","ni","file change"],["cfg","ni","includes it last"],["ini","idle","[idle] [power]"],
-["ini","r1","[dock] [topbar] [style]…"],["ini","r2","[wallpaper]"],["ini","r3","[nightlight]"],["ini","r4","[power] [popups]"],["ini","r5","[recording]"]]},
+["r5",760,330,220,"lnome-recorder","read at each start","recorder"],
+["r6",760,480,220,"lnome-widgets","theme; which ones is in|widgets.ini","widgets"]],
+e:[["app","ini","saves"],["ini","try","generates"],["try","kdl","if valid"],["try","app","refused: put back","d"],["kdl","ni","file change"],["cfg","ni","last"],["ini","idle","[idle] [power]"],
+["ini","r1","[dock] [topbar] [style]…"],["ini","r2","[wallpaper]"],["ini","r3","[nightlight]"],["ini","r4","[power] [popups]"],["ini","r5","[recording]"],["ini","r6"]]},
 
 theme:{w:1000,h:430,n:[
 ["tf",20,30,240,"<id>.ini theme file","FHI's format: window_bg,|panel_bg, accent, opacity","","file"],
@@ -1803,8 +2072,12 @@ compositor:{w:1000,h:500,n:[
 ["c5",20,410,225,"Cursor glow + shadow","cursor_fx.rs","comp-cursor"],
 ["c6",265,410,225,"Screenshot UI + Record","ui/screenshot_ui.rs","comp-screenshot"],
 ["c7",510,410,225,"Displays (Mutter API)","dbus/mutter_display_config.rs","comp-displays"],
-["c8",755,410,225,"IPC + config additions","niri-ipc/, niri-config/","comp-ipc"]],
-e:[["core","c1"],["core","c2"],["core","c3"],["core","c4"],["core","c5"],["core","c6"],["core","c7"],["core","c8"]]},
+["c8",755,410,225,"IPC + config additions","niri-ipc/, niri-config/","comp-ipc"],
+["c9",20,140,225,"Title bars","ui/title_bar.rs","comp-titlebar"],
+["ca",20,280,225,"Screen sharing","screencasting/","comp-cast"],
+["cb",755,140,225,"Waking from sleep","backend/tty.rs, wake_guard.rs","comp-sleep"],
+["cc",755,280,225,"Mirrored displays","niri.rs render_mirror()","comp-displays"]],
+e:[["core","c1"],["core","c2"],["core","c3"],["core","c4"],["core","c5"],["core","c6"],["core","c7"],["core","c8"],["core","c9"],["core","ca"],["core","cb"],["core","cc"]]},
 
 "comp-windows":{w:1000,h:280,n:[
 ["k",20,30,200,"Super+H, dock","","","ext"],["a",270,30,200,"MinimizeWindow","IPC or bind action"],["f",520,30,200,"floating.rs minimize()","family hidden, next|window active"],["r",770,30,210,"restore on activate","dock, Alt+Tab, focus"],
@@ -1838,7 +2111,7 @@ e:[["p","u","opens"],["u","sv","Screenshot"],["u","rc","Record"],["rc","st","whi
 "comp-displays":{w:1000,h:300,n:[
 ["g",20,40,200,"Settings → Displays","Apply, then Keep","lnome-settings"],["d",270,40,220,"Mutter DisplayConfig","D-Bus API in niri"],["n",540,40,200,"niri","tries the layout,|15 s to keep it","compositor","core"],["x",790,40,190,"monitors.xml","per set of monitors","","file"],
 ["m",540,190,200,"lnome-monitors crate","match by model + serial"],["s",790,190,190,"lnome-shell","applies at hotplug,|dock on main display","shell"]],
-e:[["g","d","ApplyMonitorsConfig"],["d","n","calls"],["n","x","Keep: saves"],["x","m","parsed by"],["m","s","used by"]]},
+e:[["g","d","D-Bus"],["d","n","calls"],["n","x","Keep"],["x","m","parsed by"],["m","s","used by"]]},
 
 "comp-ipc":{w:1000,h:330,n:[
 ["s",370,30,260,"$NIRI_SOCKET","one JSON message per line","","bus"],
@@ -1846,10 +2119,28 @@ e:[["g","d","ApplyMonitorsConfig"],["d","n","calls"],["n","x","Keep: saves"],["x
 ["sh",20,270,260,"lnome-shell","dock, quick settings, OSD","shell"],["ot",370,270,260,"Caps Lock pop-up, red dot","in lnome-shell","shell-osd"],["st",720,270,260,"lnome Settings","writes them","lnome-settings"]],
 e:[["s","a"],["s","e"],["sh","a","sends"],["e","ot","shown as"],["st","c","writes"]]},
 
+"comp-titlebar":{w:1000,h:330,n:[
+["a",20,40,200,"Spotify","draws no frame","apps","ext"],["c",300,40,170,"is_cef()","libcef.so loaded?"],["w",540,40,180,"mapped.rs","size = contents + bar","","core"],["l",830,40,150,"layout","sees one window","comp-windows"],
+["t",20,200,200,"theme + system","colours, font, buttons","theme","file"],["k",290,200,200,"settings.kdl","title-bar { … }","set-table","file"],["b",540,200,180,"title_bar.rs","cairo picture, kept as|a texture"],["i",830,200,150,"input","move, maximize,|minimize, close"]],
+e:[["a","c","connects"],["c","w","yes"],["w","l","as usual"],["t","k","Settings"],["k","b","reload"],["b","w","drawn above"],["i","b","hover"]]},
+
+"comp-cast":{w:1000,h:340,n:[
+["a",20,40,180,"Discord, OBS…","asks to share","apps","ext"],["p",280,40,180,"lnome-portal","you pick a screen|or a window","portal"],["m",540,40,180,"niri: ScreenCast","Mutter's API"],["s",800,40,180,"PipeWire stream","node number back|to the app","","ext"],
+["r",20,220,180,"something changed","on that screen|or window"],["d",280,220,180,"niri draws","into a free buffer","","core"],["b",540,210,180,"a buffer","GPU memory first,|else ordinary"],["o",800,220,180,"the app","shows or sends it","","ext"]],
+e:[["a","p","portal"],["p","m","D-Bus"],["m","s","creates"],["r","d","redraw"],["d","b","fills"],["b","o","PipeWire"],["s","b","hands out","d"]]},
+
+"comp-sleep":{w:1000,h:430,n:[
+["p",20,40,180,"going to sleep","writes session-apps","","ext"],["w",280,30,190,"waking","did the GPU lose|its memory?","","core"],["o",550,40,180,"watch 40 s","frames shown?"],["k",800,40,180,"all good","stops watching"],
+["r",280,190,190,"rebuild the GPU","as if plugged in anew"],["g",20,190,180,"guard thread","60 s: does niri answer?"],["x",550,190,180,"give up","writes wake-failed,|ends the session"],
+["l",550,330,180,"login screen","greetd","shell-greet","ext"],["d",800,330,180,"lnome-dialogs","“Reopen apps?”","dialogs"]],
+e:[["p","w","sleep"],["w","o","no"],["o","k","yes"],["w","r","yes"],["r","o","then"],["o","x","4 tries"],["w","g","starts"],["x","l"],["l","d","next login"]]},
+
 shell:{w:1000,h:610,n:[
 ["m",370,210,260,"main.rs: Shell","one event loop, Wayland|client, CPU drawing","","core"],
 ["d",20,20,180,"Dock","dock.rs, menu.rs","shell-dock"],
 ["t",215,20,180,"Top bar","status.rs, cover.rs","shell-topbar"],
+["mp",20,295,200,"Now playing","media.rs + lnome-media","shell-media"],
+["wd",780,295,200,"Widgets","widgets.rs runs|lnome-widgets","widgets"],
 ["q",410,20,180,"Quick settings","quick.rs","shell-quick"],
 ["n",605,20,180,"Notifications UI","notify.rs","shell-notes"],
 ["o",800,20,180,"Pop-ups (OSD)","osd.rs","shell-osd"],
@@ -1862,7 +2153,7 @@ shell:{w:1000,h:610,n:[
 ["i5",800,380,180,"control socket","--toggle-apps, --osd","comp-ipc","file"],
 ["l",215,520,240,"lnome-shell --lock","separate process","shell-lock"],
 ["gr",545,520,240,"lnome-shell --greet","separate process","shell-greet"]],
-e:[["m","d"],["m","t"],["m","q"],["m","n"],["m","o"],["m","g"],["m","st"],
+e:[["m","d"],["m","t"],["m","q"],["m","n"],["m","o"],["m","g"],["m","st"],["m","mp"],["m","wd"],
 ["i1","m","events"],["i2","m","reload"],["i3","m","state"],["i4","m","re-read"],["i5","m","commands"]]},
 
 "shell-dock":{w:1000,h:270,n:[
@@ -1916,9 +2207,16 @@ e:[["gd","g","runs"],["g","t","asks"],["t","gd","password"],["gd","lg","on succe
 ["p",620,110,200,"pills + dock","only these two surfaces"],["c",860,40,120,"cost","numbers in|Settings"]],
 e:[["s","st","choice"],["t","th","theme"],["st","p","draws"],["th","p","colours"],["st","c","measured"]]},
 
+"shell-media":{w:1000,h:430,n:[
+["p",20,30,200,"players","Spotify, browsers, mpv","","ext"],["m",290,30,200,"media.c","which one, cover,|volume, commands"],
+["o",20,170,200,"sound output","PipeWire","","ext"],["s",290,170,200,"spectrum.c","32 bars, only|while seen"],
+["h",560,90,180,"lnome-media","one line per change","","core"],["sh",800,90,180,"media.rs","in lnome-shell","shell"],
+["a",800,220,180,"pill","top bar, left","shell-topbar"],["b",560,220,180,"panel","the pill, grown"],["c",800,330,180,"notification menu","","shell-notes"],["w",290,330,200,"now-playing widget","lnome-widgets","widgets"]],
+e:[["p","m","MPRIS","b"],["o","s","listens"],["m","h"],["s","h"],["h","sh","pipes","b"],["sh","a"],["a","b","click"],["a","c"],["s","w","same code","d"]]},
+
 "lnome-settings":{w:1000,h:470,n:[
 ["m",370,200,260,"main.c","window, banners, save →|try → apply","","core"],
-["sb",20,30,200,"sidebar.c","folding groups, search"],["tb",265,30,200,"options table","196 rows, settings.c","set-table"],["gn",510,30,200,"KDL generator","settings.kdl for niri","set-table"],["id",755,30,225,"idle.c","--run-idle → swayidle","set-idle"],
+["sb",20,30,200,"sidebar.c","folding groups, search"],["tb",265,30,200,"options table","212 rows, settings.c","set-table"],["gn",510,30,200,"KDL generator","settings.kdl for niri","set-table"],["id",755,30,225,"idle.c","--run-idle → swayidle","set-idle"],
 ["hp",20,370,200,"hand-written pages","Wi-Fi, Sound, Displays…","set-pages"],["pk",265,370,200,"pages.c","packages' pages (.so)","packages"],["at",510,370,200,"apptheme.c","theme for other apps","theme"],["sv",755,370,225,"modes","--service, --apply, --set"]],
 e:[["m","sb"],["m","tb"],["m","gn"],["m","id"],["m","hp"],["m","pk"],["m","at"],["m","sv"]]},
 
@@ -1927,22 +2225,23 @@ e:[["m","sb"],["m","tb"],["m","gn"],["m","id"],["m","hp"],["m","pk"],["m","at"],
 ["t",560,190,190,"niri validate","on settings-try.kdl"],["k",800,190,180,"settings.kdl","niri reloads","","file"]],
 e:[["r","u","read by"],["u","i","saves"],["i","g","input"],["g","t","tried"],["t","k","OK"]]},
 
-"set-pages":{w:1000,h:560,n:[
+"set-pages":{w:1000,h:620,n:[
 ["p1",20,20,200,"wifi.c","","",""],["s1",270,20,220,"NetworkManager","D-Bus, system bus","","ext"],
 ["p2",20,90,200,"bluetooth.c","+ a pairing agent"],["s2",270,90,220,"BlueZ","","","ext"],
 ["p3",20,160,200,"sound.c","+ mic level (parec)"],["s3",270,160,220,"PipeWire via pactl","","","ext"],
 ["p4",20,230,200,"displays.c","Apply, 15 s to keep","comp-displays"],["s4",270,230,220,"niri (Mutter API)","","compositor","ext"],
-["p5",20,300,200,"power.c","battery, charge limit"],["s5",270,300,220,"UPower, power-profiles,|pkexec","","","ext"],
+["p5",20,300,200,"power.c","battery, charge limit"],["s5",270,300,220,"UPower","power-profiles, pkexec","","ext"],
 ["p6",20,385,200,"users.c",""],["s6",270,385,220,"AccountsService","asks for the password","","ext"],
-["p7",20,455,200,"system.c","About, date, language"],["s7",270,455,220,"hostnamed, timedated,|localed","","","ext"],
-["q1",520,20,200,"apps.c","defaults, startup, Flatpak"],["t1",770,20,210,"lnome-mimeapps.list,|autostart, flatpak","","apps","file"],
+["p7",20,455,200,"system.c","About, date, language"],["s7",270,455,220,"hostnamed","timedated, localed","","ext"],
+["q1",520,20,200,"apps.c","defaults, startup, Flatpak"],["t1",770,20,210,"lnome-mimeapps.list","autostart, flatpak","apps","file"],
 ["q2",520,110,200,"terminal-apps.c","terminal programs"],["t2",770,110,210,"FHI's apps/*.ini","FHI --run","fhi","file"],
 ["q3",520,190,200,"shortcuts.c",""],["t3",770,190,210,"config.kdl binds","+ [shortcuts]","config","file"],
 ["q4",520,270,200,"notifications.c",""],["t4",770,270,210,"lnome-notifyd socket","DND","notifyd","ext"],
 ["q5",520,350,200,"privacy.c","+ accessibility, mouse"],["t5",770,350,210,"portal permission store","Flatpak apps only","portal","ext"],
 ["q6",520,430,200,"network.c","wired + proxy"],["t6",770,430,210,"NM + proxy gsettings","","","ext"],
+["p8",20,545,200,"desktop-widgets.c","add and set up widgets","widgets"],["s8",270,545,220,"widgets.ini","+ the .widget files","widgets","file"],
 ["q7",520,500,200,"keyboard.c","layouts"],["t7",770,500,210,"[keyboard] → niri xkb","","set-table","file"]],
-e:[["p1","s1"],["p2","s2"],["p3","s3"],["p4","s4"],["p5","s5"],["p6","s6"],["p7","s7"],["q1","t1"],["q2","t2"],["q3","t3"],["q4","t4"],["q5","t5"],["q6","t6"],["q7","t7"]]},
+e:[["p1","s1"],["p2","s2"],["p3","s3"],["p4","s4"],["p5","s5"],["p6","s6"],["p7","s7"],["p8","s8"],["q1","t1"],["q2","t2"],["q3","t3"],["q4","t4"],["q5","t5"],["q6","t6"],["q7","t7"]]},
 
 "set-idle":{w:1000,h:290,n:[
 ["i",20,40,210,"[idle] [power]","settings.ini","config","file"],["r",280,40,210,"--run-idle","becomes swayidle"],
@@ -1951,21 +2250,22 @@ e:[["p1","s1"],["p2","s2"],["p3","s3"],["p4","s4"],["p5","s5"],["p6","s6"],["p7"
 e:[["i","r","times"],["r","d"],["r","l"],["r","o"],["r","s"],["c","r","read"],["b","r","restart"]]},
 
 dialogs:{w:1000,h:400,n:[
-["m",370,160,260,"lnome-dialogs --service","one GtkApplication,|eight modules","","core"],
+["m",370,160,260,"lnome-dialogs --service","one GtkApplication,|ten modules","","core"],
 ["a",20,20,220,"polkit.c","→ polkitd (system bus)","@dlg-polkit"],["b",270,20,220,"session.c","owns SessionManager","@dlg-session"],["c",520,20,220,"battery.c","→ UPower","@dlg-battery"],["d",770,20,210,"awake.c","→ logind lock (400mg)","@dlg-awake"],
-["e",20,300,220,"usb.c","→ UDisks, mounts","@dlg-usb"],["f",270,300,220,"events.c","→ BlueZ, media players","@dlg-events"],["g",520,300,220,"hang.c","← niri, 5 s no pong","@dlg-hang"],["h",770,300,210,"keyring.c","← gcr prompts","@dlg-keyring"]],
-e:[["m","a"],["m","b"],["m","c"],["m","d"],["m","e"],["m","f"],["m","g"],["m","h"]]},
+["e",20,300,220,"usb.c","→ UDisks, mounts","@dlg-usb"],["f",270,300,220,"events.c","→ BlueZ, media players","@dlg-events"],["g",520,300,220,"hang.c","← niri, 5 s no pong","@dlg-hang"],["h",770,300,210,"keyring.c","← gcr prompts","@dlg-keyring"],["i",20,160,220,"nmagent.c","← NetworkManager","@dlg-nm"],["j",770,160,210,"reopen.c","after a failed wake","@dlg-reopen"]],
+e:[["m","a"],["m","b"],["m","c"],["m","d"],["m","e"],["m","f"],["m","g"],["m","h"],["m","i"],["m","j"]]},
 
 notifyd:{w:1000,h:300,n:[
 ["a",20,40,200,"an app","notify-send, browser…","","ext"],["d",270,40,220,"lnome-notifyd","history, DND, rules"],["s",550,40,200,"lnome-notify-*.sock","whole state, JSON","","file"],["sh",800,40,180,"lnome-shell","draws it","shell-notes"],
 ["l",270,190,220,"notification-apps","~/.local/state/lnome","","file"],["se",550,190,200,"Settings → Notifications","per-app rules, DND","set-pages"]],
 e:[["a","d","Notify() on D-Bus"],["d","s","broadcast"],["s","sh","one line"],["sh","s","Clear all, DND","d"],["d","l","remembers"],["l","se","lists"]]},
 
-portal:{w:1000,h:420,n:[
-["a",20,150,180,"an app","GTK, Qt, Flatpak,|Chromium","","ext"],["x",250,150,210,"xdg-desktop-portal","picks a backend","","bus"],
-["l",520,110,210,"lnome-portal","files, sharing, printing,|notifications, the rest"],["g",520,300,210,"GNOME Keyring","passwords","","ext"],
-["f",790,20,190,"FHI --pick","the file dialog","fhi"],["n",790,110,190,"niri screenshot UI","GNOME Screenshot API","comp-screenshot"],["c",790,190,190,"niri ScreenCast","Mutter API","compositor"]],
-e:[["a","x","asks"],["x","l","nearly all"],["x","g","Secret"],["l","f","files"],["l","n","pictures"],["l","c","streams"]]},
+portal:{w:1000,h:560,n:[
+["a",20,200,170,"an app","GTK, Qt, Flatpak,|Chromium","apps","ext"],["x",250,200,190,"xdg-desktop-portal","checks, remembers,|picks a backend","","ext"],
+["l",500,200,190,"lnome-portal","one program, one|module per topic","","core"],["g",250,400,190,"GNOME Keyring","an app's secret key","","ext"],
+["c1",770,20,210,"chooser.c → FHI","open, save, pick folder","fhi"],["c2",770,95,210,"cast.c → niri","screen sharing","comp-cast"],["c3",770,170,210,"screen.c → niri","screenshots, colour picker","comp-screenshot"],["c4",770,245,210,"notify.c → notifyd","notifications","notifyd"],["c5",770,320,210,"print.c → CUPS","printing"],["c6",770,395,210,"session.c","stay awake, autostart,|camera lock, e-mail"],["c7",770,485,210,"apps.c","Open with, web apps,|name, wallpaper"],
+["c8",500,400,190,"settings.c","dark, accent, contrast","theme"]],
+e:[["a","x","asks"],["x","l","nearly all"],["x","g","Secret"],["l","c1"],["l","c2"],["l","c3"],["l","c4"],["l","c5"],["l","c6"],["l","c7"],["l","c8"]]},
 
 wallpaper:{w:1000,h:440,n:[
 ["s",20,30,200,"[wallpaper]","settings.ini, watched","config","file"],["p",290,30,220,"reload()","picks the path, sizes frames","wp-pick"],["g",620,30,220,"Generated scene","shader, 30 fps (24 Saver)","wp-gen"],
@@ -2022,6 +2322,12 @@ e:[["fr","cm"],["cm","gp","SCENE_GLSL"],["hd","un"],["un","gp","g0..g6"],["gp","
 ["fc",20,40,200,"frame callbacks stop","covered / screen off"],["hd",290,40,200,"hidden = TRUE","video paused,|timer removed"],["fd",560,40,200,"frame_done()","niri asks again"],["rs",800,40,180,"resume","timer back"],
 ["pt",20,190,200,"on_power_tick()","every 10 s + profile signal"],["pb",290,190,200,"paused_for_power()","battery & (pause or|< stop-below %)"],["sv",290,300,200,"in Power Saver?","slow-in-saver"],["rl",800,190,180,"reload()","last picture kept /|24 fps cap","wp-pick"]],
 e:[["fc","hd","after 1 s"],["hd","fd","until"],["fd","rs"],["pt","pb"],["pt","sv"],["pb","rl","changed"],["sv","rl","changed"]]},
+
+widgets:{w:1000,h:400,n:[
+["st",20,30,200,"Settings → Widgets","add, set up, remove","lnome-settings"],["i",290,30,200,"widgets.ini","which, where, options","","file"],["sh",560,30,190,"lnome-shell","any there? then runs it","shell"],["w",800,30,180,"lnome-widgets","grid, input, canvas","","core"],
+["k",20,180,200,"clock.widget","name, sizes, options","","file"],["c",560,180,190,"clock.so, nowplaying.so","the code"],["n",800,180,180,"niri","one surface each,|under the windows","compositor","ext"],
+["t",290,310,200,"settings.ini + theme","colours, font","theme","file"],["m",560,310,190,"media.c, spectrum.c","for now playing","shell-media"]],
+e:[["st","i","writes"],["i","sh","watched"],["sh","w","runs"],["k","st","read by"],["c","w","loaded"],["w","n","draws"],["m","c","inside"],["t","c","colours"]]},
 
 nightlight:{w:1000,h:200,n:[
 ["s",20,60,200,"[nightlight]","schedule or sun","config","file"],["z",270,60,200,"time zone's city","sunrise + sunset,|no location asked"],["k",520,60,200,"temperature now","every 30 s"],["g",770,60,210,"gamma ramp","wlr-gamma-control → niri","compositor"]],
@@ -2116,8 +2422,8 @@ document.getElementById('repoTable').innerHTML=REPO.map(r=>`<tr>${td(`<code>${es
 document.getElementById('wkTable').innerHTML=WK.map(r=>`<tr>${td(r[0])}${td(esc(r[1]))}${td(esc(r[2]))}</tr>`).join('');
 document.getElementById('glossTable').innerHTML=GLOSS.map(r=>`<tr>${td(`<b>${esc(r[0])}</b>`)}${td(esc(r[1]))}</tr>`).join('');
 const bars=(rows,max,unit)=>rows.map(([k,v])=>`<div style="display:grid;grid-template-columns:minmax(0,9em) minmax(0,1fr) 3em;gap:10px;align-items:center;margin:5px 0"><span style="font-size:14.5px">${esc(k)}</span><span style="height:14px;border-radius:7px;background:var(--panel)"><span style="display:block;height:100%;width:${v/max*100}%;background:var(--accf);border-radius:7px"></span></span><span style="font-size:14px;color:var(--soft)">${v}${unit}</span></div>`).join('');
-const groups=[["wallpaper",41],["popups",33],["topbar",21],["windows",14],["touchpad",12],["cursor",10],["multitasking",8],["style",7],["mouse",7],["keyboard",7],["recording",6],["power",6],["nightlight",6],["dock",5],["notifications",3],["idle",3],["animations",2],["sound",1],["hotkeys",1]];
-document.getElementById('groupBars').innerHTML=bars(groups,41,'');
+const groups=[["wallpaper",43],["popups",34],["topbar",21],["nowplaying",16],["windows",14],["touchpad",12],["cursor",10],["multitasking",8],["style",7],["mouse",7],["keyboard",7],["nightlight",6],["power",6],["recording",6],["dock",5],["notifications",3],["idle",3],["animations",2],["hotkeys",1],["sound",1]];
+document.getElementById('groupBars').innerHTML=bars(groups,43,'');
 const wc={};WK.forEach(r=>wc[r[3]]=(wc[r[3]]||0)+1);
 const wl={gtk:"GTK and GLib too old",portals:"Desktop portals",session:"Session start",apps:"Running apps",build:"Building niri",recording:"Recording"};
 document.getElementById('wkBars').innerHTML='<h3>By area</h3>'+bars(Object.entries(wc).sort((a,b)=>b[1]-a[1]).map(([k,v])=>[wl[k]||k,v]),8,'');
