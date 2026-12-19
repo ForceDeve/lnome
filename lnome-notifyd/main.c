@@ -21,6 +21,7 @@
 #include <gio/gunixsocketaddress.h>
 #include <glib/gstdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #define MAX_KEPT 50
 
@@ -573,6 +574,8 @@ int main(int argc, char **argv) {
 		return 1;
 	}
 	g_chmod(sock, 0600);
+	struct stat ours = {0};
+	stat(sock, &ours);
 	g_signal_connect(svc, "incoming", G_CALLBACK(on_incoming), NULL);
 	g_socket_service_start(svc);
 
@@ -580,6 +583,10 @@ int main(int argc, char **argv) {
 	g_bus_own_name(G_BUS_TYPE_SESSION, "org.freedesktop.Notifications",
 		G_BUS_NAME_OWNER_FLAGS_REPLACE | G_BUS_NAME_OWNER_FLAGS_ALLOW_REPLACEMENT, on_bus, on_name, on_name_lost, NULL, NULL);
 	g_main_loop_run(S.loop);
-	g_unlink(sock);
+	// After logging out and in again a new one may have put its own socket there meanwhile; without
+	// it the top bar would get no notifications.
+	struct stat now;
+	if (stat(sock, &now) == 0 && now.st_dev == ours.st_dev && now.st_ino == ours.st_ino)
+		g_unlink(sock);
 	return 1;
 }
