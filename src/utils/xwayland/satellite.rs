@@ -1,9 +1,13 @@
+use std::fs;
+use std::io;
 use std::os::fd::{AsRawFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
 
 use calloop::channel::Sender;
 use calloop::generic::Generic;
@@ -22,8 +26,12 @@ pub struct Satellite {
 }
 
 enum ToMain {
-    SetupWatch,
+    /// xwayland-satellite is gone: by itself, or because nothing used it.
+    SetupWatch { unused: bool },
 }
+
+/// How often it is checked whether any X11 app is left; gone twice in a row, X11 support stops.
+const UNUSED_CHECK: Duration = Duration::from_secs(30);
 
 impl Satellite {
     pub fn display_name(&self) -> &str {
@@ -60,7 +68,7 @@ pub fn setup(state: &mut State) {
     event_loop
         .insert_source(rx, move |event, _, state| match event {
             calloop::channel::Event::Msg(msg) => match msg {
-                ToMain::SetupWatch => setup_watch(state),
+                ToMain::SetupWatch { unused } => setup_watch(state, unused),
             },
             calloop::channel::Event::Closed => (),
         })
@@ -73,7 +81,7 @@ pub fn setup(state: &mut State) {
         to_main,
     });
 
-    setup_watch(state);
+    setup_watch(state, false);
 }
 
 fn test_ondemand(path: &str) -> bool {
@@ -147,7 +155,9 @@ fn clear_out_pending_connections(fd: OwnedFd) -> OwnedFd {
     OwnedFd::from(listener)
 }
 
-fn setup_watch(state: &mut State) {
+// `unused`: it was stopped because nobody needed it. An app that connected in that moment is still
+// waiting, and gets a new one.
+fn setup_watch(state: &mut State, unused: bool) {
     let Some(satellite) = state.niri.satellite.as_mut() else {
         return;
     };
@@ -164,8 +174,10 @@ fn setup_watch(state: &mut State) {
     }
 
     if let Some(fd) = &satellite.x11.abstract_fd {
-        let fd = fd.try_clone().unwrap();
-        let fd = clear_out_pending_connections(fd);
+        let mut fd = fd.try_clone().unwrap();
+        if !unused {
+            fd = clear_out_pending_connections(fd);
+        }
         let source = Generic::new(fd, Interest::READ, Mode::Level);
         let token = event_loop
             .insert_source(source, move |_, _, state| {
@@ -187,8 +199,10 @@ fn setup_watch(state: &mut State) {
         satellite.abstract_token = Some(token);
     }
 
-    let fd = satellite.x11.unix_fd.try_clone().unwrap();
-    let fd = clear_out_pending_connections(fd);
+    let mut fd = satellite.x11.unix_fd.try_clone().unwrap();
+    if !unused {
+        fd = clear_out_pending_connections(fd);
+    }
     let source = Generic::new(fd, Interest::READ, Mode::Level);
     let token = event_loop
         .insert_source(source, move |_, _, state| {
@@ -220,6 +234,7 @@ fn spawn(path: String, xwl: &Satellite) {
         .map(|fd| fd.try_clone().unwrap());
     let unix_fd = xwl.x11.unix_fd.try_clone().unwrap();
     let to_main = xwl.to_main.clone();
+    let display = xwl.x11.display_name.clone();
 
     // Expand `~` at the start.
     let mut path = PathBuf::from(path);
@@ -250,25 +265,71 @@ fn spawn(path: String, xwl: &Satellite) {
     let res = thread::Builder::new()
         .name("Xwl-s Spawner".to_owned())
         .spawn(move || {
-            spawn_and_wait(&path, process, abstract_fd, unix_fd);
+            let unused = spawn_and_wait(&path, process, abstract_fd, unix_fd, &display);
 
-            // Once xwayland-satellite crashes or fails to spawn, re-establish our X11 socket watch
-            // to try again next time.
-            let _ = to_main.send(ToMain::SetupWatch);
+            // Once xwayland-satellite stops, crashes or fails to spawn, re-establish our X11 socket
+            // watch to try again next time.
+            let _ = to_main.send(ToMain::SetupWatch { unused });
         });
 
     if let Err(err) = res {
         warn!("error spawning a thread to spawn xwayland-satellite: {err:?}");
-        let _ = xwl.to_main.send(ToMain::SetupWatch);
+        let _ = xwl.to_main.send(ToMain::SetupWatch { unused: false });
     }
 }
 
+/// How many X11 apps are connected to `display` (":0"): the kernel's list of sockets has a line for
+/// each, named after the one they connected to. xwayland-satellite's own connection isn't there.
+fn x11_apps(display: &str) -> Option<usize> {
+    let sockets = fs::read_to_string("/proc/net/unix").ok()?;
+    Some(count_x11_apps(&sockets, display))
+}
+
+fn count_x11_apps(sockets: &str, display: &str) -> usize {
+    let name = format!("/tmp/.X11-unix/X{}", display.trim_start_matches(':'));
+    sockets
+        .lines()
+        .filter(|line| {
+            // Num RefCount Protocol Flags Type St Inode Path
+            let mut fields = line.split_ascii_whitespace();
+            // 01 is the socket that waits for them; 02 and 03 are connecting and connected.
+            let state = fields.nth(5);
+            let path = fields.nth(1);
+            matches!(state, Some("02" | "03"))
+                && path.is_some_and(|p| p.strip_prefix('@').unwrap_or(p) == name)
+        })
+        .count()
+}
+
+/// Stops xwayland-satellite (and Xwayland with it) once no X11 app has been there for a while; they
+/// take tens of MB and start again with the next app. Returns whether it did; ends by itself when
+/// `gone` closes.
+fn stop_when_unused(pid: u32, display: &str, gone: &mpsc::Receiver<()>) -> bool {
+    let mut empty = 0;
+    while gone.recv_timeout(UNUSED_CHECK) == Err(mpsc::RecvTimeoutError::Timeout) {
+        empty = if x11_apps(display) == Some(0) {
+            empty + 1
+        } else {
+            0
+        };
+        if empty == 2 {
+            debug!("no X11 apps left; stopping xwayland-satellite");
+            // SAFETY: plain syscall. The process hasn't been waited for yet (`gone` is open), so the
+            // pid is still its own.
+            return unsafe { libc::kill(pid as i32, libc::SIGTERM) } == 0;
+        }
+    }
+    false
+}
+
+/// Returns whether it was stopped for not being used.
 fn spawn_and_wait(
     path: &Path,
     mut process: Command,
     abstract_fd: Option<OwnedFd>,
     unix_fd: OwnedFd,
-) {
+    display: &str,
+) -> bool {
     let abstract_raw = abstract_fd.as_ref().map(|fd| fd.as_raw_fd());
     let unix_raw = unix_fd.as_raw_fd();
 
@@ -302,7 +363,7 @@ fn spawn_and_wait(
             Ok(child) => child,
             Err(err) => {
                 warn!("error spawning {path:?}: {err:?}");
-                return;
+                return false;
             }
         }
     };
@@ -311,14 +372,54 @@ fn spawn_and_wait(
     drop(abstract_fd);
     drop(unix_fd);
 
+    let pid = child.id();
+    let (alive, gone) = mpsc::channel();
+    let display = display.to_owned();
+    let checker = thread::Builder::new()
+        .name("Xwl-s Unused".to_owned())
+        .spawn(move || stop_when_unused(pid, &display, &gone));
+
+    // Waits without taking its pid away from the checker.
+    // SAFETY: plain syscall with a valid siginfo to fill in.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        while libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) != 0
+            && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
+        {}
+    }
+    drop(alive);
+    let unused = checker.is_ok_and(|c| c.join().unwrap_or(false));
+
     let status = match child.wait() {
         Ok(status) => status,
         Err(err) => {
             warn!("error waiting for xwayland-satellite: {err:?}");
-            return;
+            return false;
         }
     };
+    if unused {
+        return true;
+    }
 
     // This is most likely a crash, hence warn!().
     warn!("xwayland-satellite exited with: {status}");
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_only_this_displays_apps() {
+        let sockets = "Num RefCount Protocol Flags Type St Inode Path\n\
+            00: 00000003 00000000 00000000 0001 03 57120 @/tmp/.X11-unix/X0\n\
+            00: 00000002 00000000 00010000 0001 01 57577 /tmp/.X11-unix/X0\n\
+            00: 00000003 00000000 00000000 0001 03 57121 /tmp/.X11-unix/X0\n\
+            00: 00000003 00000000 00000000 0001 03 57122 @/tmp/.X11-unix/X01\n\
+            00: 00000003 00000000 00000000 0001 03 57123\n\
+            00: 00000002 00000000 00010000 0001 01 57576 @/tmp/.X11-unix/X1\n";
+        assert_eq!(count_x11_apps(sockets, ":0"), 2);
+        assert_eq!(count_x11_apps(sockets, ":1"), 0);
+    }
 }
