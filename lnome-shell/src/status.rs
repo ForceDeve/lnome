@@ -149,6 +149,11 @@ impl Status {
         }
     }
 
+    /// Whether any of the CPU, RAM and disk numbers is turned on.
+    pub fn wants_stats(&self) -> bool {
+        self.cfg.topbar && (self.cfg.cpu || self.cfg.ram || self.cfg.disk)
+    }
+
     /// Whether a recording is running (the elapsed time then needs a redraw every second).
     pub fn recording(&self) -> bool {
         self.recording_since.is_some()

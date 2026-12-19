@@ -1,14 +1,16 @@
 //! Where the status widgets get their data. Everything is event-driven except the battery
 //! (sysfs, read every 30 s) and the clock (woken once per minute):
 //! - volume: `pactl subscribe` (PipeWire's Pulse server) tells when to re-read `wpctl get-volume`
-//! - network: `nmcli monitor` tells when to re-read NetworkManager's device state
+//! - network: NetworkManager's D-Bus signals tell when to re-read its device state with `nmcli`
 //! - microphone and speakers (for the pop-ups): the same, and `pactl list sinks`
 //! - brightness (for the pop-ups): inotify on sysfs
 //! - keyboard layout: niri IPC events (handled in status.rs)
 
 use std::ffi::CString;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -199,22 +201,53 @@ fn read_volume(node: &str) -> Option<(u32, bool)> {
     Some(((v * 100.).round() as u32, s.contains("MUTED")))
 }
 
-pub fn spawn_volume_watcher(tx: Sender<Update>) {
-    spawn_watcher("volume", tx, &["pactl", "subscribe"], |line| line.contains("on sink #") || line.contains("on server"), |tx| {
-        if let Some((percent, muted)) = read_volume("@DEFAULT_AUDIO_SINK@") {
-            tx.send(Update::Volume { percent, muted }).is_ok()
-        } else {
-            true
+/// Volume, microphone and output device, all from one `pactl subscribe`.
+pub fn spawn_sound_watcher(tx: Sender<Update>) {
+    // Which device it is takes longer to find out than a volume, so it has a thread of its own and
+    // the volume pop-up never waits for it. One waiting change is enough: it reads what's there then.
+    let (ask, asked) = std::sync::mpsc::sync_channel::<()>(1);
+    let out = tx.clone();
+    let _ = thread::Builder::new().name("output-watch".into()).spawn(move || {
+        while asked.recv().is_ok() {
+            if read_output().is_some_and(|u| out.send(u).is_err()) {
+                return;
+            }
         }
     });
-}
-
-pub fn spawn_microphone_watcher(tx: Sender<Update>) {
-    spawn_watcher("microphone", tx, &["pactl", "subscribe"], |line| line.contains("on source #") || line.contains("on server"), |tx| {
-        match read_volume("@DEFAULT_AUDIO_SOURCE@") {
-            Some((_, muted)) => tx.send(Update::Microphone { muted }).is_ok(),
-            None => true,
+    let volume = |tx: &Sender<Update>| {
+        read_volume("@DEFAULT_AUDIO_SINK@").is_none_or(|(percent, muted)| tx.send(Update::Volume { percent, muted }).is_ok())
+    };
+    let microphone = |tx: &Sender<Update>| {
+        read_volume("@DEFAULT_AUDIO_SOURCE@").is_none_or(|(_, muted)| tx.send(Update::Microphone { muted }).is_ok())
+    };
+    let _ = thread::Builder::new().name("sound-watch".into()).spawn(move || loop {
+        if !volume(&tx) || !microphone(&tx) {
+            return;
         }
+        let _ = ask.try_send(());
+        let child = Command::new("pactl").arg("subscribe").stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(err) => {
+                warn!("cannot run pactl: {err}; not watching the sound");
+                return;
+            }
+        };
+        for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+            let Ok(line) = line else { break };
+            let server = line.contains("on server");
+            let sink = server || line.contains("on sink #");
+            let source = server || line.contains("on source #");
+            if (sink && !volume(&tx)) || (source && !microphone(&tx)) {
+                let _ = child.kill();
+                return;
+            }
+            if sink {
+                let _ = ask.try_send(()); // "change" on a sink is also every volume step
+            }
+        }
+        let _ = child.wait();
+        thread::sleep(Duration::from_secs(5));
     });
 }
 
@@ -236,13 +269,6 @@ fn read_output() -> Option<Update> {
         "audio-speakers-symbolic"
     };
     Some(Update::Output { device, port, icon })
-}
-
-pub fn spawn_output_watcher(tx: Sender<Update>) {
-    // "change" on a sink is also every volume step; plugging headphones in is no different.
-    spawn_watcher("output", tx, &["pactl", "subscribe"], |line| line.contains("on sink #") || line.contains("on server"), |tx| {
-        read_output().is_none_or(|u| tx.send(u).is_ok())
-    });
 }
 
 // ---- brightness ---------------------------------------------------------------------------
@@ -350,49 +376,131 @@ fn read_net() -> Net {
     Net::Offline
 }
 
+/// Follows NetworkManager's signals on the system bus. Only that something changed matters, so this
+/// speaks just enough D-Bus to be told; nmcli then says what it is now.
 pub fn spawn_network_watcher(tx: Sender<Update>) {
-    spawn_watcher("network", tx, &["nmcli", "monitor"], |_| true, |tx| tx.send(Update::Net(read_net())).is_ok());
-}
-
-// ---- helper -------------------------------------------------------------------------------
-
-/// Runs `refresh` once, then again each time the long-running `monitor` command prints a line
-/// that `relevant` accepts. Restarts the monitor if it exits. Stops when `refresh` returns false
-/// (the main loop is gone).
-fn spawn_watcher(
-    name: &'static str,
-    tx: Sender<Update>,
-    monitor: &'static [&'static str],
-    relevant: fn(&str) -> bool,
-    refresh: fn(&Sender<Update>) -> bool,
-) {
-    let _ = thread::Builder::new().name(format!("{name}-watch")).spawn(move || loop {
-        if !refresh(&tx) {
+    let _ = thread::Builder::new().name("network-watch".into()).spawn(move || loop {
+        let bus = nm_signals();
+        if tx.send(Update::Net(read_net())).is_err() {
             return;
         }
-        let child = Command::new(monitor[0])
-            .args(&monitor[1..])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn();
-        let mut child = match child {
-            Ok(c) => c,
-            Err(err) => {
-                warn!("{name}: cannot run {}: {err}; not watching", monitor[0]);
-                return;
+        match bus {
+            Ok(mut bus) => {
+                while bus.next().is_ok() {
+                    // Connecting is many changes in a row: one look after each bunch.
+                    thread::sleep(Duration::from_millis(150));
+                    if bus.drain().is_err() || tx.send(Update::Net(read_net())).is_err() {
+                        break;
+                    }
+                }
             }
-        };
-        let reader = BufReader::new(child.stdout.take().unwrap());
-        for line in reader.lines() {
-            let Ok(line) = line else { break };
-            if relevant(&line) && !refresh(&tx) {
-                let _ = child.kill();
-                return;
+            Err(err) => warn!("cannot follow the network: {err}"),
+        }
+        thread::sleep(Duration::from_secs(10)); // no bus, or it went away
+    });
+}
+
+struct Bus(UnixStream);
+
+fn nm_signals() -> io::Result<Bus> {
+    let address = std::env::var("DBUS_SYSTEM_BUS_ADDRESS").unwrap_or_default();
+    let path = address.split([';', ',']).find_map(|p| p.strip_prefix("unix:path=")).unwrap_or("/run/dbus/system_bus_socket");
+    let mut s = UnixStream::connect(path)?;
+    // SAFETY: plain syscall.
+    let uid: String = unsafe { libc::getuid() }.to_string().bytes().map(|b| format!("{b:02x}")).collect();
+    s.write_all(format!("\0AUTH EXTERNAL {uid}\r\n").as_bytes())?;
+    let mut answer = Vec::new();
+    let mut b = [0u8];
+    while !answer.ends_with(b"\r\n") && answer.len() < 512 {
+        s.read_exact(&mut b)?;
+        answer.push(b[0]);
+    }
+    if !answer.starts_with(b"OK ") {
+        return Err(io::Error::other("the system bus said no"));
+    }
+    s.write_all(b"BEGIN\r\n")?;
+    s.write_all(&bus_call(1, "Hello", None))?;
+    const NM: &str = "org.freedesktop.NetworkManager";
+    for (i, (interface, member)) in
+        [(".Device", "StateChanged"), ("", "StateChanged"), ("", "DeviceAdded"), ("", "DeviceRemoved")].iter().enumerate()
+    {
+        let rule = format!("type='signal',sender='{NM}',interface='{NM}{interface}',member='{member}'");
+        s.write_all(&bus_call(i as u32 + 2, "AddMatch", Some(&rule)))?;
+    }
+    Ok(Bus(s))
+}
+
+/// A call to the bus itself with no argument or one string, that wants no answer.
+fn bus_call(serial: u32, member: &str, arg: Option<&str>) -> Vec<u8> {
+    fn pad(v: &mut Vec<u8>, to: usize) {
+        v.resize(v.len().next_multiple_of(to), 0);
+    }
+    fn string(v: &mut Vec<u8>, s: &str) {
+        pad(v, 4);
+        v.extend((s.len() as u32).to_le_bytes());
+        v.extend(s.as_bytes());
+        v.push(0);
+    }
+    let mut body = Vec::new();
+    if let Some(a) = arg {
+        string(&mut body, a);
+    }
+    // Little-endian, a method call, flag "no reply", version 1.
+    let mut m = vec![b'l', 1, 1, 1];
+    m.extend((body.len() as u32).to_le_bytes());
+    m.extend(serial.to_le_bytes());
+    m.extend([0; 4]); // the fields' length, below
+    let bus = "org.freedesktop.DBus";
+    for (code, kind, value) in [(1, b'o', "/org/freedesktop/DBus"), (2, b's', bus), (3, b's', member), (6, b's', bus)] {
+        pad(&mut m, 8);
+        m.extend([code, 1, kind, 0]);
+        string(&mut m, value);
+    }
+    if arg.is_some() {
+        pad(&mut m, 8);
+        m.extend([8, 1, b'g', 0, 1, b's', 0]); // the signature: one string
+    }
+    let fields = (m.len() - 16) as u32;
+    m[12..16].copy_from_slice(&fields.to_le_bytes());
+    pad(&mut m, 8);
+    m.extend(body);
+    m
+}
+
+impl Bus {
+    /// Waits for the next signal from NetworkManager (the bus's own messages don't count).
+    fn next(&mut self) -> io::Result<()> {
+        loop {
+            let mut head = [0u8; 16];
+            self.0.read_exact(&mut head)?;
+            let num = |at: usize| {
+                let b = [head[at], head[at + 1], head[at + 2], head[at + 3]];
+                (if head[0] == b'l' { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }) as usize
+            };
+            let rest = num(12).next_multiple_of(8) + num(4);
+            if rest > 128 << 20 {
+                return Err(io::ErrorKind::InvalidData.into()); // D-Bus's own limit
+            }
+            let mut data = vec![0u8; rest];
+            self.0.read_exact(&mut data)?;
+            let from_nm = data.windows(30).any(|w| w == b"org.freedesktop.NetworkManager");
+            if head[1] == 4 && from_nm {
+                return Ok(());
             }
         }
-        let _ = child.wait();
-        thread::sleep(Duration::from_secs(5));
-    });
+    }
+
+    /// Takes what came in already.
+    fn drain(&mut self) -> io::Result<()> {
+        loop {
+            let mut p = libc::pollfd { fd: self.0.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            // SAFETY: one valid pollfd, and no waiting.
+            if unsafe { libc::poll(&mut p, 1, 0) } <= 0 {
+                return Ok(());
+            }
+            self.next()?;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -400,6 +508,14 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+
+    #[test]
+    fn bus_call_is_well_formed() {
+        let m = bus_call(2, "AddMatch", Some("type='signal'"));
+        let num = |at: usize| u32::from_le_bytes(m[at..at + 4].try_into().unwrap()) as usize;
+        assert_eq!(num(4), 4 + 13 + 1);
+        assert_eq!(m.len(), 16 + num(12).next_multiple_of(8) + num(4));
+    }
 
     #[test]
     fn nmcli_escapes() {

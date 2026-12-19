@@ -152,6 +152,9 @@ struct Shell {
     input_is_panel: Option<bool>,
     /// `LNOME_DOCK_AUTOHIDE=0` keeps the dock always shown (until the settings app has a switch).
     autohide: bool,
+    /// The timers of the recording's time and of the CPU, RAM and disk numbers are running.
+    rec_ticking: bool,
+    stats_ticking: bool,
     /// ~/.config/lnome/settings.ini, reloaded when it changes.
     settings: settings::Settings,
     /// Quick settings / power menu (from the status pill).
@@ -331,6 +334,7 @@ fn main() -> anyhow::Result<()> {
                 if shell.status.on_event(&ev) {
                     shell.draw_status();
                 }
+                shell.tick_recording();
                 if cover_changed {
                     shell.update_bar();
                 }
@@ -407,6 +411,9 @@ fn main() -> anyhow::Result<()> {
             if grid_tx.send(data).is_err() {
                 break;
             }
+            // What drawing the icons and the closed grid needed goes back to the system.
+            // SAFETY: a plain call into the C library, which locks for itself.
+            unsafe { libc::malloc_trim(0) };
         }
     })?;
     handle
@@ -482,6 +489,8 @@ fn main() -> anyhow::Result<()> {
         media_tick: None,
         media_wheel: None,
         widgets: widgets::Widgets::default(),
+        rec_ticking: false,
+        stats_ticking: false,
     };
     shell
         .handle
@@ -510,10 +519,8 @@ fn main() -> anyhow::Result<()> {
 
     // Status widget data: volume and network watchers, battery and clock timers.
     let (utx, urx) = channel::channel();
-    sources::spawn_volume_watcher(utx.clone());
+    sources::spawn_sound_watcher(utx.clone());
     sources::spawn_network_watcher(utx.clone());
-    sources::spawn_microphone_watcher(utx.clone());
-    sources::spawn_output_watcher(utx.clone());
     sources::spawn_light_watcher(utx);
     shell
         .handle
@@ -538,27 +545,7 @@ fn main() -> anyhow::Result<()> {
             TimeoutAction::ToDuration(Duration::from_secs(next as u64))
         })
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    // The recording's elapsed time, next to the clock.
-    shell
-        .handle
-        .insert_source(Timer::from_duration(Duration::from_secs(1)), |_, _, shell: &mut Shell| {
-            if shell.status.recording() {
-                shell.draw_status();
-            }
-            TimeoutAction::ToDuration(Duration::from_secs(1))
-        })
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    // CPU / RAM / disk in the status pill (when turned on in lnome Settings).
-    shell
-        .handle
-        .insert_source(Timer::from_duration(Duration::from_secs(2)), |_, _, shell: &mut Shell| {
-            if shell.status.refresh_stats() {
-                shell.draw_status();
-                shell.draw_quick();
-            }
-            TimeoutAction::ToDuration(Duration::from_secs(2))
-        })
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    shell.tick_stats();
     shell
         .handle
         .insert_source(Timer::from_duration(Duration::from_secs(30)), |_, _, shell: &mut Shell| {
@@ -880,10 +867,16 @@ impl Shell {
         }
         grid.needs_present = false;
         let scale = grid.scale();
+        let mut pool = grid.pool.take();
         let Some(pm) = grid.frame() else { return };
         let (pw, ph) = (pm.width() as i32, pm.height() as i32);
+        // A pool never shrinks, so this one, as large as the screen, goes when the grid closes.
+        if pool.is_none() {
+            pool = SlotPool::new((pw * ph * 4) as usize, &self.shm).ok();
+        }
+        let Some(mut pool) = pool else { return };
         // ABGR8888 is tiny-skia's RGBA byte order: a plain copy.
-        let Ok((buffer, canvas)) = self.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Abgr8888) else {
+        let Ok((buffer, canvas)) = pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Abgr8888) else {
             return;
         };
         // The pool rounds buffers up (to 64 bytes), so the canvas can be longer than the image.
@@ -897,6 +890,7 @@ impl Shell {
         surface.frame(&self.qh, surface.clone());
         grid.frame_pending = true;
         grid.layer.commit();
+        grid.pool = Some(pool);
     }
 
     fn grid_outcome(&mut self, outcome: Outcome) {
@@ -1010,6 +1004,45 @@ impl Shell {
     }
 
     /// Applies a changed settings.ini (lnome Settings writes it on every change).
+    /// The recording's elapsed time, next to the clock: every second while there is a recording.
+    fn tick_recording(&mut self) {
+        if self.rec_ticking || !self.status.recording() {
+            return;
+        }
+        let timer = Timer::from_duration(Duration::from_secs(1));
+        let started = self.handle.insert_source(timer, |_, _, shell: &mut Shell| {
+            shell.draw_status();
+            shell.rec_ticking = shell.status.recording();
+            if shell.rec_ticking {
+                TimeoutAction::ToDuration(Duration::from_secs(1))
+            } else {
+                TimeoutAction::Drop
+            }
+        });
+        self.rec_ticking = started.is_ok();
+    }
+
+    /// CPU / RAM / disk in the status pill: every two seconds while any is turned on in lnome Settings.
+    fn tick_stats(&mut self) {
+        if self.stats_ticking || !self.status.wants_stats() {
+            return;
+        }
+        let started = self.handle.insert_source(Timer::immediate(), |_, _, shell: &mut Shell| {
+            if shell.status.refresh_stats() {
+                shell.draw_status();
+                shell.draw_quick();
+            }
+            // Once more after they're turned off, which takes the numbers away.
+            shell.stats_ticking = shell.status.wants_stats();
+            if shell.stats_ticking {
+                TimeoutAction::ToDuration(Duration::from_secs(2))
+            } else {
+                TimeoutAction::Drop
+            }
+        });
+        self.stats_ticking = started.is_ok();
+    }
+
     fn reload_settings(&mut self) {
         let new = settings::Settings::load();
         // The theme file itself may have changed (lnome Settings' theme builder saves it, then
@@ -1043,6 +1076,7 @@ impl Shell {
             self.layer.commit();
         }
         self.status.cfg = new.clone();
+        self.tick_stats();
         self.media_settings();
         let autohide = dock_autohide(&new);
         if autohide != self.autohide {

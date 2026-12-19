@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::seat::keyboard::Keysym;
 use smithay_client_toolkit::shell::wlr_layer::LayerSurface;
+use smithay_client_toolkit::shm::slot::SlotPool;
 use tiny_skia::{Color, FillRule, FilterQuality, IntRect, Pixmap, PixmapPaint, Rect, Transform};
 
 use crate::apps::{data_dirs, exec_to_shell, AppDb};
@@ -403,6 +404,8 @@ pub struct AppGrid {
     pub width: u32,
     pub height: u32,
     pub frame_pending: bool,
+    /// What its frames are sent in; none before the first.
+    pub pool: Option<SlotPool>,
     pub needs_present: bool,
     data: Arc<Prepared>,
     query: String,
@@ -459,6 +462,7 @@ impl AppGrid {
             width: 0,
             height: 0,
             frame_pending: false,
+            pool: None,
             needs_present: false,
             data,
             query: String::new(),
