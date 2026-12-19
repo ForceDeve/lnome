@@ -1,7 +1,12 @@
 //! File modification watcher.
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeSet, HashMap};
+use std::ffi::CString;
+use std::io::{Read as _, Write as _};
+use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::net::UnixStream;
+use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
 use std::{io, thread};
@@ -11,10 +16,15 @@ use smithay::reexports::calloop::channel::SyncSender;
 
 use crate::niri::State;
 
+/// How often the files are looked at when the kernel can't tell about changes.
 const POLLING_INTERVAL: Duration = Duration::from_millis(500);
+/// A change is often several in a row (an editor's temporary file, then the rename).
+const SETTLE: Duration = Duration::from_millis(30);
 
 pub struct Watcher {
     load_config: mpsc::Sender<Option<String>>,
+    /// Wakes the thread up: after a request, and by closing when this goes.
+    wake: UnixStream,
 }
 
 struct WatcherInner {
@@ -59,14 +69,20 @@ impl Watcher {
         changed: SyncSender<Result<Config, ()>>,
     ) -> Self {
         let (load_config, load_config_rx) = mpsc::channel();
+        let (wake, mut woken) = UnixStream::pair().unwrap();
+        wake.set_nonblocking(true).unwrap();
+        woken.set_nonblocking(true).unwrap();
 
         thread::Builder::new()
             .name(format!("Filesystem Watcher for {path:?}"))
             .spawn(move || {
+                let mut notify = inotify(&dirs_leading_to(&path, &includes));
                 let mut inner = WatcherInner::new(path, includes);
 
                 loop {
-                    let mut should_load = match load_config_rx.recv_timeout(POLLING_INTERVAL) {
+                    wait(&woken, notify.as_ref());
+                    while matches!(woken.read(&mut [0; 64]), Ok(1..)) {}
+                    let mut should_load = match load_config_rx.try_recv() {
                         Ok(path) => {
                             if let Some(path) = path {
                                 inner = WatcherInner::new(
@@ -76,9 +92,16 @@ impl Watcher {
                             }
                             true
                         }
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                        Err(mpsc::RecvTimeoutError::Timeout) => false,
+                        Err(mpsc::TryRecvError::Disconnected) => break,
+                        Err(mpsc::TryRecvError::Empty) => false,
                     };
+
+                    // Anew each time, before looking: folders may have been replaced, and what
+                    // changes from here on wakes us again.
+                    if notify.is_some() {
+                        let includes = inner.includes.keys();
+                        notify = inotify(&dirs_leading_to(&inner.path, includes));
+                    }
 
                     match inner.check() {
                         CheckResult::Missing => continue,
@@ -102,6 +125,9 @@ impl Watcher {
                         // remain unnoticed by the watcher. Not sure there's any good way around it
                         // though since we don't know the final set of includes until the config is
                         // parsed.
+                        if notify.is_some() {
+                            notify = inotify(&dirs_leading_to(&inner.path, &res.includes));
+                        }
                         inner.set_includes(res.includes);
                     }
                 }
@@ -110,12 +136,117 @@ impl Watcher {
             })
             .unwrap();
 
-        Self { load_config }
+        Self { load_config, wake }
     }
 
     pub fn load_config(&self, path: Option<String>) {
         let _ = self.load_config.send(path);
+        let _ = (&self.wake).write(&[0]);
     }
+}
+
+/// Waits for a wake-up or a change (for `POLLING_INTERVAL` without inotify).
+fn wait(woken: &UnixStream, notify: Option<&OwnedFd>) {
+    let fd = |fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let mut fds = [
+        fd(woken.as_raw_fd()),
+        fd(notify.map_or(-1, |n| n.as_raw_fd())), // -1 is skipped
+    ];
+    let timeout = match notify {
+        Some(_) => -1,
+        None => POLLING_INTERVAL.as_millis() as i32,
+    };
+    // SAFETY: two valid pollfds. An interrupted wait only means one more look.
+    unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) };
+    if fds[1].revents != 0 {
+        thread::sleep(SETTLE);
+    }
+}
+
+/// The folders where something has to change for one of the files to change: those on the way to it,
+/// through every symlink (the file itself can be one, or sit in a linked folder).
+fn dirs_leading_to<'a>(
+    config: &ConfigPath,
+    includes: impl IntoIterator<Item = &'a PathBuf>,
+) -> BTreeSet<PathBuf> {
+    fn follow(path: &Path, links: usize, dirs: &mut BTreeSet<PathBuf>) {
+        let mut at = PathBuf::new();
+        for part in path.components() {
+            if matches!(part, Component::RootDir) {
+                at.push("/");
+                continue;
+            }
+            let dir = at.clone();
+            at.push(part);
+            if let Ok(target) = at.read_link() {
+                if links > 0 {
+                    follow(&dir.join(target), links - 1, dirs);
+                }
+            }
+            dirs.insert(dir);
+        }
+    }
+
+    let mut dirs = BTreeSet::new();
+    let mut add = |path: &Path| {
+        if let Ok(path) = std::path::absolute(path) {
+            follow(&path, 16, &mut dirs);
+        }
+    };
+    match config {
+        ConfigPath::Explicit(path) => add(path),
+        ConfigPath::Regular {
+            user_path,
+            system_path,
+        } => {
+            add(user_path);
+            add(system_path);
+        }
+    }
+    for path in includes {
+        add(path);
+    }
+    dirs
+}
+
+/// Tells about changes in these folders; `None` if the kernel won't (out of watches, say).
+fn inotify(dirs: &BTreeSet<PathBuf>) -> Option<OwnedFd> {
+    // SAFETY: plain syscalls; the fd is owned from here on.
+    let fd = unsafe {
+        let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
+        if fd < 0 {
+            return None;
+        }
+        OwnedFd::from_raw_fd(fd)
+    };
+    let mask = libc::IN_CLOSE_WRITE
+        | libc::IN_ATTRIB
+        | libc::IN_CREATE
+        | libc::IN_DELETE
+        | libc::IN_MOVED_FROM
+        | libc::IN_MOVED_TO
+        | libc::IN_DELETE_SELF
+        | libc::IN_MOVE_SELF;
+    for dir in dirs {
+        let path = CString::new(dir.as_os_str().as_bytes()).ok()?;
+        // SAFETY: a valid fd and C string.
+        if unsafe { libc::inotify_add_watch(fd.as_raw_fd(), path.as_ptr(), mask) } < 0 {
+            let err = io::Error::last_os_error();
+            // Not there (yet): the folder above it tells when it is.
+            if !matches!(
+                err.raw_os_error(),
+                Some(libc::ENOENT | libc::ENOTDIR | libc::EACCES)
+            ) {
+                warn!("cannot watch {dir:?}, looking twice a second instead: {err}");
+                return None;
+            }
+        }
+    }
+    Some(fd)
 }
 
 impl Props {

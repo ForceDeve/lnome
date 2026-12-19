@@ -225,7 +225,9 @@ pub fn maybe_report() {
     // Inside smithay's frame (vendor/smithay/src/lnome_prof.rs); taken every period so it restarts.
     let inside = smithay::lnome_prof::take();
     let env = by_env();
-    if !env && !wanted() {
+    let on = env || wanted();
+    smithay::lnome_prof::set_on(on);
+    if !on {
         return;
     }
 
