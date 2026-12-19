@@ -21,6 +21,10 @@ typedef struct {
 
 static GPtrArray *notes; // the ones on screen or in the list
 
+gboolean notify_busy(void) {
+	return notes && notes->len;
+}
+
 static void action_free(gpointer p) {
 	Action *a = p;
 	g_free(a->name);

@@ -65,6 +65,7 @@ void account_call(GVariant *params, GDBusMethodInvocation *inv);
 void wallpaper_call(GVariant *params, GDBusMethodInvocation *inv);
 
 // ---- session.c ----
+gboolean inhibit_busy(void);
 void inhibit_call(const char *method, GVariant *params, GDBusMethodInvocation *inv);
 void background_call(const char *method, GVariant *params, GDBusMethodInvocation *inv);
 void email_call(GVariant *params, GDBusMethodInvocation *inv);
@@ -73,9 +74,11 @@ void lockdown_set(const char *prop, gboolean on);
 void lockdown_start(void);
 
 // ---- notify.c ----
+gboolean notify_busy(void);
 void notify_call(const char *method, GVariant *params, GDBusMethodInvocation *inv);
 
 // ---- print.c ----
+gboolean print_busy(void); // remembers something for an app; the same for the next two
 void print_call(const char *method, GVariant *params, GDBusMethodInvocation *inv);
 
 // ---- chooser.c ----
@@ -91,6 +94,7 @@ void settings_call(const char *method, GVariant *params, GDBusMethodInvocation *
 
 // ---- ui.c ----
 gboolean ui_ready(void); // starts GTK the first time; FALSE without a display
+gboolean ui_started(void); // has it?
 // Shows a request's window over the app's (`parent` as portals write it: "wayland:<handle>").
 void ui_present(Request *r, GtkWidget *window, const char *parent, const char *app_id);
 char *ui_app_name(const char *app_id); // "Firefox", or "An app"

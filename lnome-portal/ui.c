@@ -18,9 +18,15 @@ static const char CHOOSER_CSS[] =
 	"filechooser paned > separator { background: @lnome_panel; }"
 	"filechooser actionbar > revealer > box { border-color: alpha(@lnome_fg, 0.12); }";
 
+static gboolean tried;
+
+gboolean ui_started(void) {
+	return tried;
+}
+
 // GTK starts with the first window: what runs at login (Settings) doesn't need it.
 gboolean ui_ready(void) {
-	static gboolean tried, ok;
+	static gboolean ok;
 	static GtkCssProvider *css;
 	if (!tried) {
 		tried = TRUE;

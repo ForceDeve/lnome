@@ -16,7 +16,14 @@ typedef struct {
 	gboolean over;
 } Hold;
 
+static int holds;
+
+gboolean inhibit_busy(void) {
+	return holds > 0;
+}
+
 static void let_go(Hold *h) {
+	holds--;
 	if (h->cookie)
 		g_dbus_connection_call(bus, SM, SM_PATH, SM, "Uninhibit", g_variant_new("(u)", h->cookie), NULL,
 			G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
@@ -122,6 +129,7 @@ void inhibit_call(const char *method, GVariant *params, GDBusMethodInvocation *i
 	const char *reason = "";
 	g_variant_lookup(opts, "reason", "&s", &reason);
 	Hold *h = g_new0(Hold, 1);
+	holds++;
 	h->cookie = G_MAXUINT; // asked for
 	h->reg = g_dbus_connection_register_object(bus, handle, request_interface(), &vtable, h, NULL, NULL);
 	// The portal's flags are the session manager's.

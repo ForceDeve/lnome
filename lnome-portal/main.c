@@ -104,6 +104,9 @@ static const char XML[] =
 GDBusConnection *bus;
 static GDBusNodeInfo *node;
 static GMainLoop *loop;
+static int open_requests;
+
+static void rest_soon(void);
 
 // ---- requests -----------------------------------------------------------------------------------
 
@@ -132,6 +135,8 @@ void request_finish(Request *r, guint response, GVariant *results) {
 			r->bare ? g_variant_new("(u)", response) : g_variant_new("(u@a{sv})", response, results));
 		g_clear_pointer(&r->window, gtk_window_destroy);
 		request_unref(r);
+		open_requests--;
+		rest_soon();
 	}
 	g_variant_unref(results);
 }
@@ -152,6 +157,7 @@ GDBusInterfaceInfo *request_interface(void) {
 Request *request_new(GDBusMethodInvocation *inv, const char *handle) {
 	static const GDBusInterfaceVTable vtable = {on_request_method, NULL, NULL, {0}};
 	Request *r = g_rc_box_new0(Request);
+	open_requests++;
 	r->inv = inv;
 	r->reg = g_dbus_connection_register_object(bus, handle, request_interface(), &vtable, r, NULL, NULL);
 	return r;
@@ -198,6 +204,34 @@ Session *session_new(const char *path, void (*closed)(Session *s)) {
 		&vtable, s, NULL, NULL);
 	g_hash_table_insert(sessions, s->path, s);
 	return s;
+}
+
+// ---- resting ------------------------------------------------------------------------------------
+// The first dialog brings GTK in, and it can't be let go of. So some time after the last one, with
+// nothing open that has to be remembered, the portal starts itself anew, small again.
+
+#define REST_SECS 60
+static guint rest_id;
+
+static gboolean rest(gpointer _) {
+	if (open_requests || (sessions && g_hash_table_size(sessions)) || inhibit_busy() || notify_busy() || print_busy())
+		return G_SOURCE_CONTINUE;
+	rest_id = 0;
+	g_autofree char *exe = g_file_read_link("/proc/self/exe", NULL);
+	if (exe && g_str_has_suffix(exe, " (deleted)")) // updated since: the new one
+		exe[strlen(exe) - strlen(" (deleted)")] = '\0';
+	g_dbus_connection_flush_sync(bus, NULL, NULL);
+	if (exe && g_file_test(exe, G_FILE_TEST_IS_EXECUTABLE))
+		execl(exe, "lnome-portal", NULL);
+	return G_SOURCE_REMOVE; // it can't: everything stays as it is
+}
+
+static void rest_soon(void) {
+	if (!ui_started())
+		return;
+	const char *secs = g_getenv("LNOME_PORTAL_REST"); // tests
+	g_clear_handle_id(&rest_id, g_source_remove);
+	rest_id = g_timeout_add_seconds(secs ? (guint)atoi(secs) : REST_SECS, rest, NULL);
 }
 
 void portal_emit(const char *iface, const char *signal, GVariant *args) {

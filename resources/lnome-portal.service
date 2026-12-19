@@ -3,6 +3,7 @@ Description=lnome's desktop portal (files, screen sharing, notifications, permis
 PartOf=graphical-session.target
 
 [Service]
-Type=dbus
-BusName=org.freedesktop.impl.portal.desktop.lnome
+# Not Type=dbus: after a dialog it starts itself anew (main.c, rest), which lets go of its name for a
+# moment, and systemd would take that for the end.
+Type=exec
 ExecStart=%h/.local/lnome/bin/lnome-portal

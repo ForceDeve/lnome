@@ -21,6 +21,10 @@ typedef struct {
 
 static GHashTable *choices; // token -> Choice, until it's printed
 
+gboolean print_busy(void) {
+	return choices && g_hash_table_size(choices);
+}
+
 static void choice_free(gpointer p) {
 	Choice *c = p;
 	g_object_unref(c->printer);
