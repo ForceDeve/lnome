@@ -50,7 +50,7 @@ use crate::greetd::{self, wipe, Ask, Event};
 use crate::icons::IconCache;
 use crate::lock::{background, blit, decode_image, parse_snapshot, square};
 use crate::sessions::{self, Session, User};
-use crate::{sources, text};
+use crate::{ipc, sources, text};
 
 const AVATAR_R: f32 = 64.;
 const SMALL_R: f32 = 26.;
@@ -63,6 +63,10 @@ const BUTTON: f32 = 44.;
 const ROW_H: f32 = 38.;
 const MAX_PASSWORD: usize = 1024;
 const FADE: Duration = Duration::from_millis(280);
+/// Logged in: how long the clock and the password field take to fade away.
+const LEAVE: Duration = Duration::from_millis(120);
+/// Where to tell niri about the handover.
+const HANDOVER_FILE: &str = "LNOME_HANDOVER_FILE";
 const BTN_LEFT: u32 = 0x110;
 const WHITE: [u8; 4] = [255, 255, 255, 255];
 /// Bigger pictures than this aren't read.
@@ -125,6 +129,59 @@ struct Person {
     session: usize,
 }
 
+/// After logging in to lnome: everything but the wallpaper fades away, and that picture stays on
+/// the display until the desktop is there (niri's src/handover.rs).
+struct Leaving {
+    since: Instant,
+    /// Under which name the desktop asks for the picture.
+    name: String,
+    /// greetd starts the session once this program is gone.
+    launched: bool,
+    /// niri has been told to go.
+    told: bool,
+}
+
+/// A name nobody can guess, so that nobody else can be there first.
+fn handover_name() -> Option<String> {
+    let mut b = [0u8; 16];
+    fs::File::open("/dev/urandom").ok()?.read_exact(&mut b).ok()?;
+    Some(b.iter().fold(String::from("lnome-login-"), |s, b| s + &format!("{b:02x}")))
+}
+
+/// Programs' own files that every lnome session needs (written by scripts/install-greeter.sh, as
+/// root): read from disk while the password is being typed, so they're in memory by then. Only
+/// read: nothing is started, and nobody's own files are among them.
+fn preload() {
+    let list = std::env::var("LNOME_GREET_PRELOAD").unwrap_or_else(|_| "/usr/local/lib/lnome-greeter/preload".into());
+    let Ok(list) = fs::read_to_string(list) else { return };
+    let _ = std::thread::Builder::new().name("preload".into()).spawn(move || {
+        // The login screen itself comes first.
+        std::thread::sleep(Duration::from_millis(300));
+        let free = fs::read_to_string("/proc/meminfo").ok().and_then(|m| {
+            let line = m.lines().find(|l| l.starts_with("MemAvailable:"))?;
+            line.split_whitespace().nth(1)?.parse::<u64>().ok()
+        });
+        // In kB. No more than a quarter of what's free.
+        let mut left = free.unwrap_or(0) / 4 * 1024;
+        let t = Instant::now();
+        let mut files = 0;
+        for path in list.lines() {
+            use std::os::fd::AsRawFd;
+            let opened = fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path);
+            let Ok(file) = opened else { continue };
+            let Ok(meta) = file.metadata() else { continue };
+            if !meta.is_file() || meta.len() > left {
+                continue;
+            }
+            left -= meta.len();
+            files += 1;
+            // SAFETY: a plain call on an open file.
+            unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_WILLNEED) };
+        }
+        info!("asked for {files} files of the desktop in {:?}", t.elapsed());
+    });
+}
+
 struct Greeter {
     qh: QueueHandle<Self>,
     registry: RegistryState,
@@ -156,10 +213,13 @@ struct Greeter {
     ask: Sender<Ask>,
     icons: IconCache,
     round: HashMap<(usize, u32), Option<Pixmap>>,
+    /// Logged in, and handing the display over to the desktop.
+    leaving: Option<Leaving>,
     exit: bool,
 }
 
 pub fn run() -> anyhow::Result<()> {
+    text::load_fonts_early();
     let conn = Connection::connect_to_env()?;
     let (globals, queue) = registry_queue_init(&conn)?;
     let qh: QueueHandle<Greeter> = queue.handle();
@@ -232,8 +292,10 @@ pub fn run() -> anyhow::Result<()> {
         ask,
         icons: IconCache::new(),
         round: HashMap::new(),
+        leaving: None,
         exit: false,
     };
+    preload();
 
     // Which power buttons there are takes logind a moment.
     let (power_tx, power_rx) = channel::channel();
@@ -258,7 +320,8 @@ pub fn run() -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     while !g.exit {
-        event_loop.dispatch(Duration::from_millis(500), &mut g)?;
+        event_loop.dispatch(Duration::from_millis(if g.leaving.is_some() { 20 } else { 500 }), &mut g)?;
+        g.leave();
         if let Status::Failed(at) = g.status {
             if at.elapsed() > Duration::from_secs(6) {
                 g.status = Status::Idle;
@@ -388,6 +451,7 @@ impl Greeter {
                 warn!("login failed: {}", if text.is_empty() { "wrong password" } else { &text });
                 wipe(&mut self.input);
                 self.prompt = None;
+                self.leaving = None;
                 self.message = if text.is_empty() { "Wrong password. Try again.".into() } else { text };
                 self.status = Status::Failed(Instant::now());
             }
@@ -405,17 +469,63 @@ impl Greeter {
                 if !s.desktops.is_empty() {
                     env.push(format!("XDG_CURRENT_DESKTOP={}", s.desktops));
                 }
+                // Only lnome knows how to take over the picture.
+                if s.wayland && s.desktops.split([':', ';']).any(|d| d == "lnome") && std::env::var_os(HANDOVER_FILE).is_some() {
+                    if let Some(name) = handover_name() {
+                        env.push(format!("LNOME_HANDOVER={name}"));
+                        self.leaving = Some(Leaving { since: Instant::now(), name, launched: false, told: false });
+                    }
+                }
                 let cmd = vec![login, kind.into(), s.file.to_string_lossy().into_owned()];
                 let _ = self.ask.send(Ask::Launch { cmd, env });
+                if self.leaving.is_some() {
+                    self.menu = None;
+                    if let Some(p) = &self.pointer {
+                        let _ = p.hide_cursor(); // it would stay in the picture
+                    }
+                    self.redraw_all();
+                }
                 return;
             }
             Event::Launched => {
                 self.remember();
-                self.exit = true;
+                match &mut self.leaving {
+                    Some(l) => l.launched = true,
+                    None => self.exit = true,
+                }
                 return;
             }
         }
         self.redraw_all();
+    }
+
+    /// Once only the wallpaper is left on every screen: niri goes, and leaves it there.
+    fn leave(&mut self) {
+        let Some(l) = &mut self.leaving else { return };
+        let age = l.since.elapsed();
+        // greetd waits 5 s for this program to end; niri takes this client down with it. If it
+        // doesn't, the login goes on as it does for other desktops.
+        if age > Duration::from_secs(3) {
+            warn!("niri didn't take over the picture");
+            self.exit = true;
+            return;
+        }
+        let drawn = self.surfaces.iter().all(|s| !s.frame_pending && !s.dirty);
+        if !l.launched || l.told || age < LEAVE || (!drawn && age < LEAVE * 4) {
+            return;
+        }
+        l.told = true;
+        let uid = self.people.get(self.current).map(|p| p.user.uid);
+        let (Some(file), Some(uid)) = (std::env::var_os(HANDOVER_FILE), uid) else {
+            self.exit = true;
+            return;
+        };
+        if let Err(err) = fs::write(&file, format!("{} {uid}\n", l.name)) {
+            warn!("{}: {err}", Path::new(&file).display());
+            self.exit = true;
+            return;
+        }
+        ipc::action(niri_ipc::Action::Quit { skip_confirmation: true });
     }
 
     /// Notes who logged in and everyone's desktop, and tells the start script all went well.
@@ -684,6 +794,13 @@ impl Greeter {
             }
         }
 
+        // Leaving: the rest fades away, down to the wallpaper alone.
+        let gone = self.leaving.as_ref().map_or(0., |l| l.since.elapsed().as_secs_f32() / LEAVE.as_secs_f32());
+        let bare = (gone > 0.).then(|| pm.clone());
+        if gone > 0. && gone < 1. {
+            fading = true;
+        }
+
         // Clock and date.
         let (time, _) = sources::local_time("%H:%M");
         let (date, _) = sources::local_time("%A, %e %B");
@@ -769,6 +886,12 @@ impl Greeter {
             hits.push((r, Hit::Power));
         }
         self.draw_menu(&mut pm, wf, by, sf, &mut hits);
+
+        if let Some(bare) = bare {
+            let paint = PixmapPaint { opacity: gone.min(1.), ..PixmapPaint::default() };
+            pm.draw_pixmap(0, 0, bare.as_ref(), &paint, Transform::identity(), None);
+            hits.clear();
+        }
 
         let Ok((buffer, canvas)) = self.pool.create_buffer(pw as i32, ph as i32, pw as i32 * 4, wl_shm::Format::Abgr8888)
         else {

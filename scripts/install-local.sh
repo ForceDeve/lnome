@@ -55,6 +55,11 @@ mkdir -p "$(dirname "$BIN")/packages"
 cpack --config "$TARGET/lnome-packages/CPackConfig.cmake" -B "$(dirname "$BIN")/packages" >/dev/null
 rm -rf "$(dirname "$BIN")/packages/_CPack_Packages"
 
+echo "==> lnome-hold (C): keeps the login screen's picture up while the desktop starts"
+mkdir -p "$TARGET/lnome-hold"
+cc -O2 -Wall -o "$TARGET/lnome-hold/lnome-hold" "$REPO/lnome-hold/lnome-hold.c"
+install -m755 "$TARGET/lnome-hold/lnome-hold" "$BIN/.lnome-hold.new" && mv -f "$BIN/.lnome-hold.new" "$BIN/lnome-hold"
+
 echo "==> lnome-askpass (C/GTK4): password prompt for ssh / git (SSH_ASKPASS in config.kdl)"
 cmake -S "$REPO/lnome-askpass" -B "$TARGET/lnome-askpass" -G Ninja -DCMAKE_C_FLAGS="-march=native" >/dev/null
 ninja -C "$TARGET/lnome-askpass"

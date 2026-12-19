@@ -17,10 +17,26 @@ pub fn fonts() -> Arc<usvg::fontdb::Database> {
         .get_or_init(|| {
             let mut db = usvg::fontdb::Database::new();
             db.load_system_fonts();
-            db.set_sans_serif_family(ui_font_family());
+            let mut family = ui_font_family();
+            let has = |name: &str| db.faces().any(|f| f.families.iter().any(|(n, _)| n == name));
+            if !has(&family) {
+                // Without one that's there, no text would be drawn at all.
+                let other = ["Cantarell", "Noto Sans", "DejaVu Sans", "Liberation Sans"].into_iter().find(|n| has(n));
+                family = other
+                    .map(str::to_owned)
+                    .or_else(|| db.faces().find(|f| !f.monospaced).and_then(|f| Some(f.families.first()?.0.clone())))
+                    .unwrap_or(family);
+            }
+            db.set_sans_serif_family(family);
             Arc::new(db)
         })
         .clone()
+}
+
+/// Indexes the fonts on a thread of its own, from the start: every installed font file is looked at
+/// (0.1 s with 3000 of them, more when they aren't in memory), and nothing can be written before.
+pub fn load_fonts_early() {
+    let _ = std::thread::Builder::new().name("fonts".into()).spawn(fonts);
 }
 
 /// GNOME's interface font family (`org.gnome.desktop.interface font-name`, e.g. "Noto Sans 10").

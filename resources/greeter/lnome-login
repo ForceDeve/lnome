@@ -68,4 +68,9 @@ if [ "$1" = x11 ]; then
     export LNOME_LOGIN_X
     exec startx /etc/X11/Xsession "$0"
 fi
+# The login screen's last picture is on the display until this desktop takes over: this console,
+# which comes to the front first, mustn't be seen. (Back to text when the session ends: logind.)
+if [ -n "$LNOME_HANDOVER" ]; then
+    "$(dirname "$0")/lnome-hold" --graphics || unset LNOME_HANDOVER
+fi
 exec systemd-cat -t "${XDG_SESSION_DESKTOP:-desktop}" sh -c "exec $cmd"

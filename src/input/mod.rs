@@ -667,6 +667,10 @@ impl State {
                 }
 
                 info!("quitting as requested");
+                // lnome: the login screen's last picture stays until the desktop is there.
+                if skip_confirmation && crate::handover::leave(self) {
+                    return;
+                }
                 self.niri.stop_signal.stop()
             }
             Action::ChangeVt(vt) => {

@@ -3,6 +3,9 @@
 
 [terminal]
 vt = 7
+# The programs bring it to the front themselves, once they have something to show; until then the
+# last picture stays (lnome-hold). The service does it for the first start.
+switch = false
 
 [default_session]
 command = "/usr/local/lib/lnome-greeter/lnome-greeter"

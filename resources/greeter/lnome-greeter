@@ -12,11 +12,14 @@ XDG_SESSION_TYPE=wayland
 __GL_SHADER_DISK_CACHE_PATH=$CACHE
 # lnome-login, for `lnome-shell --greet`.
 LNOME_GREET_LOGIN=$DIR/lnome-login
+# Who logged in, for handing the last picture over to their desktop (src/handover.rs).
+LNOME_HANDOVER_FILE=$CACHE/handover
+export LNOME_HANDOVER_FILE
 export HOME XDG_CACHE_HOME XDG_SESSION_TYPE __GL_SHADER_DISK_CACHE_PATH LNOME_GREET_LOGIN
 unset WAYLAND_DISPLAY DISPLAY NIRI_SOCKET
 cd / || exit 1
 
-rm -f "$CACHE/ok"
+rm -f "$CACHE/ok" "$CACHE/handover"
 # With settings it can't read niri would use its defaults, which have keys that start programs.
 if "$DIR/niri" validate -c "$DIR/config.kdl" >/dev/null 2>&1; then
     systemd-cat -t lnome-greeter "$DIR/niri" -c "$DIR/config.kdl"
@@ -24,6 +27,7 @@ if "$DIR/niri" validate -c "$DIR/config.kdl" >/dev/null 2>&1; then
     [ -e "$CACHE/ok" ] && exit 0
 fi
 
+printf '\033[?25h' # the cursor, hidden until here
 echo
 echo "lnome's login screen could not start (see: journalctl -t lnome-greeter)."
 echo "Log in here for a shell. Then: lnome-session starts lnome, startx starts X11."

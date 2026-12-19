@@ -148,6 +148,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracy_client::Client::start();
 
     info!("starting version {}", &version());
+    let began = std::time::Instant::now();
 
     // Load the config.
     let config_path = config_path(cli.config);
@@ -177,6 +178,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Increase the buffer size so that it's harder to crash a frozen client with a 1000 Hz mouse.
     set_default_max_buffer_size(&display, 1024 * 1024);
+
+    // lnome: at login the wallpaper and the top bar are all there is to see, so they come first:
+    // started already here, they load while the graphics card is being set up. Everything else
+    // waits until they're shown (lift_curtain).
+    let curtain = env::var("LNOME_CURTAIN").ok();
+    let is_in = |command: &[String], names: &[&str]| {
+        command.iter().any(|c| names.iter().any(|n| c.contains(n)))
+    };
+    let has_shell = spawn_at_startup
+        .iter()
+        .any(|e| is_in(&e.command, &["lnome-shell"]));
+    let curtain = curtain.as_deref() == Some("1")
+        || (curtain.as_deref() != Some("0") && cli.session && has_shell);
+    let (mut first, mut later) = (Vec::new(), Vec::new());
+    for elem in spawn_at_startup {
+        let seen = ["lnome-shell", "lnome-wallpaper", "lnome-nightlight"];
+        if curtain && is_in(&elem.command, &seen) {
+            first.push(elem.command);
+        } else {
+            later.push(elem.command);
+        }
+    }
+    let handover = cli.session.then(niri::handover::take).flatten();
+    if cli.session && curtain {
+        match niri::niri::open_sockets_early(&event_loop.handle()) {
+            Ok(()) => mem::take(&mut first)
+                .into_iter()
+                .for_each(|command| spawn(command, None)),
+            Err(err) => warn!("error opening the sockets early: {err:?}"),
+        }
+    }
 
     let mut state = State::new(
         config,
@@ -237,7 +269,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.niri.a11y.start();
     }
 
-    if env::var_os("NIRI_DISABLE_SYSTEM_MANAGER_NOTIFY").is_none_or(|x| x != "1") {
+    // With a curtain, that's once the desktop is up: systemd then starts the autostart programs.
+    let notify_ready = || {
+        if env::var_os("NIRI_DISABLE_SYSTEM_MANAGER_NOTIFY").is_some_and(|x| x == "1") {
+            return;
+        }
         // Notify systemd we're ready.
         if let Err(err) = sd_notify::notify(&[NotifyState::Ready]) {
             warn!("error notifying systemd: {err:?}");
@@ -247,15 +283,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Err(err) = notify_fd() {
             warn!("error notifying fd: {err:?}");
         }
-    }
+    };
 
     watcher::setup(&mut state, &config_path, config_includes);
 
     // lnome: dark until the wallpaper and the top bar are up, at most a few seconds (lift_curtain).
-    let curtain = env::var("LNOME_CURTAIN").ok();
-    let has_shell = spawn_at_startup.iter().any(|e| e.command.iter().any(|c| c.contains("lnome-shell")));
-    if curtain.as_deref() == Some("1") || (curtain.as_deref() != Some("0") && cli.session && has_shell) {
-        state.niri.startup_curtain = Some(std::time::Instant::now() + std::time::Duration::from_secs(4));
+    if curtain {
+        if let Some(handover) = handover {
+            state.show_handover(handover);
+        }
+        state.niri.startup_curtain =
+            Some(std::time::Instant::now() + std::time::Duration::from_secs(4));
         state
             .niri
             .event_loop
@@ -272,11 +310,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Spawn commands from cli and auto-start.
     spawn(cli.command, None);
 
-    for elem in spawn_at_startup {
-        spawn(elem.command, None);
+    for command in first {
+        spawn(command, None);
     }
-    for elem in spawn_sh_at_startup {
-        spawn_sh(elem.command, None);
+    let ready = began.elapsed().as_millis();
+    let start_rest = move || {
+        // (`ready`: up to here, with the first frame about to be drawn.)
+        info!(
+            "startup: ready after {ready} ms, desktop up after {} ms",
+            began.elapsed().as_millis()
+        );
+        for command in later {
+            spawn(command, None);
+        }
+        for elem in spawn_sh_at_startup {
+            spawn_sh(elem.command, None);
+        }
+        notify_ready();
+    };
+    if state.niri.startup_curtain.is_some() {
+        state.niri.after_curtain.push(Box::new(start_rest));
+    } else {
+        start_rest();
     }
 
     // Show the config error notification right away if needed.
@@ -290,7 +345,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // lnome: the login screen shows this wallpaper: as it is soon after logging in (in case the
     // power goes), when the screen is locked, and at the end.
     let login = env::var_os("LNOME_GREETER_BACKGROUNDS").map(PathBuf::from);
-    let login = login.or_else(|| cli.session.then(|| "/var/lib/lnome-greeter/backgrounds".into()));
+    let login = login.or_else(|| {
+        cli.session
+            .then(|| "/var/lib/lnome-greeter/backgrounds".into())
+    });
     state.niri.login_backgrounds = login.filter(|dir| dir.is_dir());
     let soon = calloop::timer::Timer::from_duration(std::time::Duration::from_secs(20));
     let _ = event_loop.handle().insert_source(soon, |_, _, state| {

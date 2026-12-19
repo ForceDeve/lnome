@@ -314,6 +314,7 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    text::load_fonts_early();
     let conn = Connection::connect_to_env()?;
     let (globals, queue) = registry_queue_init::<Shell>(&conn)?;
     let qh = queue.handle();

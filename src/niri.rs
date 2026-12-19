@@ -232,6 +232,10 @@ pub struct Niri {
     /// lnome: until when the screens stay dark at login, while the wallpaper and the top bar
     /// come up; then the desktop fades in whole (`lift_curtain`).
     pub startup_curtain: Option<std::time::Instant>,
+    /// lnome: what waits for the desktop to be up, so as not to slow it down.
+    pub after_curtain: Vec<Box<dyn FnOnce()>>,
+    /// lnome: the login screen's picture, until the desktop is up.
+    pub handover: Option<crate::handover::Handover>,
 
     /// Clock for driving animations.
     pub clock: Clock,
@@ -527,6 +531,8 @@ pub struct OutputState {
     pub lock_surface: Option<LockSurface>,
     pub lock_color_buffer: SolidColorBuffer,
     curtain_buffer: SolidColorBuffer,
+    /// lnome: what to show instead of black until then: the login screen's last picture.
+    curtain_picture: Option<TextureBuffer<smithay::backend::renderer::gles::GlesTexture>>,
     /// lnome: the wallpaper (background layer) as it was when locking began, drawn under the lock
     /// surface while locked (`snapshot_wallpaper`).
     lock_backdrop: Option<TextureBuffer<smithay::backend::renderer::gles::GlesTexture>>,
@@ -742,6 +748,26 @@ impl KeyboardFocus {
     }
 }
 
+thread_local! {
+    static EARLY_SOCKETS: RefCell<Option<(ListeningSocketSource, IpcServer)>> =
+        const { RefCell::new(None) };
+}
+
+/// lnome: makes the sockets that programs connect to before anything else is set up, and names
+/// them in the environment. What's started now loads while the graphics card is being set up; it's
+/// answered once the event loop runs.
+pub fn open_sockets_early(event_loop: &LoopHandle<'static, State>) -> anyhow::Result<()> {
+    let socket = ListeningSocketSource::new_auto()?;
+    let name = socket.socket_name().to_os_string();
+    let ipc = IpcServer::start(event_loop, Some(&name))?;
+    env::set_var("WAYLAND_DISPLAY", &name);
+    if let Some(path) = &ipc.socket_path {
+        env::set_var(niri_ipc::socket::SOCKET_PATH_ENV, path);
+    }
+    EARLY_SOCKETS.set(Some((socket, ipc)));
+    Ok(())
+}
+
 pub struct State {
     pub backend: Backend,
     pub niri: Niri,
@@ -758,7 +784,7 @@ impl State {
             static SOON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !SOON.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 let _ = self.niri.event_loop.insert_source(
-                    calloop::timer::Timer::from_duration(std::time::Duration::from_millis(150)),
+                    calloop::timer::Timer::from_duration(std::time::Duration::from_millis(50)),
                     |_, _, state| {
                         state.lift_curtain(true);
                         calloop::timer::TimeoutAction::Drop
@@ -774,6 +800,60 @@ impl State {
         });
         self.niri.startup_curtain = None;
         self.niri.queue_redraw_all();
+        for state in self.niri.output_state.values_mut() {
+            state.curtain_picture = None;
+            if let Some(transition) = &mut state.screen_transition {
+                transition.set_duration(Duration::from_millis(300));
+            }
+        }
+        // The old picture isn't on the display any more, but leave no doubt.
+        if let Some(handover) = self.niri.handover.take() {
+            let _ = self.niri.event_loop.insert_source(
+                calloop::timer::Timer::from_duration(std::time::Duration::from_secs(1)),
+                move |_, _, _| {
+                    let _ = &handover;
+                    calloop::timer::TimeoutAction::Drop
+                },
+            );
+        }
+        for then in std::mem::take(&mut self.niri.after_curtain) {
+            then();
+        }
+    }
+
+    /// lnome: starts behind the login screen's picture, where there is one.
+    pub fn show_handover(&mut self, mut handover: crate::handover::Handover) {
+        for picture in std::mem::take(&mut handover.pictures) {
+            let found = self.niri.output_state.iter_mut().find(|(o, _)| {
+                let size = o.current_mode().map(|m| (m.size.w, m.size.h));
+                o.name() == picture.output && size == Some(picture.size)
+            });
+            let Some((output, state)) = found else {
+                warn!(
+                    "the login screen's picture of {} doesn't fit",
+                    picture.output
+                );
+                continue;
+            };
+            let res = self.backend.with_primary_renderer(|renderer| {
+                TextureBuffer::from_memory(
+                    renderer,
+                    &picture.pixels,
+                    Fourcc::Abgr8888,
+                    picture.size,
+                    false,
+                    output.current_scale().fractional_scale(),
+                    output.current_transform(),
+                    Vec::new(),
+                )
+            });
+            match res {
+                Some(Ok(buffer)) => state.curtain_picture = Some(buffer),
+                Some(Err(err)) => warn!("error loading the login screen's picture: {err:?}"),
+                None => (),
+            }
+        }
+        self.niri.handover = Some(handover);
     }
 }
 
@@ -794,6 +874,8 @@ impl State {
         let has_display = env::var_os("WAYLAND_DISPLAY").is_some()
             || env::var_os("WAYLAND_SOCKET").is_some()
             || env::var_os("DISPLAY").is_some();
+        // lnome: with early sockets it's our own WAYLAND_DISPLAY.
+        let has_display = has_display && EARLY_SOCKETS.with_borrow(|s| s.is_none());
 
         let mut backend = if headless {
             let headless = Headless::new();
@@ -2691,8 +2773,10 @@ impl Niri {
             )
             .unwrap();
 
+        let (early_socket, early_ipc) = EARLY_SOCKETS.take().unzip();
         let socket_name = create_wayland_socket.then(|| {
-            let socket_source = ListeningSocketSource::new_auto().unwrap();
+            let socket_source =
+                early_socket.unwrap_or_else(|| ListeningSocketSource::new_auto().unwrap());
             let socket_name = socket_source.socket_name().to_os_string();
             event_loop
                 .insert_source(socket_source, move |client, _, state| {
@@ -2706,7 +2790,9 @@ impl Niri {
             socket_name
         });
 
-        let ipc_server = match IpcServer::start(&event_loop, socket_name.as_deref()) {
+        let ipc_server =
+            early_ipc.map_or_else(|| IpcServer::start(&event_loop, socket_name.as_deref()), Ok);
+        let ipc_server = match ipc_server {
             Ok(server) => Some(server),
             Err(err) => {
                 warn!("error starting IPC server: {err:?}");
@@ -2757,6 +2843,8 @@ impl Niri {
             start_time: Instant::now(),
             is_at_startup: true,
             startup_curtain: None,
+            after_curtain: Vec::new(),
+            handover: None,
             clock: animation_clock,
 
             layout,
@@ -3231,6 +3319,7 @@ impl Niri {
             lock_surface: None,
             lock_color_buffer: SolidColorBuffer::new(size, CLEAR_COLOR_LOCKED),
             curtain_buffer: SolidColorBuffer::new(size, [0., 0., 0., 1.]),
+            curtain_picture: None,
             lock_backdrop: None,
             screen_transition: None,
             debug_damage_tracker: OutputDamageTracker::from_output(&output),
@@ -4768,8 +4857,21 @@ impl Niri {
             }
         }
 
-        // lnome: dark while the desktop comes up.
+        // lnome: the login screen's last picture, or dark, while the desktop comes up.
         if self.startup_curtain.is_some() {
+            if let Some(picture) = &state.curtain_picture {
+                push(
+                    PrimaryGpuTextureRenderElement(TextureRenderElement::from_texture_buffer(
+                        picture.clone(),
+                        (0., 0.),
+                        1.,
+                        None,
+                        None,
+                        Kind::Unspecified,
+                    ))
+                    .into(),
+                );
+            }
             push(
                 SolidColorRenderElement::from_buffer(
                     &state.curtain_buffer,

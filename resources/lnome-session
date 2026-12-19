@@ -50,7 +50,15 @@ systemctl --user reset-failed
 unset TERM
 # Flatpak apps (including `flatpak --user` ones): GNOME gets this from /etc/profile.d/flatpak.sh,
 # which a zsh login shell doesn't read.
-if command -v flatpak >/dev/null 2>&1; then
+if [ -z "$(ls -A /etc/flatpak/installations.d 2>/dev/null)" ]; then
+    # What flatpak would say when there are only the two usual places (asking it takes a while).
+    dirs="${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/share:/var/lib/flatpak/exports/share"
+    case ":${XDG_DATA_DIRS:=/usr/local/share:/usr/share}:" in
+    *:/var/lib/flatpak/exports/share:*) ;;
+    *) XDG_DATA_DIRS="$dirs:$XDG_DATA_DIRS" ;;
+    esac
+    export XDG_DATA_DIRS
+elif command -v flatpak >/dev/null 2>&1; then
     dirs=$(GIO_USE_VFS=local flatpak --print-updated-env 2>/dev/null | sed -n 's/^XDG_DATA_DIRS=//p')
     [ -n "$dirs" ] && export XDG_DATA_DIRS="$dirs"
 fi
@@ -87,4 +95,4 @@ fi
 # Run until the compositor exits, then tear the session down.
 systemctl --user --wait start lnome.service
 systemctl --user start --job-mode=replace-irreversibly lnome-shutdown.target
-systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP NIRI_SOCKET SSH_ASKPASS XDG_DESKTOP_PORTAL_DIR
+systemctl --user unset-environment LNOME_HANDOVER WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP NIRI_SOCKET SSH_ASKPASS XDG_DESKTOP_PORTAL_DIR

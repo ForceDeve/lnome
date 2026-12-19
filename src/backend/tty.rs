@@ -411,6 +411,136 @@ struct ConnectorProperties<'a> {
     properties: Vec<(property::Info, property::RawValue)>,
 }
 
+/// lnome: this session, as logind sees it.
+///
+/// libseat asks logind to show the session, then looks once whether it is shown. Changing consoles
+/// takes a moment, though, and libseat 0.7 (Debian 12) overlooks logind's word that it's done: it
+/// would then wait for ever, and niri with it, without a screen.
+#[cfg(feature = "dbus")]
+struct LogindSession {
+    session: zbus::blocking::Proxy<'static>,
+}
+
+#[cfg(feature = "dbus")]
+impl LogindSession {
+    const NAME: &'static str = "org.freedesktop.login1";
+
+    fn find() -> anyhow::Result<Self> {
+        let conn = zbus::blocking::Connection::system()?;
+        let path = match std::env::var("XDG_SESSION_ID") {
+            Ok(id) => {
+                let manager = "org.freedesktop.login1.Manager";
+                let logind = zbus::blocking::Proxy::new(
+                    &conn,
+                    Self::NAME,
+                    "/org/freedesktop/login1",
+                    manager,
+                )?;
+                logind.call::<_, _, zbus::zvariant::OwnedObjectPath>("GetSession", &(id,))?
+            }
+            Err(_) => {
+                zbus::zvariant::ObjectPath::try_from("/org/freedesktop/login1/session/auto")?.into()
+            }
+        };
+        let session = zbus::blocking::proxy::Builder::new(&conn)
+            .destination(Self::NAME)?
+            .path(path)?
+            .interface("org.freedesktop.login1.Session")?
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()?;
+        Ok(Self { session })
+    }
+
+    fn is_active(&self) -> bool {
+        self.session.get_property("Active").unwrap_or(false)
+    }
+
+    /// Has the session shown, and waits until it is, for a second at most.
+    fn bring_to_front(&self) {
+        if self.is_active() {
+            return;
+        }
+        if let Err(err) = self.session.call_method("Activate", &()) {
+            warn!("error activating the session: {err:?}");
+            return;
+        }
+        let began = std::time::Instant::now();
+        while !self.is_active() {
+            if began.elapsed() > Duration::from_secs(1) {
+                warn!("the session isn't shown");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Started while another console was shown: if this one comes to the front and libseat
+    /// doesn't notice, ends the session. The login screen is better than nothing at all.
+    fn watch_for_missed_start(self, event_loop: &LoopHandle<'static, State>) {
+        let mut missed = 0;
+        let tick = Duration::from_secs(1);
+        let _ = event_loop.insert_source(Timer::from_duration(tick), move |_, _, state| {
+            if state.backend.tty().session.is_active() {
+                return TimeoutAction::Drop;
+            }
+            missed = if self.is_active() { missed + 1 } else { 0 };
+            if missed >= 3 {
+                error!("the session is shown, but libseat doesn't say so; leaving");
+                state.niri.stop_signal.stop();
+                return TimeoutAction::Drop;
+            }
+            TimeoutAction::ToDuration(tick)
+        });
+    }
+}
+
+/// lnome: opens input devices for libinput, except those it would close again at once: sound
+/// jacks (switches that are neither a lid nor a tablet hinge) and beepers. The kernel takes tens of
+/// milliseconds to close one, and a laptop has eight or so: half a second at every login.
+struct UsefulInputs(LibinputSessionInterface<LibSeatSession>);
+
+impl smithay::reexports::input::LibinputInterface for UsefulInputs {
+    fn open_restricted(&mut self, path: &Path, flags: i32) -> Result<std::os::fd::OwnedFd, i32> {
+        if useless_input(path) {
+            return Err(libc::ENODEV);
+        }
+        self.0.open_restricted(path, flags)
+    }
+
+    fn close_restricted(&mut self, fd: std::os::fd::OwnedFd) {
+        self.0.close_restricted(fd);
+    }
+}
+
+/// Goes by what the kernel says the device can do. If in doubt, it's of use.
+fn useless_input(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let dir = Path::new("/sys/class/input")
+        .join(name)
+        .join("device/capabilities");
+    let caps = |what: &str| std::fs::read_to_string(dir.join(what)).ok();
+    useless_caps(caps("ev").as_deref(), caps("sw").as_deref())
+}
+
+/// `ev`: event types, `sw`: switches, both as hexadecimal bit masks.
+fn useless_caps(ev: Option<&str>, sw: Option<&str>) -> bool {
+    const SYN: u64 = 1 << 0;
+    const SW: u64 = 1 << 5;
+    const SND: u64 = 1 << 18;
+    const REP: u64 = 1 << 20;
+    /// Lid and tablet mode.
+    const USED: u64 = 0b11;
+
+    // A mask of more than 64 bits is several words, the lowest last.
+    let low = |s: &str| u64::from_str_radix(s.split_whitespace().last()?, 16).ok();
+    let (Some(ev), Some(sw)) = (ev.and_then(low), sw.and_then(low)) else {
+        return false;
+    };
+    ev & !(SYN | SW | SND | REP) == 0 && sw & USED == 0
+}
+
 impl Tty {
     pub fn new(
         config: Rc<RefCell<Config>>,
@@ -418,6 +548,19 @@ impl Tty {
     ) -> anyhow::Result<Self> {
         let _span = tracy_client::span!("Tty::new");
 
+        // lnome: where the time goes at login.
+        let began = std::time::Instant::now();
+        #[cfg(feature = "dbus")]
+        let logind = match LogindSession::find() {
+            Ok(logind) => {
+                logind.bring_to_front();
+                Some(logind)
+            }
+            Err(err) => {
+                debug!("no logind session: {err:?}");
+                None
+            }
+        };
         let (session, notifier) = LibSeatSession::new().context(
             "Error creating a session. This might mean that you're trying to run niri on a TTY \
              that is already busy, for example if you're running this inside tmux that had been \
@@ -425,6 +568,7 @@ impl Tty {
         )?;
         let seat_name = session.seat();
 
+        let seat_ms = began.elapsed().as_millis();
         let udev_backend =
             UdevBackend::new(session.seat()).context("error creating a udev backend")?;
         let udev_dispatcher = Dispatcher::new(udev_backend, move |event, _, state: &mut State| {
@@ -434,7 +578,9 @@ impl Tty {
             .register_dispatcher(udev_dispatcher.clone())
             .unwrap();
 
-        let mut libinput = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
+        let mut libinput = Libinput::new_with_udev(UsefulInputs(LibinputSessionInterface::from(
+            session.clone(),
+        )));
         unsafe { init_libinput_plugin_system(&libinput) };
         {
             let _span = tracy_client::span!("Libinput::udev_assign_seat");
@@ -448,6 +594,10 @@ impl Tty {
         if !session.is_active() {
             debug!("session is not active, starting libinput in paused state");
             libinput.suspend();
+            #[cfg(feature = "dbus")]
+            if let Some(logind) = logind {
+                logind.watch_for_missed_start(&event_loop);
+            }
         }
 
         let input_backend = LibinputInputBackend::new(libinput.clone());
@@ -463,6 +613,9 @@ impl Tty {
                 state.backend.tty().on_session_event(&mut state.niri, event);
             })
             .unwrap();
+
+        let input_ms = began.elapsed().as_millis() - seat_ms;
+        info!("startup: seat {seat_ms} ms, input devices {input_ms} ms");
 
         let api = GbmGlesBackend::with_context_priority(ContextPriority::High);
         let gpu_manager = GpuManager::new(api).context("error creating the GPU manager")?;
@@ -612,8 +765,13 @@ impl Tty {
                 crate::utils::wake_guard::disarm();
                 self.sleeps_before_pause = crate::utils::wake_guard::sleep_count();
                 crate::utils::wake_guard::save_apps(niri.layout.windows().map(|(_, mapped)| {
-                    let app_id = crate::utils::with_toplevel_role(mapped.toplevel(), |role| role.app_id.clone());
-                    (app_id.unwrap_or_default(), mapped.credentials().map(|c| c.pid))
+                    let app_id = crate::utils::with_toplevel_role(mapped.toplevel(), |role| {
+                        role.app_id.clone()
+                    });
+                    (
+                        app_id.unwrap_or_default(),
+                        mapped.credentials().map(|c| c.pid),
+                    )
                 }));
 
                 self.libinput.suspend();
@@ -645,7 +803,8 @@ impl Tty {
                 let mut reset_nodes = self.reset_render_nodes();
                 // For trying the rebuild without sleeping: make this file, switch VT and back.
                 if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
-                    if std::fs::remove_file(Path::new(&dir).join("lnome-test-gpu-rebuild")).is_ok() {
+                    if std::fs::remove_file(Path::new(&dir).join("lnome-test-gpu-rebuild")).is_ok()
+                    {
                         warn!("rebuilding the GPU because a test asked for it");
                         smithay::backend::drm::compositor::assume_nvidia_memory_lost();
                         reset_nodes.extend(self.devices.values().filter_map(|d| d.render_node));
@@ -821,75 +980,85 @@ impl Tty {
         // Something to show, even if nothing on the screen moves.
         niri.queue_redraw_all();
 
-        let res = niri.event_loop.insert_source(Timer::from_duration(TICK), move |_, _, state| {
-            let tty = state.backend.tty();
-            let niri = &mut state.niri;
-            // Asleep or on another VT (the next activation starts anew), or watched anew.
-            if tty.display_watch != watch || !tty.session.is_active() {
-                return TimeoutAction::Drop;
-            }
-            tick += 1;
-
-            let waiting = niri
-                .output_state
-                .values()
-                .any(|o| matches!(o.redraw_state, RedrawState::WaitingForVBlank { .. }));
-            if waiting && tty.frames_presented == presented {
-                stalled += 1;
-            } else {
-                stalled = 0;
-            }
-            presented = tty.frames_presented;
-
-            let mut why = None;
-            if stalled >= STALLED {
-                why = Some("frames don't reach the screen".to_owned());
-            }
-            let nodes: Vec<_> = tty.devices.iter().map(|(n, d)| (*n, d.render_node)).collect();
-            if niri.output_state.is_empty() && tty.devices.is_empty() {
-                why = Some("there's no GPU".to_owned());
-            }
-            for (node, render_node) in nodes {
-                let Some(render_node) = render_node else { continue };
-                let res = match tty.gpu_manager.single_renderer(&render_node) {
-                    Ok(mut renderer) => renderer
-                        .as_gles_renderer()
-                        .with_context(|gl| unsafe { (gpu_reset_status(gl), gpu_draws(gl)) })
-                        .map_err(|err| format!("{err:?}")),
-                    Err(err) => Err(format!("{err}")),
-                };
-                match res {
-                    Ok((0, true)) => (),
-                    Ok((PURGED, true)) if purge_rebuilds >= PURGE_REBUILDS => (),
-                    Ok((PURGED, true)) => {
-                        purge_rebuilds += 1;
-                        why = Some(format!("{node} reports its memory was purged"));
-                    }
-                    res => why = Some(format!("{node} doesn't draw: {res:?}")),
+        let res = niri
+            .event_loop
+            .insert_source(Timer::from_duration(TICK), move |_, _, state| {
+                let tty = state.backend.tty();
+                let niri = &mut state.niri;
+                // Asleep or on another VT (the next activation starts anew), or watched anew.
+                if tty.display_watch != watch || !tty.session.is_active() {
+                    return TimeoutAction::Drop;
                 }
-            }
+                tick += 1;
 
-            if let Some(why) = why {
-                if rebuilds >= REBUILDS {
-                    crate::utils::wake_guard::give_up(&format!("no picture after waking: {why}"));
+                let waiting = niri
+                    .output_state
+                    .values()
+                    .any(|o| matches!(o.redraw_state, RedrawState::WaitingForVBlank { .. }));
+                if waiting && tty.frames_presented == presented {
+                    stalled += 1;
+                } else {
+                    stalled = 0;
                 }
-                rebuilds += 1;
-                warn!("after waking, {why}: rebuilding (try {rebuilds})");
-                tty.rebuild_all(niri);
-                stalled = 0;
                 presented = tty.frames_presented;
-                tick = 0;
-            }
 
-            if tick >= TICKS {
-                info!(
-                    "the screen works after waking: {} frames shown, {rebuilds} more rebuilds",
-                    presented.wrapping_sub(first)
-                );
-                return TimeoutAction::Drop;
-            }
-            TimeoutAction::ToDuration(TICK)
-        });
+                let mut why = None;
+                if stalled >= STALLED {
+                    why = Some("frames don't reach the screen".to_owned());
+                }
+                let nodes: Vec<_> = tty
+                    .devices
+                    .iter()
+                    .map(|(n, d)| (*n, d.render_node))
+                    .collect();
+                if niri.output_state.is_empty() && tty.devices.is_empty() {
+                    why = Some("there's no GPU".to_owned());
+                }
+                for (node, render_node) in nodes {
+                    let Some(render_node) = render_node else {
+                        continue;
+                    };
+                    let res = match tty.gpu_manager.single_renderer(&render_node) {
+                        Ok(mut renderer) => renderer
+                            .as_gles_renderer()
+                            .with_context(|gl| unsafe { (gpu_reset_status(gl), gpu_draws(gl)) })
+                            .map_err(|err| format!("{err:?}")),
+                        Err(err) => Err(format!("{err}")),
+                    };
+                    match res {
+                        Ok((0, true)) => (),
+                        Ok((PURGED, true)) if purge_rebuilds >= PURGE_REBUILDS => (),
+                        Ok((PURGED, true)) => {
+                            purge_rebuilds += 1;
+                            why = Some(format!("{node} reports its memory was purged"));
+                        }
+                        res => why = Some(format!("{node} doesn't draw: {res:?}")),
+                    }
+                }
+
+                if let Some(why) = why {
+                    if rebuilds >= REBUILDS {
+                        crate::utils::wake_guard::give_up(&format!(
+                            "no picture after waking: {why}"
+                        ));
+                    }
+                    rebuilds += 1;
+                    warn!("after waking, {why}: rebuilding (try {rebuilds})");
+                    tty.rebuild_all(niri);
+                    stalled = 0;
+                    presented = tty.frames_presented;
+                    tick = 0;
+                }
+
+                if tick >= TICKS {
+                    info!(
+                        "the screen works after waking: {} frames shown, {rebuilds} more rebuilds",
+                        presented.wrapping_sub(first)
+                    );
+                    return TimeoutAction::Drop;
+                }
+                TimeoutAction::ToDuration(TICK)
+            });
         if let Err(err) = res {
             warn!("couldn't watch the display after waking: {err}");
         }
@@ -927,11 +1096,17 @@ impl Tty {
     /// The render nodes whose GPU context says it was reset (lost what it held), or can't be
     /// used at all. Asked on wake; drivers that don't tell (no robustness) say "fine".
     fn reset_render_nodes(&mut self) -> HashSet<DrmNode> {
-        let nodes: HashSet<DrmNode> = self.devices.values().filter_map(|d| d.render_node).collect();
+        let nodes: HashSet<DrmNode> = self
+            .devices
+            .values()
+            .filter_map(|d| d.render_node)
+            .collect();
         let mut lost = HashSet::new();
         for node in nodes {
             let status = match self.gpu_manager.single_renderer(&node) {
-                Ok(mut renderer) => renderer.as_gles_renderer().with_context(|gl| unsafe { gpu_reset_status(gl) }),
+                Ok(mut renderer) => renderer
+                    .as_gles_renderer()
+                    .with_context(|gl| unsafe { gpu_reset_status(gl) }),
                 Err(err) => {
                     warn!("GPU {node}: no renderer after waking: {err}");
                     lost.insert(node);
@@ -1087,9 +1262,10 @@ impl Tty {
                 && smithay::wayland::drm_syncobj::supports_syncobj_eventfd(&device_fd)
             {
                 info!("explicit sync (linux-drm-syncobj) on");
-                niri.syncobj_state = Some(smithay::wayland::drm_syncobj::DrmSyncobjState::new::<State>(
-                    &niri.display_handle,
-                    device_fd.clone(),
+                niri.syncobj_state = Some(smithay::wayland::drm_syncobj::DrmSyncobjState::new::<
+                    State,
+                >(
+                    &niri.display_handle, device_fd.clone()
                 ));
             }
 
@@ -2248,6 +2424,15 @@ impl Tty {
         queue_estimated_vblank_timer(niri, output.clone(), target_presentation_time);
 
         rv
+    }
+
+    /// lnome: the graphics cards' files, to keep what they show on the display (`handover`).
+    pub fn card_fds(&self) -> anyhow::Result<Vec<std::os::fd::OwnedFd>> {
+        use std::os::fd::AsFd as _;
+        let in_use = self.devices.values().filter(|d| !d.surfaces.is_empty());
+        in_use
+            .map(|d| Ok(d.drm.as_fd().try_clone_to_owned()?))
+            .collect()
     }
 
     pub fn change_vt(&mut self, vt: i32) {
@@ -3844,7 +4029,10 @@ unsafe fn gpu_reset_status(gl: &smithay::backend::renderer::gles::ffi::Gles2) ->
         .strip_prefix("OpenGL ES ")
         .and_then(|v| {
             let mut it = v.split(|c: char| !c.is_ascii_digit());
-            Some((it.next()?.parse::<u32>().ok()?, it.next()?.parse::<u32>().ok()?))
+            Some((
+                it.next()?.parse::<u32>().ok()?,
+                it.next()?.parse::<u32>().ok()?,
+            ))
         })
         .is_some_and(|v| v >= (3, 2));
     if !es32 || !gl.GetGraphicsResetStatus.is_loaded() {
@@ -3869,12 +4057,26 @@ unsafe fn gpu_draws(gl: &smithay::backend::renderer::gles::ffi::Gles2) -> bool {
     gl.TexStorage2D(ffi::TEXTURE_2D, 1, ffi::RGBA8, 4, 4);
     gl.GenFramebuffers(1, &mut fbo);
     gl.BindFramebuffer(ffi::FRAMEBUFFER, fbo);
-    gl.FramebufferTexture2D(ffi::FRAMEBUFFER, ffi::COLOR_ATTACHMENT0, ffi::TEXTURE_2D, tex, 0);
+    gl.FramebufferTexture2D(
+        ffi::FRAMEBUFFER,
+        ffi::COLOR_ATTACHMENT0,
+        ffi::TEXTURE_2D,
+        tex,
+        0,
+    );
     gl.Disable(ffi::SCISSOR_TEST);
     gl.ClearColor(1., 0., 1., 1.);
     gl.Clear(ffi::COLOR_BUFFER_BIT);
     let mut px = [0u8; 4];
-    gl.ReadPixels(1, 1, 1, 1, ffi::RGBA, ffi::UNSIGNED_BYTE, px.as_mut_ptr().cast());
+    gl.ReadPixels(
+        1,
+        1,
+        1,
+        1,
+        ffi::RGBA,
+        ffi::UNSIGNED_BYTE,
+        px.as_mut_ptr().cast(),
+    );
 
     gl.BindFramebuffer(ffi::FRAMEBUFFER, old_fbo as u32);
     gl.BindTexture(ffi::TEXTURE_2D, old_tex as u32);
@@ -3884,4 +4086,28 @@ unsafe fn gpu_draws(gl: &smithay::backend::renderer::gles::ffi::Gles2) -> bool {
     gl.DeleteFramebuffers(1, &fbo);
     gl.DeleteTextures(1, &tex);
     px == [255, 0, 255, 255]
+}
+
+#[cfg(test)]
+mod useless_input_tests {
+    use super::useless_caps;
+
+    #[test]
+    fn only_jacks_and_beepers() {
+        let useless = |ev, sw| useless_caps(Some(ev), Some(sw));
+        // Headphone and HDMI jacks, the PC speaker.
+        assert!(useless("21", "4"));
+        assert!(useless("21", "140"));
+        assert!(useless("40001", "0"));
+        // Keyboard, touchpad, power button, lid, tablet hinge, a lid that also has a jack.
+        assert!(!useless("120013", "0"));
+        assert!(!useless("1b", "0"));
+        assert!(!useless("3", "0"));
+        assert!(!useless("21", "1"));
+        assert!(!useless("21", "2"));
+        assert!(!useless("21", "5"));
+        // Unreadable or odd: left to libinput.
+        assert!(!useless_caps(None, None));
+        assert!(!useless("", ""));
+    }
 }

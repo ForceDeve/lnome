@@ -169,7 +169,7 @@ th{font-weight:600;color:var(--soft);font-size:13.5px}
 <!-- ============================== BOOT ============================== -->
 <section class="pg" id="boot" data-t="Start-up" data-up="start">
   <h1>From the login screen to a desktop: one chain, then a fan-out</h1>
-  <p class="lede">Logging in runs a short chain of scripts that ends with systemd starting niri. niri then starts every lnome program listed in its config, keeps the screens dark until the wallpaper and the top bar are ready, and fades the desktop in.</p>
+  <p class="lede">Logging in runs a short chain of scripts that ends with systemd starting niri. niri then starts every lnome program listed in its config, keeps the login screen's picture up until the wallpaper and the top bar are ready, and fades the desktop in.</p>
   <figure><div class="gwrap" data-g="boot"></div>
   <figcaption>The login side (left) runs once. Everything on the right is started by niri's <code>spawn-at-startup</code> lines in <code>config.kdl</code>.</figcaption></figure>
 
@@ -179,9 +179,9 @@ th{font-weight:600;color:var(--soft);font-size:13.5px}
     <li data-n="2">When the password is right, greetd runs <b>lnome-login</b> as you. It reads the chosen desktop's <code>.desktop</code> file and runs its <code>Exec</code> line. For lnome that is <code>lnome-session</code>.</li>
     <li data-n="3"><b>lnome-session</b> loads your login shell's environment (PATH and so on), puts <code>~/.local/lnome/bin</code> first, sets <code>SSH_ASKPASS</code> and the portal folder, refuses to start if GNOME is still running for you, clears a stuck document portal, and hands the environment to systemd and D-Bus.</li>
     <li data-n="4">It runs <code>systemctl --user --wait start lnome.service</code> and waits. The unit's <code>ExecStart</code> is <b>niri --session</b>. When niri exits, the script stops <code>lnome-shutdown.target</code> and clears the session variables.</li>
-    <li data-n="5">niri reads <code>~/.config/lnome/config.kdl</code>, which includes <code>settings.kdl</code> last. It sets <code>XDG_CURRENT_DESKTOP=lnome:GNOME</code> (a Debian 12 workaround), opens the screens, and turns on the <b>start-up curtain</b>: screens stay dark for up to 4 seconds.</li>
-    <li data-n="6">niri runs each <code>spawn-at-startup</code> line: the shell, wallpaper, Night Light, notifications, dialogs, FHI's file-manager service, the SSH agent, the idle watcher and Settings' small service.</li>
-    <li data-n="7">Once every screen has a wallpaper and the top bar is mapped, niri <b>lifts the curtain</b>: a short fade from dark to the finished desktop. No half-drawn desktop is ever shown.</li>
+    <li data-n="5">niri reads <code>~/.config/lnome/config.kdl</code>, which includes <code>settings.kdl</code> last. It sets <code>XDG_CURRENT_DESKTOP=lnome:GNOME</code> (a Debian 12 workaround), opens the screens, and turns on the <b>start-up curtain</b>: the login screen's last picture stays for up to 4 seconds.</li>
+    <li data-n="6">niri runs the <code>spawn-at-startup</code> lines. The shell, wallpaper and Night Light start first, even before the graphics card is set up. The rest waits until the desktop is showing: notifications, dialogs, FHI's file-manager service, the SSH agent, the idle watcher and Settings' small service.</li>
+    <li data-n="7">Once every screen has a wallpaper and the top bar is mapped, niri <b>lifts the curtain</b>: a short fade to the finished desktop. No half-drawn desktop is ever shown.</li>
   </ol>
 
   <div class="code-src" data-lang="kdl" data-src="resources/lnome-config.kdl (start-up part)">
@@ -217,7 +217,7 @@ systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_
     <li>Then it stops everything tied to the session and forgets the session's variables, so the next login starts clean.</li>
   </ol>
 
-  <div class="lever"><b>Levers here</b>What starts at login and in what order: <code>spawn-at-startup</code> lines. How long the dark curtain may last: <code>src/main.rs</code> (4 s). Which login screen: greetd with lnome's, or GDM (<code>install-greeter.sh --undo</code>).</div>
+  <div class="lever"><b>Levers here</b>What starts at login and in what order: <code>spawn-at-startup</code> lines. How long the curtain may last: <code>src/main.rs</code> (4 s). Which login screen: greetd with lnome's, or GDM (<code>install-greeter.sh --undo</code>).</div>
   <div class="kids"><a href="#comp-curtain">The curtain, in detail ›</a><a href="#shell-greet">The login screen ›</a><a href="#build">Install script ›</a></div>
 </section>
 
@@ -426,7 +426,7 @@ struct Ping {
 
 <section class="pg" id="comp-curtain" data-t="Curtain + stills" data-up="compositor">
   <h1>niri hides the desktop until it's whole, and keeps wallpaper stills for the lock and login screens</h1>
-  <p class="lede">Two related additions in <code>src/niri.rs</code>. At login: dark screens until the wallpaper is on every screen and the top bar is mapped, then one fade. When locking: a picture of each screen's wallpaper (without windows), so the lock screen can blur exactly what you had, even an animated or GPU-drawn wallpaper.</p>
+  <p class="lede">Two related additions in <code>src/niri.rs</code>. At login: the login screen's last picture (or dark screens, without one) until the wallpaper is on every screen and the top bar is mapped, then one fade. When locking: a picture of each screen's wallpaper (without windows), so the lock screen can blur exactly what you had, even an animated or GPU-drawn wallpaper.</p>
   <figure><div class="gwrap" data-g="comp-curtain"></div></figure>
   <div class="code-src" data-lang="rust" data-src="src/niri.rs (lift_curtain)">
 <script type="text/plain">pub fn lift_curtain(&mut self, anyway: bool) {
@@ -435,22 +435,33 @@ struct Ping {
     }
     if !anyway {
         // Up: a moment more, for their first frames (the black hole is drawn by niri).
-        // ...schedules lift_curtain(true) in 150 ms, once
+        // ...schedules lift_curtain(true) in 50 ms, once
         return;
     }
     info!("desktop up: fading in");
-    // The dark screen as it is now, fading into the desktop.
+    // The screen as it is now, fading into the desktop (300 ms).
     self.backend.with_primary_renderer(|renderer| {
         self.niri.do_screen_transition(renderer, Some(0));
     });
     self.niri.startup_curtain = None;
     self.niri.queue_redraw_all();
+    // ...lets go of the login screen's picture, then starts what was waiting:
+    for then in std::mem::take(&mut self.niri.after_curtain) {
+        then();
+    }
 }</script></div>
   <ol class="notes">
     <li>Called whenever a layer surface maps. <code>desktop_is_up()</code> checks: a background layer on every output, and the top bar.</li>
     <li>A 4-second timer in <code>main.rs</code> calls it with <code>anyway = true</code>, so a crashed wallpaper never leaves you on a dark screen.</li>
     <li><code>do_screen_transition</code> is niri's own cross-fade (it uses it for workspace switches), reused here.</li>
   </ol>
+  <h2>What loads first</h2>
+  <ul>
+    <li><b>Before the graphics card is set up</b>, <code>main.rs</code> opens the sockets programs connect to (<code>open_sockets_early</code>) and starts the top bar, the wallpaper and Night Light. They load while the card wakes up.</li>
+    <li><b>Everything else waits</b> for the curtain to lift (<code>after_curtain</code>): the other <code>spawn-at-startup</code> lines, and the word to systemd that lnome is ready, which starts the autostart programs.</li>
+    <li>niri doesn't open input devices it has no use for (headphone and HDMI jacks, beepers): <code>UsefulInputs</code> in <code>tty.rs</code>. The kernel is slow to close them again.</li>
+    <li>niri writes where the time went to its log: <code>journalctl --user -b -t niri | grep startup</code>.</li>
+  </ul>
   <p>The stills are written as <code>"LNBG"</code>, width, height, then premultiplied RGBA at a quarter size: <code>$XDG_RUNTIME_DIR/lnome/lock-background-&lt;output&gt;.rgba</code> for the lock screen, and <code>/var/lib/lnome-greeter/backgrounds/&lt;uid&gt;.rgba</code> for the login screen (20 seconds after login, and at lock and logout). They are written to a side file and renamed, so a reader never sees half a picture.</p>
 </section>
 
@@ -823,10 +834,12 @@ let lock_state = SessionLockState::new(&globals, &qh);</script></div>
     <li>Runs as greetd's <code>_greetd</code> user in a niri with an empty <code>binds {}</code>: before anyone logs in, no key may start anything.</li>
     <li>Talks to greetd over its socket (a length, then JSON) from a thread, because a wrong password takes seconds.</li>
     <li>Shows each person's own wallpaper, blurred, from the still their lnome session left in <code>/var/lib/lnome-greeter/backgrounds/</code>. For other desktops, <code>lnome-login</code> leaves GNOME's picture there.</li>
+    <li><b>The picture never leaves the display.</b> After the right password everything but the wallpaper fades away. The login screen's niri then starts <code>lnome-hold</code> and ends. That small program keeps the last picture up from a console of its own (tty63) until your niri is ready, and gives it a copy to start from (<code>src/handover.rs</code>). Nothing of yours runs before the password is right, and only the user who logged in is answered. If anything in this chain fails, you get the dark screen and the fade instead.</li>
+    <li><b>It reads ahead</b> while the password is typed: the files of niri, the bar, the graphics driver and so on (a list only root can change, <code>/usr/local/lib/lnome-greeter/preload</code>) go into memory. Nothing in it is started, and nobody's own files are in it.</li>
     <li>The gear lists every desktop installed (the same <code>.desktop</code> files GDM reads) and remembers each person's choice.</li>
     <li>If it can't start, <code>lnome-greeter</code> falls back to a text login (<code>agreety</code>); if greetd itself fails, GDM starts.</li>
   </ul>
-  <div class="where">lnome-shell/src/greet.rs · greetd.rs · sessions.rs · resources/greeter/ · scripts/install-greeter.sh</div>
+  <div class="where">lnome-shell/src/greet.rs · greetd.rs · sessions.rs · src/handover.rs · lnome-hold/lnome-hold.c · resources/greeter/ · scripts/install-greeter.sh</div>
 </section>
 
 <section class="pg" id="shell-style" data-t="Bar style" data-up="shell">
@@ -1703,7 +1716,7 @@ install -m755 "$TARGET/lnome-dialogs/lnome-dialogs" "$BIN/.lnome-dialogs.new" &&
 
 <!-- ============================== DEBIAN 12 ============================== -->
 <section class="pg" id="debian12" data-t="Debian 12" data-up="start">
-  <h1>26 entries exist only because the machine runs Debian 12, and each says how to undo it</h1>
+  <h1>27 entries exist only because the machine runs Debian 12, and each says how to undo it</h1>
   <p class="lede">Logged in <code>lnome-plan/debian12-workarounds.md</code>. The next step is lnome's own distro on Debian 13, where most of these go away.</p>
   <div id="wkBars"></div>
   <div class="tw"><table class="stack"><thead><tr><th>#</th><th>What</th><th>Why</th></tr></thead><tbody id="wkTable"></tbody></table></div>
@@ -1887,7 +1900,8 @@ const WK=[
 [23,"terminal apps start with FHI -e","GLib 2.74 knows a fixed terminal list","apps"],
 [24,"Settings draws on the CPU","GTK 4.8 GL renderer loses windows on NVIDIA","gtk"],
 [25,"16-bit PNG wallpapers: wrong colours","GStreamer 1.22 bug, not worked around","gtk"],
-[26,"screen streams: buffers made twice","PipeWire 0.3.65 and new Flatpaks disagree on the order","recording"]];
+[26,"screen streams: buffers made twice","PipeWire 0.3.65 and new Flatpaks disagree on the order","recording"],
+[27,"niri has its session shown, and waits for that, before opening the seat","libseat 0.7 overlooks logind's word that the session is shown; niri would wait for ever without a screen","login"]];
 
 const OPEN=[
 ["Settings","Lock screen notifications: app names (now) or nothing by default?"],
@@ -1914,7 +1928,7 @@ const OPEN=[
 ["FHI","Test Places (USB, phones, shares); thumbnails"],
 ["Distro","Which apps come preinstalled?"],
 ["Distro","Installer: Calamares (recommended) or Debian's own?"],
-["Distro","Debian 13 base: undo the 26 workarounds; packaging (FHI with system defaults, Helium in GTK mode)"]];
+["Distro","Debian 13 base: undo the 27 workarounds; packaging (FHI with system defaults, Helium in GTK mode)"]];
 
 const GLOSS=[
 ["text mode","lnome-wallpaper’s way of showing a generated scene in ASCII: worked out once per character on the GPU, and only the characters that changed are sent to niri, like a real text terminal (cells.c)"],
@@ -2090,7 +2104,7 @@ e:[["k","a","bind / IPC"],["a","f","calls"],["f","r","later"],["q","s","control 
 e:[["i","p","triggers"],["p","w","waits"],["w","d","--not-responding"],["p","l","answer"],["l","g","tells"]]},
 
 "comp-curtain":{w:1000,h:400,n:[
-["s",20,40,200,"niri --session starts",""],["c",270,40,200,"startup_curtain","screens dark, max 4 s"],["u",520,40,200,"desktop_is_up()","wallpaper on every screen|+ top bar mapped"],["f",770,40,210,"do_screen_transition","the desktop fades in"],
+["s",20,40,200,"niri --session starts",""],["c",270,40,200,"startup_curtain","login picture, max 4 s"],["u",520,40,200,"desktop_is_up()","wallpaper on every screen|+ top bar mapped"],["f",770,40,210,"do_screen_transition","the desktop fades in"],
 ["l",20,190,200,"Locking begins","lnome-lock","","ext"],["n",270,190,200,"snapshot_wallpaper","texture per screen"],["r",520,190,200,"lock-background-*.rgba","quarter size","","file"],["k",770,190,210,"lnome-shell --lock","blurs it","shell-lock"],
 ["p",270,320,200,"publish_wallpaper","20 s after login, lock, end"],["g",520,320,200,"backgrounds/<uid>.rgba","/var/lib/lnome-greeter","","file"],["gr",770,320,210,"login screen","shows it blurred","shell-greet"]],
 e:[["s","c","on"],["c","u","each map"],["u","f","then"],["l","n","on lock"],["n","r","writes"],["r","k","reads"],["p","g","writes"],["g","gr","reads"]]},
@@ -2195,11 +2209,12 @@ e:[["g","p","order, folders"],["d","p","apps"],["p","a","instant open"],["a","l"
 ["w",520,180,200,"wallpaper still","from niri","comp-curtain","file"],["u",770,180,210,"unlock","lock released, exit"]],
 e:[["k","s","runs"],["s","l","runs"],["l","p","password"],["w","l","blurred"],["p","u","OK"]]},
 
-"shell-greet":{w:1000,h:350,n:[
+"shell-greet":{w:1000,h:390,n:[
 ["gd",370,20,260,"greetd","root: does the real login","","ext"],
 ["g",20,160,240,"niri + lnome-shell --greet","user _greetd, no binds"],["t",380,160,240,"greetd.rs thread","length + JSON, off the|drawing thread"],["lg",740,160,240,"lnome-login","starts the chosen desktop","boot"],
+["h",740,290,240,"lnome-hold","keeps the last picture up|until your niri is ready","comp-curtain"],
 ["b",20,290,240,"backgrounds/<uid>.rgba","left by your session","comp-curtain","file"],["se",380,290,240,"sessions.rs","desktops + people"]],
-e:[["gd","g","runs"],["g","t","asks"],["t","gd","password"],["gd","lg","on success"],["b","g","blurred"],["se","g","gear menu"]]},
+e:[["gd","g","runs"],["g","t","asks"],["t","gd","password"],["gd","lg","on success"],["lg","h","meanwhile"],["b","g","blurred"],["se","g","gear menu"]]},
 
 "shell-style":{w:1000,h:300,n:[
 ["s",20,40,230,"[style] shape, material","settings.ini","config","file"],["t",20,190,230,"[appearance] theme","settings.ini","theme","file"],
