@@ -24,8 +24,10 @@ RUSTFLAGS="${RUSTFLAGS:--C target-cpu=native}" cargo build --release --manifest-
 echo "==> installing to $BIN"
 mkdir -p "$BIN" "$UNITS"
 # Install via a temporary name + rename, so a running session's binaries aren't overwritten in place.
+# Without line numbers (three quarters of niri's file); a crash still names its functions, and the
+# build in $TARGET has the rest.
 for f in niri lnome-shell; do
-    install -m755 "$TARGET/release/$f" "$BIN/.$f.new" && mv -f "$BIN/.$f.new" "$BIN/$f"
+    objcopy --strip-debug "$TARGET/release/$f" "$BIN/.$f.new" && chmod 755 "$BIN/.$f.new" && mv -f "$BIN/.$f.new" "$BIN/$f"
 done
 for f in lnome-session lnome-lock lnome-shell-run; do
     install -m755 "$REPO/resources/$f" "$BIN/$f"

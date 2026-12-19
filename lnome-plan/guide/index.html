@@ -151,7 +151,7 @@ th{font-weight:600;color:var(--soft);font-size:13.5px}
   <figcaption>Filled: the main actor. Lighter: not lnome's own. Dashed: files. The wide grey bands are what programs talk through.</figcaption></figure>
   <h2>What runs when</h2>
   <div class="tw"><table class="stack"><thead><tr><th>When</th><th>Programs</th></tr></thead><tbody>
-    <tr><td>Always, from login</td><td>niri, lnome-shell, lnome-wallpaper, lnome-nightlight, lnome-notifyd, lnome-dialogs, the hidden lnome-settings, swayidle, FHI's service, the keyring</td></tr>
+    <tr><td>Always, from login</td><td>niri, lnome-shell, lnome-wallpaper, lnome-nightlight, lnome-notifyd, lnome-dialogs, lnome-settings (without a window), swayidle, FHI's service, the keyring</td></tr>
     <tr><td>When the first app asks</td><td>lnome-portal (D-Bus starts it), xwayland-satellite (the first X11 app)</td></tr>
     <tr><td>Only while you use the feature</td><td><b>lnome-widgets</b> (there is a widget on the desktop), <b>lnome-media</b> (the now-playing pill or the menu's section is on), <b>lnome-recorder</b> (recording), the lock screen, lnome-askpass</td></tr>
     <tr><td>Before login</td><td>greetd, with its own niri and <code>lnome-shell --greet</code></td></tr>
@@ -180,7 +180,7 @@ th{font-weight:600;color:var(--soft);font-size:13.5px}
     <li data-n="3"><b>lnome-session</b> loads your login shell's environment (PATH and so on), puts <code>~/.local/lnome/bin</code> first, sets <code>SSH_ASKPASS</code> and the portal folder, refuses to start if GNOME is still running for you, clears a stuck document portal, and hands the environment to systemd and D-Bus.</li>
     <li data-n="4">It runs <code>systemctl --user --wait start lnome.service</code> and waits. The unit's <code>ExecStart</code> is <b>niri --session</b>. When niri exits, the script stops <code>lnome-shutdown.target</code> and clears the session variables.</li>
     <li data-n="5">niri reads <code>~/.config/lnome/config.kdl</code>, which includes <code>settings.kdl</code> last. It sets <code>XDG_CURRENT_DESKTOP=lnome:GNOME</code> (a Debian 12 workaround), opens the screens, and turns on the <b>start-up curtain</b>: screens stay dark for up to 4 seconds.</li>
-    <li data-n="6">niri runs each <code>spawn-at-startup</code> line: the shell, wallpaper, Night Light, notifications, dialogs, FHI's file-manager service, the SSH agent, the idle watcher and a hidden copy of Settings.</li>
+    <li data-n="6">niri runs each <code>spawn-at-startup</code> line: the shell, wallpaper, Night Light, notifications, dialogs, FHI's file-manager service, the SSH agent, the idle watcher and Settings' small service.</li>
     <li data-n="7">Once every screen has a wallpaper and the top bar is mapped, niri <b>lifts the curtain</b>: a short fade from dark to the finished desktop. No half-drawn desktop is ever shown.</li>
   </ol>
 
@@ -198,7 +198,7 @@ spawn-at-startup "lnome-settings" "--service"</script></div>
     <li><code>lnome-shell-run</code> is a shell script that keeps <code>lnome-shell</code> alive: after a crash it restarts the shell with default settings (<code>LNOME_SHELL_SAFE=1</code>), and gives up after 5 crashes in a minute.</li>
     <li>Each of these is a separate process. Commenting a line out removes that feature, and nothing else breaks.</li>
     <li><code>lnome-settings --run-idle</code> doesn't open a window. It becomes <code>swayidle</code> with the idle times from settings.ini (<a href="#set-idle">idle page</a>).</li>
-    <li><code>lnome-settings --service</code> keeps Settings loaded with its window hidden, so opening it takes about 0.1 s instead of 0.5 s.</li>
+    <li><code>lnome-settings --service</code> keeps GTK and the theme ready without a window (about 11 MB), so opening Settings is one page to make: about 0.12 s.</li>
   </ol>
 
   <div class="code-src" data-lang="sh" data-src="resources/lnome-session (the end)">
@@ -730,7 +730,7 @@ if slept && smithay::backend::drm::compositor::nvidia_memory_lost() {
 <script type="text/plain">Where the status widgets get their data. Everything is event-driven except the battery
 (sysfs, read every 30 s) and the clock (woken once per minute):
 - volume: `pactl subscribe` (PipeWire's Pulse server) tells when to re-read `wpctl get-volume`
-- network: `nmcli monitor` tells when to re-read NetworkManager's device state
+- network: NetworkManager's D-Bus signals tell when to re-read its device state with `nmcli`
 - microphone and speakers (for the pop-ups): the same, and `pactl list sinks`
 - brightness (for the pop-ups): inotify on sysfs
 - keyboard layout: niri IPC events (handled in status.rs)</script></div>
@@ -894,7 +894,7 @@ pub enum Material { Flat, Glass, Holo, Gold, Dots, Metal, Neon, Carbon }</script
   <div class="tw"><table class="stack"><thead><tr><th>Command</th><th>What it does</th><th>Who runs it</th></tr></thead><tbody>
     <tr><td><code>lnome-settings</code></td><td>the window</td><td>you, the dock, quick settings</td></tr>
     <tr><td><code>--page power</code></td><td>opens at that page</td><td>quick settings, notifications</td></tr>
-    <tr><td><code>--service</code></td><td>stays loaded with the window hidden</td><td>niri at login</td></tr>
+    <tr><td><code>--service</code></td><td>no window, only GTK and the theme ready. The first open makes the page you asked for, the others follow (<code>page_later()</code>). Five minutes after the window closes it starts itself anew, small again (<code>rest_now()</code>)</td><td>niri at login</td></tr>
     <tr><td><code>--apply</code></td><td>fills in defaults, writes settings.ini and settings.kdl, exits</td><td>the install script</td></tr>
     <tr><td><code>--set group.key=value</code></td><td>changes one setting</td><td>quick settings (Night Light)</td></tr>
     <tr><td><code>--run-idle</code></td><td>becomes swayidle with your times</td><td>niri at login, Settings after changes</td></tr>
@@ -955,7 +955,7 @@ pub enum Material { Flat, Glass, Holo, Gold, Dots, Metal, Neon, Carbon }</script
 
 <section class="pg" id="set-pages" data-t="Hand-written pages" data-up="lnome-settings">
   <h1>Hand-written pages each talk to one system service, and only while they're open</h1>
-  <p class="lede">A pattern you'll see in every one: while the page is open it follows the service (scans, subscribes); closed, it listens to nothing. That's why Settings in the background costs nothing.</p>
+  <p class="lede">A pattern you'll see in every one: while the page is open it follows the service (scans, subscribes); closed, it listens to nothing. That's why Settings in the background costs nothing. A page doesn't even exist until it's first shown, or something is searched for.</p>
   <figure><div class="gwrap" data-g="set-pages"></div></figure>
   <div class="lever"><b>Open choices from the Settings review (2026-12-11)</b>Lock screen notifications show app names by default; private would be "Nothing". Language changes the whole computer (and asks for the password), not just one person. Shortcuts: one key combination per action when changed in Settings, and only one-line binds are listed.</div>
 </section>
@@ -1063,7 +1063,7 @@ if (lock-before-suspend) before-sleep "lnome-lock";</script></div>
 <!-- ============================== PORTAL ============================== -->
 <section class="pg" id="portal" data-t="Portal" data-up="start">
   <h1>When an app asks for a file, a screenshot or a permission, the portal routes it to lnome</h1>
-  <p class="lede">xdg-desktop-portal is the go-between that Flatpak apps, browsers and (with the right variables) every GTK and Qt app use. It picks a "backend" per question. lnome's backend, <code>lnome-portal</code>, answers all of them except passwords, which the keyring keeps.</p>
+  <p class="lede">xdg-desktop-portal is the go-between that Flatpak apps, browsers and (with the right variables) every GTK and Qt app use. It picks a "backend" per question. lnome's backend, <code>lnome-portal</code>, answers all of them except passwords, which the keyring keeps. It loads GTK for its first dialog, and starts itself anew a minute after the last one to be small again (<code>main.c: rest()</code>).</p>
   <figure><div class="gwrap" data-g="portal"></div></figure>
   <div class="code-src" data-lang="ini" data-src="resources/lnome-portals.conf">
 <script type="text/plain">[preferred]
@@ -1630,7 +1630,7 @@ else
   <h3>Wayland first</h3>
   <p>config.kdl's <code>environment</code> tells toolkits to use Wayland: <code>ELECTRON_OZONE_PLATFORM_HINT=auto</code> (Discord, VS Code), <code>MOZ_ENABLE_WAYLAND=1</code>, <code>QT_QPA_PLATFORM=wayland;xcb</code>. Plus <code>GTK_USE_PORTAL=1</code>, <code>GDK_DEBUG=portals</code> and <code>QT_QPA_PLATFORMTHEME=xdgdesktopportal</code>, so file dialogs go through the portal (and so to FHI).</p>
   <h3>X11 apps</h3>
-  <p>niri starts <b>xwayland-satellite</b> on demand and sets <code>DISPLAY=:0</code>. Satellite runs an Xwayland server and turns each X11 window into a normal Wayland window. Debian 12's Xwayland is too old, so both are built from source into <code>~/.local/lnome</code> (workarounds 5 and 6). JetBrains IDEs run this way.</p>
+  <p>niri starts <b>xwayland-satellite</b> on demand and sets <code>DISPLAY=:0</code>. Satellite runs an Xwayland server and turns each X11 window into a normal Wayland window. Once no X11 app has been connected for 30 to 60 seconds niri stops both, which frees about 40 MB; the next one starts them again (<code>src/utils/xwayland/satellite.rs: stop_when_unused()</code>). Debian 12's Xwayland is too old, so both are built from source into <code>~/.local/lnome</code> (workarounds 5 and 6). JetBrains IDEs run this way.</p>
   <div class="lever warn"><b>Known gap: copying from X11</b>Satellite only hands an X11 copy to Wayland apps when an X window had keyboard focus. Terminal programs that copy with <code>xclip</code> (Claude Code) lost their copies. Workaround since 12 December: <code>~/.local/bin/xclip</code> sends copies to <code>wl-copy</code> on Wayland. The proper fix would be in lnome's satellite build: offer X copies through the data-control protocol, which needs no focus.</div>
   <h3>GNOME leftovers kept out</h3>
   <p>Some GNOME autostart entries (Orca, GNOME Software, the welcome tour) would start in lnome because of Debian 12's missing condition helper. The install script copies them into <code>~/.config/autostart</code> with <code>NotShowIn=lnome;</code> (list: <code>resources/lnome-autostart-skip</code>). Default apps live in <code>~/.config/lnome-mimeapps.list</code>, so lnome's choices don't change GNOME's.</p>
@@ -2004,7 +2004,7 @@ boot:{w:1000,h:640,n:[
 ["b1",560,290,420,"FHI --service: “Show in folder”","","fhi"],
 ["b2",560,344,420,"gnome-keyring-daemon (ssh agent)","","","ext"],
 ["b3",560,398,420,"lnome-settings --run-idle → swayidle","","set-idle"],
-["b4",560,452,420,"lnome-settings --service (hidden)","","lnome-settings"],
+["b4",560,452,420,"lnome-settings --service (no window)","","lnome-settings"],
 ["b5",560,570,420,"xwayland-satellite, on demand","","apps","ext"]],
 e:[["gd","gr","runs"],["gr","lg","password OK"],["lg","ss","lnome chosen"],["gdm","ss","or","d"],["ss","un","systemctl --wait start"],["un","ni","ExecStart"],["ni","sp","at start"],["ni","cu","until up"],
 ["sp","a1"],["sp","a2"],["sp","a3"],["sp","a4"],["sp","a5"],["sp","b1"],["sp","b2"],["sp","b3"],["sp","b4"],["ni","b5","first X11 app","d"]]},
@@ -2163,7 +2163,7 @@ e:[["m","d"],["m","t"],["m","q"],["m","n"],["m","o"],["m","g"],["m","st"],["m","
 e:[["p","d","pins"],["w","d","running"],["d","l","draws into"],["l","c","left"],["l","r","right"]]},
 
 "shell-topbar":{w:1000,h:270,n:[
-["s",20,30,220,"sources.rs","pactl, nmcli monitor,|battery every 30 s"],["e",20,170,220,"niri events","layout, Caps Lock,|windows, recording","comp-ipc","ext"],
+["s",20,30,220,"sources.rs","pactl, NetworkManager,|battery every 30 s"],["e",20,170,220,"niri events","layout, Caps Lock,|windows, recording","comp-ipc","ext"],
 ["st",310,100,210,"status.rs","clock pill + status pill"],["cv",590,170,190,"cover.rs","window under a pill?|then the bar hides"],["sp",590,30,190,"top strip","reserved height unless|windows may go under"],
 ["q",830,100,150,"click","quick settings or|notification list","shell-quick"]],
 e:[["s","st","values"],["e","st","events"],["st","sp","drawn on"],["e","cv","positions"],["cv","st","hide / show"],["st","q","opens"]]},
