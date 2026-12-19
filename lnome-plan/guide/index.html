@@ -1475,7 +1475,7 @@ install -m755 "$TARGET/lnome-dialogs/lnome-dialogs" "$BIN/.lnome-dialogs.new" &&
 
 <!-- ============================== DEBIAN 12 ============================== -->
 <section class="pg" id="debian12" data-t="Debian 12" data-up="start">
-  <h1>25 entries exist only because the machine runs Debian 12, and each says how to undo it</h1>
+  <h1>26 entries exist only because the machine runs Debian 12, and each says how to undo it</h1>
   <p class="lede">Logged in <code>lnome-plan/debian12-workarounds.md</code>. The next step is lnome's own distro on Debian 13, where most of these go away.</p>
   <div id="wkBars"></div>
   <div class="tw"><table class="stack"><thead><tr><th>#</th><th>What</th><th>Why</th></tr></thead><tbody id="wkTable"></tbody></table></div>
@@ -1649,7 +1649,8 @@ const WK=[
 [22,"GtkFileChooserNative for the profile picture","GtkFileDialog is GTK 4.10+","gtk"],
 [23,"terminal apps start with FHI -e","GLib 2.74 knows a fixed terminal list","apps"],
 [24,"Settings draws on the CPU","GTK 4.8 GL renderer loses windows on NVIDIA","gtk"],
-[25,"16-bit PNG wallpapers: wrong colours","GStreamer 1.22 bug, not worked around","gtk"]];
+[25,"16-bit PNG wallpapers: wrong colours","GStreamer 1.22 bug, not worked around","gtk"],
+[26,"screen streams: buffers made twice","PipeWire 0.3.65 and new Flatpaks disagree on the order","recording"]];
 
 const OPEN=[
 ["Settings","Lock screen notifications: app names (now) or nothing by default?"],
@@ -1671,7 +1672,7 @@ const OPEN=[
 ["Shell","Real blur behind the bar (needs niri)"],
 ["Apps","Proper X11 to Wayland clipboard in satellite (data-control)"],
 ["FHI","Test Places (USB, phones, shares); thumbnails"],
-["Distro","Debian 13 base: undo the 25 workarounds; packaging (FHI with system defaults, Helium in GTK mode)"]];
+["Distro","Debian 13 base: undo the 26 workarounds; packaging (FHI with system defaults, Helium in GTK mode)"]];
 
 const GLOSS=[
 ["text mode","lnome-wallpaper’s way of showing a generated scene in ASCII: worked out once per character on the GPU, and only the characters that changed are sent to niri, like a real text terminal (cells.c)"],

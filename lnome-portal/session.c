@@ -132,31 +132,25 @@ void inhibit_call(const char *method, GVariant *params, GDBusMethodInvocation *i
 
 // ---- Background ---------------------------------------------------------------------------------
 
-static void on_windows(GObject *src, GAsyncResult *res, gpointer inv) {
-	g_autoptr(GError) err = NULL;
-	g_autoptr(GVariant) v = g_dbus_connection_call_finish(bus, res, &err);
-	if (!v) {
-		g_dbus_method_invocation_return_gerror(inv, err);
-		return;
-	}
-	g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-	g_autoptr(GVariantIter) it = NULL;
+// The portal kills sandboxed apps that "run in the background" if you once said no to that, and it
+// goes by what's said here. A window's app id often isn't the Flatpak's ("discord", or anything
+// under Xwayland), so one can't tell for sure that an app has no window: they all count as having one.
+static GVariant *running_apps(void) {
 	GVariantBuilder b;
-	GVariant *props;
-	g_variant_get(v, "(a{ta{sv}})", &it);
 	g_variant_builder_init(&b, G_VARIANT_TYPE_VARDICT);
-	while (g_variant_iter_loop(it, "{t@a{sv}}", NULL, &props)) {
-		char *app = NULL;
-		if (!g_variant_lookup(props, "app-id", "s", &app))
-			continue;
-		if (g_str_has_suffix(app, ".desktop"))
-			app[strlen(app) - 8] = 0;
-		if (!*app || !strcmp(app, "rs.bxt.niri")) // niri's stand-in for a shared window
-			g_free(app);
-		else if (g_hash_table_add(seen, app)) // takes it
+	g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	g_autofree char *dir = g_build_filename(g_get_user_runtime_dir(), ".flatpak", NULL);
+	g_autoptr(GDir) d = g_dir_open(dir, 0, NULL);
+	const char *instance;
+	while (d && (instance = g_dir_read_name(d))) {
+		g_autofree char *path = g_build_filename(dir, instance, "info", NULL);
+		g_autoptr(GKeyFile) kf = g_key_file_new();
+		char *app = g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, NULL)
+			? g_key_file_get_string(kf, "Application", "name", NULL) : NULL;
+		if (app && g_hash_table_add(seen, app)) // takes it
 			g_variant_builder_add(&b, "{sv}", app, g_variant_new_uint32(1)); // has a window
 	}
-	g_dbus_method_invocation_return_value(inv, g_variant_new("(a{sv})", &b));
+	return g_variant_new("(a{sv})", &b);
 }
 
 static gboolean set_autostart(const char *app_id, gboolean on, char **argv, gboolean dbus, GError **err) {
@@ -194,13 +188,11 @@ static gboolean set_autostart(const char *app_id, gboolean on, char **argv, gboo
 
 void background_call(const char *method, GVariant *params, GDBusMethodInvocation *inv) {
 	if (!strcmp(method, "GetAppState")) {
-		g_dbus_connection_call(bus, "org.gnome.Shell.Introspect", "/org/gnome/Shell/Introspect",
-			"org.gnome.Shell.Introspect", "GetWindows", NULL, G_VARIANT_TYPE("(a{ta{sv}})"), G_DBUS_CALL_FLAGS_NONE, 5000,
-			NULL, on_windows, inv);
+		g_dbus_method_invocation_return_value(inv, running_apps());
 		return;
 	}
 	if (!strcmp(method, "NotifyBackground")) {
-		// Running without a window is fine (chat, music); Settings → Apps has a switch for each app.
+		// Running without a window is fine (chat, music).
 		const char *handle;
 		g_variant_get(params, "(&o&s&s)", &handle, NULL, NULL);
 		GVariantBuilder b;

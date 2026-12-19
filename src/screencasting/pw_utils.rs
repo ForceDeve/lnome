@@ -107,6 +107,18 @@ pub struct Cast {
 }
 
 /// Mutable `Cast` state shared with PipeWire callbacks.
+/// lnome: PipeWire before 1.0 hands the first buffers to the app before it has told it about the
+/// link they're for. Newer libraries (in Flatpaks) turn those down and then get no frames at all,
+/// so once such an app is connected, the format is changed a little, which makes new buffers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SecondBuffers {
+    /// Nobody is connected, or just now.
+    Due,
+    /// Waiting for the changed format.
+    Asked,
+    Done,
+}
+
 #[derive(Debug)]
 struct CastInner {
     is_active: bool,
@@ -114,6 +126,9 @@ struct CastInner {
     state: CastState,
     refresh: u32,
     min_time_between_frames: Duration,
+    /// In mHz, as agreed with the app.
+    agreed_refresh: u32,
+    second_buffers: SecondBuffers,
     dmabufs: HashMap<i64, Dmabuf>,
     /// lnome: the app can't use our GPU buffers, so it gets its frames in ordinary memory.
     shm: bool,
@@ -410,6 +425,12 @@ impl PipeWire {
             state: CastState::ResizePending { pending_size },
             refresh,
             min_time_between_frames: Duration::ZERO,
+            agreed_refresh: refresh,
+            second_buffers: if pw_version() < (1, 0, 0) {
+                SecondBuffers::Due
+            } else {
+                SecondBuffers::Done
+            },
             dmabufs: HashMap::new(),
             shm: false,
             shm_buffers: HashMap::new(),
@@ -422,6 +443,7 @@ impl PipeWire {
             .state_changed({
                 let inner = inner.clone();
                 let stop_cast = stop_cast.clone();
+                let formats = formats.clone();
                 move |stream, (), old, new| {
                     let _span = debug_span!("state_changed", %stream_id).entered();
                     debug!("{old:?} -> {new:?}");
@@ -461,6 +483,20 @@ impl PipeWire {
                         StreamState::Connecting => (),
                         StreamState::Streaming => {
                             inner.is_active = true;
+                            if inner.second_buffers == SecondBuffers::Due {
+                                debug!("old PipeWire: making new buffers now that it's connected");
+                                inner.second_buffers = SecondBuffers::Asked;
+                                let offer = offered_params(
+                                    &formats,
+                                    inner.state.expected_format_size(),
+                                    // Anything else than now.
+                                    inner.agreed_refresh.saturating_sub(1).max(1000),
+                                    offer_alpha,
+                                );
+                                if let Err(err) = stream.update_params(&mut as_pods(&offer)) {
+                                    warn!("error updating stream params: {err:?}");
+                                }
+                            }
                             redraw();
                         }
                     }
@@ -483,7 +519,12 @@ impl PipeWire {
 
                     let _span = debug_span!("param_changed", %stream_id).entered();
 
-                    let Some(pod) = pod else { return };
+                    let Some(pod) = pod else {
+                        if inner.second_buffers == SecondBuffers::Done && pw_version() < (1, 0, 0) {
+                            inner.second_buffers = SecondBuffers::Due;
+                        }
+                        return;
+                    };
 
                     let (m_type, m_subtype) = match parse_format(pod) {
                         Ok(x) => x,
@@ -527,6 +568,9 @@ impl PipeWire {
                         1_000_000 * u64::from(max_frame_rate.denom) / u64::from(max_frame_rate.num),
                     );
                     inner.min_time_between_frames = min_frame_time;
+                    inner.agreed_refresh = (u64::from(max_frame_rate.num) * 1000
+                        / u64::from(max_frame_rate.denom))
+                        as u32;
 
                     let object = pod.as_object().unwrap();
                     let prop_modifier =
@@ -545,6 +589,9 @@ impl PipeWire {
                             last_cursor_location: None,
                         };
                         inner.shm_texture = None;
+                        if inner.second_buffers == SecondBuffers::Asked {
+                            inner.second_buffers = SecondBuffers::Done;
+                        }
                         if let Err(err) =
                             update_buffer_params(stream, 1, Some(format_size), cursor_mode)
                         {
@@ -572,19 +619,15 @@ impl PipeWire {
                             return;
                         };
 
-                        let (modifier, plane_count) = match find_preferred_modifier(
-                            gbm,
-                            format_size,
-                            fourcc,
-                            alternatives,
-                        ) {
-                            Ok(x) => x,
-                            Err(err) => {
-                                warn!("couldn't find preferred modifier: {err:?}");
-                                stop_cast();
-                                return;
-                            }
-                        };
+                        let (modifier, plane_count) =
+                            match find_preferred_modifier(gbm, format_size, fourcc, alternatives) {
+                                Ok(x) => x,
+                                Err(err) => {
+                                    warn!("couldn't find preferred modifier: {err:?}");
+                                    stop_cast();
+                                    return;
+                                }
+                            };
 
                         debug!(
                             "allocation successful \
@@ -714,6 +757,9 @@ impl PipeWire {
                         }
                     };
 
+                    if inner.second_buffers == SecondBuffers::Asked {
+                        inner.second_buffers = SecondBuffers::Done;
+                    }
                     let res = update_buffer_params(stream, plane_count, None, cursor_mode);
                     if let Err(err) = res {
                         warn!("error updating stream params: {err:?}");
@@ -1353,7 +1399,10 @@ impl CastState {
 fn pw_version_supports_cursor_metadata() -> bool {
     // This PipeWire version fixed a critical memory issue with cursor metadata:
     // https://gitlab.freedesktop.org/pipewire/pipewire/-/merge_requests/2538
-    //
+    pw_version() >= (1, 4, 8)
+}
+
+fn pw_version() -> (u32, u32, u32) {
     // lnome: pw_check_library_version() is missing from older PipeWire headers (Debian 12 ships
     // 0.3.65), so parse the version string, which every PipeWire version provides.
     let version = unsafe { std::ffi::CStr::from_ptr(pw_get_library_version()) };
@@ -1362,12 +1411,11 @@ fn pw_version_supports_cursor_metadata() -> bool {
         .unwrap_or("")
         .split('.')
         .map(|part| part.parse::<u32>().unwrap_or(0));
-    let version = (
+    (
         parts.next().unwrap_or(0),
         parts.next().unwrap_or(0),
         parts.next().unwrap_or(0),
-    );
-    version >= (1, 4, 8)
+    )
 }
 
 /// GPU buffers with these modifiers, or ordinary memory without `formats`. `None` if none of the
