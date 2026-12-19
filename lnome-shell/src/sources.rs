@@ -1,8 +1,7 @@
 //! Where the status widgets get their data. Everything is event-driven except the battery
 //! (sysfs, read every 30 s) and the clock (woken once per minute):
-//! - volume: `pactl subscribe` (PipeWire's Pulse server) tells when to re-read `wpctl get-volume`
+//! - volume, microphone and speakers: lnome-sound, which listens to PipeWire
 //! - network: NetworkManager's D-Bus signals tell when to re-read its device state with `nmcli`
-//! - microphone and speakers (for the pop-ups): the same, and `pactl list sinks`
 //! - brightness (for the pop-ups): inotify on sysfs
 //! - keyboard layout: niri IPC events (handled in status.rs)
 
@@ -193,82 +192,68 @@ fn write_estimate(charge: Charge, minutes: Option<u32>, rate: f64, energy: bool)
 
 // ---- volume -------------------------------------------------------------------------------
 
-fn read_volume(node: &str) -> Option<(u32, bool)> {
-    let out = Command::new("wpctl").args(["get-volume", node]).output().ok()?;
-    // "Volume: 0.45" or "Volume: 0.45 [MUTED]"
-    let s = String::from_utf8_lossy(&out.stdout);
-    let v: f64 = s.split_whitespace().nth(1)?.parse().ok()?;
-    Some(((v * 100.).round() as u32, s.contains("MUTED")))
-}
+/// The running lnome-sound's input: where changes go.
+static SOUND: Mutex<Option<std::process::ChildStdin>> = Mutex::new(None);
 
-/// Volume, microphone and output device, all from one `pactl subscribe`.
+/// Volume, microphone and output device, from lnome-sound: one connection to PipeWire that says
+/// what's new and takes what's to change.
 pub fn spawn_sound_watcher(tx: Sender<Update>) {
-    // Which device it is takes longer to find out than a volume, so it has a thread of its own and
-    // the volume pop-up never waits for it. One waiting change is enough: it reads what's there then.
-    let (ask, asked) = std::sync::mpsc::sync_channel::<()>(1);
-    let out = tx.clone();
-    let _ = thread::Builder::new().name("output-watch".into()).spawn(move || {
-        while asked.recv().is_ok() {
-            if read_output().is_some_and(|u| out.send(u).is_err()) {
-                return;
-            }
-        }
-    });
-    let volume = |tx: &Sender<Update>| {
-        read_volume("@DEFAULT_AUDIO_SINK@").is_none_or(|(percent, muted)| tx.send(Update::Volume { percent, muted }).is_ok())
-    };
-    let microphone = |tx: &Sender<Update>| {
-        read_volume("@DEFAULT_AUDIO_SOURCE@").is_none_or(|(_, muted)| tx.send(Update::Microphone { muted }).is_ok())
-    };
     let _ = thread::Builder::new().name("sound-watch".into()).spawn(move || loop {
-        if !volume(&tx) || !microphone(&tx) {
-            return;
-        }
-        let _ = ask.try_send(());
-        let child = Command::new("pactl").arg("subscribe").stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+        let child = Command::new("lnome-sound").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
         let mut child = match child {
             Ok(c) => c,
             Err(err) => {
-                warn!("cannot run pactl: {err}; not watching the sound");
+                warn!("cannot run lnome-sound: {err}; not watching the sound");
                 return;
             }
         };
+        *SOUND.lock().unwrap() = child.stdin.take();
         for line in BufReader::new(child.stdout.take().unwrap()).lines() {
             let Ok(line) = line else { break };
-            let server = line.contains("on server");
-            let sink = server || line.contains("on sink #");
-            let source = server || line.contains("on source #");
-            if (sink && !volume(&tx)) || (source && !microphone(&tx)) {
-                let _ = child.kill();
+            let Some(update) = parse_sound(&line) else { continue };
+            if tx.send(update).is_err() {
+                *SOUND.lock().unwrap() = None; // it ends with its input
                 return;
             }
-            if sink {
-                let _ = ask.try_send(()); // "change" on a sink is also every volume step
-            }
         }
+        *SOUND.lock().unwrap() = None;
         let _ = child.wait();
-        thread::sleep(Duration::from_secs(5));
+        thread::sleep(Duration::from_secs(5)); // PipeWire is restarting, or isn't there
     });
 }
 
-fn read_output() -> Option<Update> {
-    let pactl = |args: &[&str]| Command::new("pactl").args(args).output().ok().map(|o| o.stdout);
-    let name = String::from_utf8(pactl(&["get-default-sink"])?).ok()?;
-    let sinks: serde_json::Value = serde_json::from_slice(&pactl(&["-f", "json", "list", "sinks"])?).ok()?;
-    let sink = sinks.as_array()?.iter().find(|s| s["name"].as_str() == Some(name.trim()))?;
-    let device = sink["description"].as_str()?.to_owned();
-    let active = sink["active_port"].as_str().unwrap_or("");
-    let port = sink["ports"].as_array().and_then(|ports| ports.iter().find(|p| p["name"].as_str() == Some(active)));
-    let port = port.and_then(|p| p["description"].as_str()).unwrap_or("").to_owned();
-    let what = format!("{active} {port} {device}").to_lowercase();
-    let icon = if what.contains("headphone") || what.contains("headset") {
-        "audio-headphones-symbolic"
-    } else if what.contains("hdmi") || what.contains("displayport") {
-        "video-display-symbolic"
-    } else {
-        "audio-speakers-symbolic"
-    };
-    Some(Update::Output { device, port, icon })
+/// Changes the sound: "volume 0.45", "volume 0.05+", "mute toggle", "mic 1"… (lnome-sound/main.c).
+pub fn set_sound(command: &str) {
+    if let Some(input) = SOUND.lock().unwrap().as_mut() {
+        if writeln!(input, "{command}").is_ok() {
+            return;
+        }
+    }
+    crate::status::spawn(&format!("lnome-sound {command}"));
+}
+
+fn parse_sound(line: &str) -> Option<Update> {
+    let (what, rest) = line.split_once(' ')?;
+    if what == "output" {
+        let mut parts = rest.splitn(3, '\t');
+        let (name, port, device) = (parts.next()?, parts.next()?, parts.next()?);
+        let all = format!("{name} {port} {device}").to_lowercase();
+        let icon = if all.contains("headphone") || all.contains("headset") {
+            "audio-headphones-symbolic"
+        } else if all.contains("hdmi") || all.contains("displayport") {
+            "video-display-symbolic"
+        } else {
+            "audio-speakers-symbolic"
+        };
+        return Some(Update::Output { device: device.to_owned(), port: port.to_owned(), icon });
+    }
+    let (percent, muted) = rest.split_once(' ')?;
+    let muted = muted == "1";
+    match what {
+        "sink" => Some(Update::Volume { percent: percent.parse().ok()?, muted }),
+        "source" => Some(Update::Microphone { muted }),
+        _ => None,
+    }
 }
 
 // ---- brightness ---------------------------------------------------------------------------

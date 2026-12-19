@@ -1982,8 +1982,8 @@ static void trace(const char *what) {
 }
 
 // ---- pages made when they're needed ---------------------------------------------------------
-// Each is an empty box in the stack until it's first shown. The rest are made one at a time once the
-// window is there, or all at once when something is searched for.
+// Each is an empty box in the stack until it's first shown, or until something is searched for: that
+// looks through all of them. Making every page takes a second of work, and most are never looked at.
 
 typedef struct {
 	GtkWidget *box;
@@ -2012,15 +2012,7 @@ static void on_page_shown(GtkStack *stack, GParamSpec *ps, gpointer _) {
 		}
 }
 
-void pages_make_all(void) {
-	if (!later || !later->len)
-		return;
-	while (later->len)
-		fill_page(0);
-	update_dependents();
-}
-
-static gboolean fill_next(gpointer _) {
+static gboolean fill_next(gpointer done) {
 	// A few at once: after each time the window lays itself out again.
 	gint64 from = g_get_monotonic_time();
 	while (later->len && g_get_monotonic_time() - from < 12000)
@@ -2029,12 +2021,17 @@ static gboolean fill_next(gpointer _) {
 		return G_SOURCE_CONTINUE;
 	update_dependents();
 	trace("every page built");
+	((void (*)(void))done)();
 	return G_SOURCE_REMOVE;
 }
 
-static gboolean fill_rest(gpointer _) {
-	g_idle_add_full(G_PRIORITY_LOW, fill_next, NULL, NULL);
-	return G_SOURCE_REMOVE;
+gboolean pages_make_all(void (*done)(void)) {
+	static gboolean started;
+	if (!started && later && later->len) {
+		started = TRUE;
+		g_idle_add_full(G_PRIORITY_LOW, fill_next, done, NULL);
+	}
+	return !later || !later->len;
 }
 
 static GtkWidget *add_later(GtkWidget *(*make)(void), const char *group, const char *name, const char *title) {
@@ -2133,7 +2130,6 @@ static void build_window(GtkApplication *gapp, const char *page) {
 		show_page(page); // a package's
 	on_page_shown(GTK_STACK(stack), NULL, NULL);
 	g_signal_connect(stack, "notify::visible-child", G_CALLBACK(on_page_shown), NULL);
-	g_timeout_add(700, fill_rest, NULL);
 
 	// Banner for problems (generated settings rejected, include missing).
 	app.banner = gtk_revealer_new();

@@ -106,7 +106,8 @@ void pages_watch(void (*changed)(void));
 void pages_into(GtkStack *stack); // there's a window now
 // main.c: a page that is made the first time it's shown; returns its place in the stack.
 GtkWidget *page_later(GtkWidget *(*make)(void), const char *name, const char *title);
-void pages_make_all(void); // for the search
+// For the search: has every page been made? If not, they are soon, and then `done` is called.
+gboolean pages_make_all(void (*done)(void));
 
 // sidebar.c: the list of pages, grouped, with a search box over it.
 typedef struct {

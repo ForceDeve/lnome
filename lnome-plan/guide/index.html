@@ -183,6 +183,7 @@ th{font-weight:600;color:var(--soft);font-size:13.5px}
     <li data-n="6">niri runs the <code>spawn-at-startup</code> lines. The shell, wallpaper and Night Light start first, even before the graphics card is set up. The rest waits until the desktop is showing: notifications, dialogs, FHI's file-manager service, the SSH agent, the idle watcher and Settings' small service.</li>
     <li data-n="7">Once every screen has a wallpaper and the top bar is mapped, niri <b>lifts the curtain</b>: a short fade to the finished desktop. No half-drawn desktop is ever shown.</li>
   </ol>
+  <p><b>Shaders are compiled ahead.</b> The graphics driver turns niri's drawing code into its own language the first time it sees it, which takes a second or two and leaves the compiler's memory in niri. <code>niri warm-shaders</code> (run by the installer) does it in a program that ends right after; the driver keeps the result on disk. At the first login with a new driver niri starts that program itself and waits for it, at most 6 seconds. (<code>src/warm_shaders.rs</code>, since 2026-12-19.)</p>
 
   <div class="code-src" data-lang="kdl" data-src="resources/lnome-config.kdl (start-up part)">
 <script type="text/plain">spawn-at-startup "lnome-shell-run"
@@ -483,7 +484,7 @@ struct Ping {
     <li><b>text_cells</b>: row 0 of the buffer is a header (magic number, columns, rows, cell size...), then one texel per character (glyph index and colour), then the font itself. niri draws the characters.</li>
     <li><b>generated</b>: row 0 holds the program number (1 black hole, 2 aurora, 3 nebula, 4 starfield, 5 plasma, 6 meadow, 7 hands), the time and its settings. The black hole also sends a precomputed map of where each pixel's light ray lands; it is computed once.</li>
   </ol>
-  <div class="where">src/protocols/lnome_wallpaper.rs · src/render_helpers/scaled_surface.rs · src/render_helpers/shaders/scaled_surface.frag (~800 lines)</div>
+  <div class="where">src/protocols/lnome_wallpaper.rs · src/render_helpers/scaled_surface.rs · src/render_helpers/shaders/scaled_surface.frag (~800 lines; every kind of wallpaper) · shaders/cells_surface.frag (generated ASCII on screen: about half the graphics work per pixel)</div>
   <div class="lever warn"><b>Keep in step</b>The black hole's maths exists twice: in the shader and in <code>lnome-wallpaper/blackhole.c</code> (CPU fallback for other compositors). A change to one needs the other.</div>
   <div class="kids"><a href="#wp-ascii">Text cells, step by step ›</a><a href="#wp-gen">Generated scenes ›</a><a href="#wp-cost">What each path costs ›</a></div>
 </section>
@@ -640,6 +641,7 @@ enum SecondBuffers {
     <li>With PipeWire 1.0 or newer (Debian 13) it starts at <code>Done</code> and none of this runs. Workaround 26.</li>
   </ol>
   <div class="lever"><b>Levers here</b>Remote control of your screen by an app (the RemoteDesktop portal) doesn't exist yet. The portal side, with the picker, is on the <a href="#portal">Portal</a> page.</div>
+  <p><b>Only what changed is drawn</b> (since 2026-12-19). PipeWire hands niri a few pictures in turn. niri notes for each one what has changed on screen since it was last used, and draws only that part when its turn comes. Before, the whole desktop was drawn a second time for every shared frame.</p>
   <div class="where">pw_utils.rs: SecondBuffers L114, start_cast() L373, dequeue_buffer_and_render() L1189, pw_version() L1405 · src/dbus/mutter_screen_cast.rs</div>
 </section>
 
@@ -674,7 +676,7 @@ if slept && smithay::backend::drm::compositor::nvidia_memory_lost() {
 
 <section class="pg" id="shell" data-t="Shell" data-up="start">
   <h1>lnome-shell draws the dock, top bar and pop-ups on the CPU, from one event loop</h1>
-  <p class="lede">One Rust program, ~18,100 lines, no GTK and no GPU context. It is a Wayland client that asks niri for layer surfaces, draws them with tiny-skia (shapes) and resvg (icons and text), and reacts to events: niri's IPC stream, the settings file, the notification daemon, and system tools like <code>pactl</code> and <code>nmcli</code>.</p>
+  <p class="lede">One Rust program, ~18,100 lines, no GTK and no GPU context. It is a Wayland client that asks niri for layer surfaces, draws them with tiny-skia (shapes) and resvg (icons and text), and reacts to events: niri's IPC stream, the settings file, the notification daemon, the sound helper <code>lnome-sound</code>, and system tools like <code>nmcli</code>.</p>
   <figure><div class="gwrap" data-g="shell"></div>
   <figcaption>Top: what it draws. Bottom: what it listens to. The lock and login screens are the same binary started in another mode, as separate processes.</figcaption></figure>
   <h2>How it stays fast</h2>
@@ -739,11 +741,11 @@ if slept && smithay::backend::drm::compositor::nvidia_memory_lost() {
   <div class="code-src" data-lang="text" data-src="lnome-shell/src/sources.rs (header)">
 <script type="text/plain">Where the status widgets get their data. Everything is event-driven except the battery
 (sysfs, read every 30 s) and the clock (woken once per minute):
-- volume: `pactl subscribe` (PipeWire's Pulse server) tells when to re-read `wpctl get-volume`
+- volume, microphone and speakers: lnome-sound, which listens to PipeWire
 - network: NetworkManager's D-Bus signals tell when to re-read its device state with `nmcli`
-- microphone and speakers (for the pop-ups): the same, and `pactl list sinks`
 - brightness (for the pop-ups): inotify on sysfs
 - keyboard layout: niri IPC events (handled in status.rs)</script></div>
+  <p><b>lnome-sound</b> (C, since 2026-12-19) keeps one connection to PipeWire open: it says when the volume, the mute or the output changes, and takes changes back. The volume keys call it too (<code>spawn "lnome-sound" "volume" "0.1+"</code> in <code>config.kdl</code>) and it hands the command to the one that's running. A step used to start five programs and 24 ms of processor time; now a key press takes about 1 ms.</p>
   <div class="lever"><b>Open idea from the plan</b>A "cost view" in Settings that shows what each widget costs in CPU and wake-ups (parity checklist, section E).</div>
 </section>
 
@@ -751,7 +753,7 @@ if slept && smithay::backend::drm::compositor::nvidia_memory_lost() {
   <h1>Quick settings grows out of the status pill, shows the last known state at once, and applies changes in the background</h1>
   <figure><div class="gwrap" data-g="shell-quick"></div></figure>
   <p>Volume and brightness sliders apply continuously while you drag; a burst of changes is merged so commands never pile up. Tiles: Wi-Fi (with network list and password entry), Bluetooth, Airplane Mode, Dark Style, Power Mode, Do Not Disturb, Caffeine, Night Light, Tiling. The Power menu has Suspend, and Restart / Power Off / Log Out, which open lnome-dialogs' End Session dialog.</p>
-  <p>The tools it runs: <code>nmcli</code> (Wi-Fi), <code>busctl</code> (Bluetooth, power profiles, rfkill), <code>wpctl</code> (volume and output device), <code>brightnessctl</code>, <code>gsettings</code> (dark style), <code>lnome-settings --set</code> (Night Light).</p>
+  <p>The tools it runs: <code>nmcli</code> (Wi-Fi), <code>busctl</code> (Bluetooth, power profiles, rfkill), <code>lnome-sound</code> (volume), <code>wpctl</code> (choosing the output), <code>brightnessctl</code>, <code>gsettings</code> (dark style), <code>lnome-settings --set</code> (Night Light).</p>
   <h3 id="caffeine-note">Caffeine and 400mg</h3>
   <p>Caffeine writes a flag file in the runtime directory and restarts <code>swayidle</code>, which then leaves the lock and screen-off timeouts out. "400mg" writes <code>400mg</code> into the same file; <code>lnome-dialogs</code> sees it and holds systemd-logind's sleep and lid inhibitor, so not even closing the lid suspends.</p>
   <div class="where">lnome-shell/src/quick.rs (1,975 lines) · caffeine.rs · lnome-dialogs/awake.c</div>
@@ -914,7 +916,8 @@ pub enum Material { Flat, Glass, Holo, Gold, Dots, Metal, Neon, Carbon }</script
   </tbody></table></div>
   <div class="lever"><b>Levers here</b>Every "add a setting for X" task lands here, and usually in one more program that reads it. Draws with the CPU on purpose for now (GTK 4.8's GPU renderer loses windows on NVIDIA; Debian 12 workaround 24).</div>
   <div class="kids"><a href="#set-table">Options table + generator ›</a><a href="#set-pages">Hand-written pages ›</a><a href="#set-idle">Idle ›</a><a href="#packages">Packages ›</a></div>
-</section>
+<p><b>Pages are built when you open them</b> (since 2026-12-19). Opening the window builds only the page it shows: 0.3 s of processor time and 20 MB, instead of 1.2 s and 39 MB. The search is the one thing that needs every page; it builds the rest in small steps after the first letter (<code>pages_make_all()</code>).</p>
+  </section>
 
 <section class="pg" id="set-table" data-t="Options table" data-up="lnome-settings">
   <h1>Adding a setting is adding a row: the row draws itself, saves itself and tells niri</h1>
@@ -1291,19 +1294,19 @@ return mix(bg, fg, cov);</script></div>
   <figure><div class="gwrap" data-g="wp-gen"></div><figcaption>Lighter boxes run in niri. The left column happens once; the rest is one frame.</figcaption></figure>
   <div class="code-src" data-lang="rust" data-src="src/render_helpers/gen_cells.rs — frame()">
 <script type="text/plain">/// Any other redraw carries the wallpaper's next frame along once this much of its time is over.
-const RIDE: f32 = 0.85;
+const RIDE: f32 = 0.6;
 /// While other programs redraw the screen anyway, how long the wallpaper waits for one of those
 /// redraws before it asks for its own, in frames.
-const PATIENCE: f32 = 1.35;
+const PATIENCE: f32 = 1.5;
 ...
-if c.visible && now - c.drawn_at >= frame.mul_f32(RIDE) {
+if c.visible && now >= c.beat + frame.mul_f32(RIDE) {
     let ms = (now - c.since).as_millis() as u32;
     c.time_ms = c.header[2].wrapping_add(ms) & 0xffffff;
-    c.drawn_at = now;
+    c.beat = now.max(c.beat + frame);   // early now, late next time: the average stays
     c.serial.increment();   // what tells niri the picture changed
 }</script></div>
   <ol class="notes">
-    <li><b>Sharing frames.</b> A new wallpaper frame means repainting the whole screen. If a terminal is drawing ten times a second anyway, the wallpaper joins those redraws instead of adding its own. Its rate then bends a little (about 9 to 14 a second at a setting of 12), but the time it shows is always the real one, so it never speeds up or slows down.</li>
+    <li><b>Sharing frames.</b> A new wallpaper frame means repainting the whole screen. If a terminal is drawing ten times a second anyway, the wallpaper joins those redraws instead of adding its own. Single frames then come a little early or late, but never more a second than you set, and the time it shows is always the real one, so it never speeds up or slows down.</li>
     <li><b>Alone</b>, a timer asks for the next redraw (<code>schedule_wallpaper</code>).</li>
     <li><b>Covered</b> by windows or with the screen off there's no timer at all, until something uncovers it.</li>
     <li><b>ASCII and Dithered</b> work the scene out once per character or block, into a small texture. Other redraws in between only look it up. Normal works out every pixel.</li>
@@ -1315,7 +1318,7 @@ if c.visible && now - c.drawn_at >= frame.mul_f32(RIDE) {
     return false;
 }</script></div>
   <ol class="notes">
-    <li>After every event niri goes through about 25 checks: focus, windows, what's under the pointer, workspaces and more. The wallpaper's timer and the screen's refresh signal can't change any of those, so they say so (<code>quiet_event</code>).</li>
+    <li>After every event niri goes through about 25 checks: focus, windows, what's under the pointer, workspaces and more. The wallpaper's timer and the screen's refresh signal can't change any of those, and neither can a mouse that moves within the same thing, so they say so (<code>quiet_event</code>).</li>
     <li>It's safe the other way round: the event loop (<code>vendor/calloop</code>, one counter added) counts everything that ran, and a source that didn't say it was quiet always gets the checks. They also run after every animation, while locked, and at least once a second while anything happens.</li>
   </ol>
   <div class="lever"><b>Levers here</b>Frames a second (<code>ascii-fps</code>, <code>fps</code>), columns, and how far the rate may bend to share frames (<code>RIDE</code>, <code>PATIENCE</code>).</div>
@@ -1854,6 +1857,7 @@ const REPO=[
 ["lnome-notifyd/","notification server","C, GIO","585"],
 ["lnome-nightlight/","Night Light","C","410"],
 ["lnome-widgets/","runs the widgets on the desktop; widget.h, what a widget is made of","C, cairo","1.1k"],
+["lnome-sound/","the volume: one connection to PipeWire, for the top bar and the volume keys","C, PipeWire","400"],
 ["lnome-media/","now playing for the shell: players and the visualiser's sound","C, GIO, PipeWire","125"],
 ["vendor/smithay/","the library niri is built on, with lnome's changes for waking up on NVIDIA and step timers","Rust",""],
 ["lnome-askpass/","ssh/git password prompt","C, GTK4","310"],
@@ -2152,7 +2156,7 @@ shell:{w:1000,h:610,n:[
 ["i1",20,380,180,"niri IPC","actions + event stream","comp-ipc","ext"],
 ["i2",215,380,180,"settings.ini","watched, reloaded","config","file"],
 ["i3",410,380,180,"notifyd socket","JSON state","notifyd","ext"],
-["i4",605,380,180,"pactl, nmcli, sysfs","volume, network,|battery, brightness","shell-topbar","ext"],
+["i4",605,380,180,"lnome-sound, nmcli, sysfs","volume, network,|battery, brightness","shell-topbar","ext"],
 ["i5",800,380,180,"control socket","--toggle-apps, --osd","comp-ipc","file"],
 ["l",215,520,240,"lnome-shell --lock","separate process","shell-lock"],
 ["gr",545,520,240,"lnome-shell --greet","separate process","shell-greet"]],
@@ -2166,14 +2170,14 @@ e:[["m","d"],["m","t"],["m","q"],["m","n"],["m","o"],["m","g"],["m","st"],["m","
 e:[["p","d","pins"],["w","d","running"],["d","l","draws into"],["l","c","left"],["l","r","right"]]},
 
 "shell-topbar":{w:1000,h:270,n:[
-["s",20,30,220,"sources.rs","pactl, NetworkManager,|battery every 30 s"],["e",20,170,220,"niri events","layout, Caps Lock,|windows, recording","comp-ipc","ext"],
+["s",20,30,220,"sources.rs","lnome-sound, network,|battery every 30 s"],["e",20,170,220,"niri events","layout, Caps Lock,|windows, recording","comp-ipc","ext"],
 ["st",310,100,210,"status.rs","clock pill + status pill"],["cv",590,170,190,"cover.rs","window under a pill?|then the bar hides"],["sp",590,30,190,"top strip","reserved height unless|windows may go under"],
 ["q",830,100,150,"click","quick settings or|notification list","shell-quick"]],
 e:[["s","st","values"],["e","st","events"],["st","sp","drawn on"],["e","cv","positions"],["cv","st","hide / show"],["st","q","opens"]]},
 
 "shell-quick":{w:1000,h:280,n:[
 ["p",20,100,180,"status pill click","or --toggle-quick","","ext"],["pa",250,100,210,"quick.rs panel","xdg_popup with a grab"],
-["w",520,30,210,"worker threads","nmcli, wpctl, busctl,|brightnessctl, gsettings"],["pw",520,180,210,"Power menu","--end-session …","dialogs"],
+["w",520,30,210,"worker threads","nmcli, busctl, gsettings,|brightnessctl, wpctl"],["pw",520,180,210,"Power menu","--end-session …","dialogs"],
 ["t",790,30,190,"tiles","Wi-Fi, BT, Dark, Power|Mode, DND, Night Light"],["c",790,180,190,"Caffeine / 400mg","flag file: swayidle,|logind lock","dialogs"]],
 e:[["p","pa","grows into"],["pa","w","reads + applies"],["pa","pw","opens"],["w","t","state"],["pa","c","writes"]]},
 
@@ -2184,7 +2188,7 @@ e:[["p","pa","grows into"],["pa","w","reads + applies"],["pa","pw","opens"],["w"
 e:[["d","th","JSON line"],["th","to","new"],["th","do","unread"],["th","ce","items"],["ce","b","buttons"]]},
 
 "shell-osd":{w:1000,h:260,n:[
-["s",20,30,230,"volume, brightness,|Caps Lock, charger…","pactl, sysfs, niri events","shell-topbar","ext"],["c",20,170,230,"lnome-shell --osd","KIND ICON TEXT, from scripts|and lnome-dialogs","dialogs","ext"],
+["s",20,30,230,"volume, brightness,|Caps Lock, charger…","lnome-sound, sysfs,|niri events","shell-topbar","ext"],["c",20,170,230,"lnome-shell --osd","KIND ICON TEXT, from scripts|and lnome-dialogs","dialogs","ext"],
 ["o",330,100,210,"osd.rs","one at a time,|never takes input"],["p",610,100,220,"[popups] in settings.ini","which show, how they look","config","file"]],
 e:[["s","o","change"],["c","o","control socket"],["p","o","rules"]]},
 

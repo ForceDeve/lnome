@@ -35,10 +35,10 @@ pub const GEN_HEADER: usize = 29;
 const FPS_AT: usize = 28;
 
 /// Any other redraw carries the wallpaper's next frame along once this much of its time is over.
-const RIDE: f32 = 0.85;
+const RIDE: f32 = 0.6;
 /// While other programs redraw the screen anyway, how long the wallpaper waits for one of those
 /// redraws before it asks for its own, in frames.
-const PATIENCE: f32 = 1.35;
+const PATIENCE: f32 = 1.5;
 
 /// The scene's clock, per surface: the client says where it starts and how fast it goes, niri
 /// moves it on. Between commits the client sleeps.
@@ -49,7 +49,9 @@ struct Clock {
     since: Instant,
     /// The frame on screen: its time, and when it was worked out.
     time_ms: u32,
-    drawn_at: Instant,
+    /// When that frame was meant to be. Riding along with others is early one time and late the
+    /// next; counted from here, the frames a second stay what the client asked for.
+    beat: Instant,
     /// Counts frames, the client's and ours: what damage tracking sees instead of commits.
     serial: CommitCounter,
     visible: bool,
@@ -82,10 +84,10 @@ pub fn frame(
         match &mut *slot {
             Some(c) if c.commit == commit => {
                 if let Some(frame) = c.frame() {
-                    if c.visible && now - c.drawn_at >= frame.mul_f32(RIDE) {
+                    if c.visible && now >= c.beat + frame.mul_f32(RIDE) {
                         let ms = (now - c.since).as_millis() as u32;
                         c.time_ms = c.header[2].wrapping_add(ms) & 0xffffff;
-                        c.drawn_at = now;
+                        c.beat = now.max(c.beat + frame);
                         c.serial.increment();
                     }
                 }
@@ -105,7 +107,7 @@ pub fn frame(
                     header,
                     since: now,
                     time_ms: header[2],
-                    drawn_at: now,
+                    beat: now,
                     serial,
                     visible,
                 });
@@ -139,7 +141,7 @@ pub fn next_frame(surface: &WlSurface, company: bool) -> Option<Instant> {
         } else {
             frame
         };
-        c.visible.then(|| c.drawn_at + wait)
+        c.visible.then(|| c.beat + wait)
     })
 }
 
@@ -231,6 +233,11 @@ fn program(renderer: &mut GlesRenderer) -> Option<Rc<Program>> {
     let data = renderer.egl_context().user_data();
     *data.get::<ProgramSlot>().unwrap().0.borrow_mut() = Some(p.clone());
     p
+}
+
+/// Compiles the cell pass (for warm_shaders.rs).
+pub fn warm(renderer: &mut GlesRenderer) {
+    let _ = program(renderer);
 }
 
 /// What the cached textures belong to, per surface.

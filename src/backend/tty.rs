@@ -69,6 +69,7 @@ use crate::render_helpers::debug::draw_damage;
 use crate::render_helpers::renderer::AsGlesRenderer;
 use crate::render_helpers::{resources, shaders, RenderCtx, RenderTarget};
 use crate::utils::{get_monotonic_time, is_laptop_panel, logical_output, PanelOrientation};
+use crate::warm_shaders;
 
 const SUPPORTED_COLOR_FORMATS: [Fourcc; 4] = [
     Fourcc::Xrgb8888,
@@ -637,6 +638,12 @@ impl Tty {
             .insert_source(input_backend, |mut event, _, state| {
                 state.process_libinput_event(&mut event);
                 state.process_input_event(event);
+                // One run can hold several events, so each says whether it needs the refresh.
+                if mem::take(&mut state.niri.quiet_input) {
+                    state.niri.quiet_event();
+                } else {
+                    state.niri.refresh_due = true;
+                }
             })
             .unwrap();
 
@@ -1263,6 +1270,7 @@ impl Tty {
             }
 
             let gles_renderer = renderer.as_gles_renderer();
+            warm_shaders::if_needed(gles_renderer, &render_node);
             resources::init(gles_renderer);
             shaders::init(gles_renderer);
 
@@ -2155,6 +2163,7 @@ impl Tty {
             })
         {
             // Throttled.
+            niri.quiet_event();
             return;
         }
 
@@ -2266,6 +2275,9 @@ impl Tty {
             // The timer fired just in front of a redraw.
             RedrawState::WaitingForEstimatedVBlankAndQueued(_) => {
                 output_state.redraw_state = RedrawState::Queued;
+                if !output_state.unfinished_animations_remain {
+                    niri.quiet_event();
+                }
                 return;
             }
         }

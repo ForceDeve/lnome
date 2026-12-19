@@ -114,6 +114,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 handle_msg(msg, json)?;
                 return Ok(());
             }
+            Sub::WarmShaders { node } => {
+                niri::warm_shaders::run(node)?;
+                return Ok(());
+            }
             Sub::Panic => cause_panic(),
             Sub::Completions { shell } => {
                 match shell {

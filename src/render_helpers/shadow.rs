@@ -92,6 +92,11 @@ impl ShadowRenderElement {
         self.inner.damage_all();
     }
 
+    /// Draws only these parts of it (relative to it).
+    pub fn set_parts(&mut self, parts: &[Rectangle<f64, Logical>]) {
+        self.inner.set_parts(parts);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,

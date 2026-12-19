@@ -241,7 +241,9 @@ pub struct Niri {
     quiet_events: u64,
     last_quiet: Option<u64>,
     /// lnome: check everything next turn, whatever causes it.
-    refresh_due: bool,
+    pub refresh_due: bool,
+    /// lnome: the input event just handled only moved the pointer, over the same thing as before.
+    pub quiet_input: bool,
     refreshed_at: Option<Instant>,
     /// lnome: the login screen's picture, until the desktop is up.
     pub handover: Option<crate::handover::Handover>,
@@ -993,6 +995,13 @@ impl State {
         debug!("laptop lid {}", if is_closed { "closed" } else { "opened" });
         self.niri.is_lid_closed = is_closed;
         self.backend.on_output_config_changed(&mut self.niri);
+    }
+
+    /// lnome: what `refresh` does for a pointer that only moved within the same thing.
+    pub fn refresh_after_motion(&mut self) {
+        self.niri.refresh_pointer_outputs();
+        self.refresh_frame_hover();
+        self.niri.quiet_input = true;
     }
 
     fn refresh(&mut self) {
@@ -2887,6 +2896,7 @@ impl Niri {
             quiet_events: 0,
             last_quiet: None,
             refresh_due: true,
+            quiet_input: false,
             refreshed_at: None,
             handover: None,
             clock: animation_clock,
@@ -4235,6 +4245,12 @@ impl Niri {
         if all > 0 && all == quiet && !due && !old {
             return false;
         }
+        let why = match () {
+            _ if all != quiet => "nr_refresh_for_event",
+            _ if due => "nr_refresh_due",
+            _ => "nr_refresh_old",
+        };
+        smithay::lnome_prof::count(why, 1);
         self.refreshed_at = Some(now);
         true
     }
@@ -6267,9 +6283,15 @@ impl Niri {
     ) -> anyhow::Result<Option<SyncPoint>> {
         let sync = match screencopy.buffer() {
             ScreencopyBuffer::Dmabuf(dmabuf) => {
-                let sync =
-                    render_to_dmabuf(renderer, damage_tracker, dmabuf.clone(), elements, states)
-                        .context("error rendering to screencopy dmabuf")?;
+                let sync = render_to_dmabuf(
+                    renderer,
+                    damage_tracker,
+                    dmabuf.clone(),
+                    elements,
+                    states,
+                    None,
+                )
+                .context("error rendering to screencopy dmabuf")?;
                 Some(sync)
             }
             ScreencopyBuffer::Shm(wl_buffer) => {

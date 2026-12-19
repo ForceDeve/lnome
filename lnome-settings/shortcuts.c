@@ -48,6 +48,9 @@ static const struct {
 	{"move-column", 1, NULL}, {"focus-workspace", 2, "Go to workspace"}, {"move-workspace", 2, NULL}, {"focus-monitor", 3, "Go to monitor"},
 	{"screenshot-screen", 5, "Screenshot of the screen"}, {"screenshot-window", 5, "Screenshot of the window"},
 	{"screenshot", 5, "Screenshot or recording"},
+	{"spawn \"lnome-sound\" \"volume\" \"0.1+\"", 6, "Louder"}, {"spawn \"lnome-sound\" \"volume\" \"0.1-\"", 6, "Quieter"},
+	{"spawn \"lnome-sound\" \"mute\"", 6, "Sound on or off"}, {"spawn \"lnome-sound\" \"mic\"", 6, "Microphone on or off"},
+	// What lnome's config had before lnome-sound.
 	{"spawn-sh \"wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.1+", 6, "Louder"}, {"spawn-sh \"wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.1-", 6, "Quieter"},
 	{"spawn-sh \"wpctl set-mute @DEFAULT_AUDIO_SINK@", 6, "Sound on or off"}, {"spawn-sh \"wpctl set-mute @DEFAULT_AUDIO_SOURCE@", 6, "Microphone on or off"},
 	{"spawn-sh \"playerctl play-pause", 6, "Play or pause"}, {"spawn-sh \"playerctl stop", 6, "Stop the music"},

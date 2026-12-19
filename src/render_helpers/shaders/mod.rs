@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 
 use glam::Mat3;
 use smithay::backend::renderer::gles::{
@@ -14,7 +14,10 @@ pub struct Shaders {
     pub border: Option<ShaderProgram>,
     pub shadow: Option<ShaderProgram>,
     pub clipped_surface: Option<GlesTexProgram>,
-    pub scaled_surface: Option<GlesTexProgram>,
+    /// Compiled when first drawn with (`scaled_surface`, `cells_surface`): the first holds every
+    /// generated scene and takes the driver about a second, and most desktops never need it.
+    scaled_surface: OnceCell<Option<GlesTexProgram>>,
+    cells_surface: OnceCell<Option<GlesTexProgram>>,
     pub postprocess_and_clip: Option<GlesTexProgram>,
     pub resize: Option<ShaderProgram>,
     pub gradient_fade: Option<GlesTexProgram>,
@@ -105,38 +108,6 @@ impl Shaders {
             })
             .ok();
 
-        let scaled_surface = renderer
-            .compile_custom_texture_shader(
-                include_str!("scaled_surface.frag"),
-                &[
-                    UniformName::new("mode", UniformType::_1f),
-                    UniformName::new("tex_size", UniformType::_2f),
-                    UniformName::new("elem_size", UniformType::_2f),
-                    UniformName::new("input_to_geo", UniformType::Matrix3x3),
-                    UniformName::new("grid", UniformType::_2f),
-                    UniformName::new("cell", UniformType::_2f),
-                    UniformName::new("origin", UniformType::_2f),
-                    UniformName::new("tinted", UniformType::_1f),
-                    UniformName::new("mono", UniformType::_3f),
-                    UniformName::new("nglyph", UniformType::_1f),
-                    UniformName::new("g0", UniformType::_4f),
-                    UniformName::new("g1", UniformType::_4f),
-                    UniformName::new("g2", UniformType::_4f),
-                    UniformName::new("g3", UniformType::_4f),
-                    UniformName::new("g4", UniformType::_4f),
-                    UniformName::new("g5", UniformType::_4f),
-                    UniformName::new("g6", UniformType::_4f),
-                    UniformName::new("cells", UniformType::_1i),
-                    UniformName::new("cells_on", UniformType::_1f),
-                    UniformName::new("cells_size", UniformType::_2f),
-                    UniformName::new("cells_base", UniformType::_1f),
-                ],
-            )
-            .map_err(|err| {
-                warn!("error compiling scaled surface shader: {err:?}");
-            })
-            .ok();
-
         let postprocess_and_clip = renderer
             .compile_custom_texture_shader(
                 concat!(
@@ -185,7 +156,8 @@ impl Shaders {
             border,
             shadow,
             clipped_surface,
-            scaled_surface,
+            scaled_surface: OnceCell::new(),
+            cells_surface: OnceCell::new(),
             postprocess_and_clip,
             resize,
             gradient_fade,
@@ -243,6 +215,80 @@ impl Shaders {
             ProgramType::Open => self.custom_open.borrow().clone(),
         }
     }
+}
+
+/// A texture program that's compiled when it's first asked for.
+fn on_demand(
+    renderer: &mut GlesRenderer,
+    slot: fn(&Shaders) -> &OnceCell<Option<GlesTexProgram>>,
+    name: &str,
+    src: &str,
+    uniforms: &[UniformName<'_>],
+) -> Option<GlesTexProgram> {
+    if let Some(program) = slot(Shaders::get(renderer)).get() {
+        return program.clone();
+    }
+    let program = renderer
+        .compile_custom_texture_shader(src, uniforms)
+        .map_err(|err| warn!("error compiling {name} shader: {err:?}"))
+        .ok();
+    slot(Shaders::get(renderer)).get_or_init(|| program).clone()
+}
+
+/// Draws a lnome_wallpaper_v1 surface of any kind.
+pub fn scaled_surface(renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
+    on_demand(
+        renderer,
+        |s| &s.scaled_surface,
+        "scaled surface",
+        include_str!("scaled_surface.frag"),
+        &[
+            UniformName::new("mode", UniformType::_1f),
+            UniformName::new("tex_size", UniformType::_2f),
+            UniformName::new("elem_size", UniformType::_2f),
+            UniformName::new("input_to_geo", UniformType::Matrix3x3),
+            UniformName::new("grid", UniformType::_2f),
+            UniformName::new("cell", UniformType::_2f),
+            UniformName::new("origin", UniformType::_2f),
+            UniformName::new("tinted", UniformType::_1f),
+            UniformName::new("mono", UniformType::_3f),
+            UniformName::new("nglyph", UniformType::_1f),
+            UniformName::new("g0", UniformType::_4f),
+            UniformName::new("g1", UniformType::_4f),
+            UniformName::new("g2", UniformType::_4f),
+            UniformName::new("g3", UniformType::_4f),
+            UniformName::new("g4", UniformType::_4f),
+            UniformName::new("g5", UniformType::_4f),
+            UniformName::new("g6", UniformType::_4f),
+            UniformName::new("cells", UniformType::_1i),
+            UniformName::new("cells_on", UniformType::_1f),
+            UniformName::new("cells_size", UniformType::_2f),
+            UniformName::new("cells_base", UniformType::_1f),
+        ],
+    )
+}
+
+/// Draws a generated ASCII wallpaper whose characters gen_cells.rs has worked out.
+pub fn cells_surface(renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
+    on_demand(
+        renderer,
+        |s| &s.cells_surface,
+        "cells surface",
+        include_str!("cells_surface.frag"),
+        &[
+            UniformName::new("tex_size", UniformType::_2f),
+            UniformName::new("elem_size", UniformType::_2f),
+            UniformName::new("input_to_geo", UniformType::Matrix3x3),
+            UniformName::new("cell", UniformType::_2f),
+            UniformName::new("origin", UniformType::_2f),
+            UniformName::new("font_at", UniformType::_1f),
+            UniformName::new("cells", UniformType::_1i),
+            UniformName::new("cells_size", UniformType::_2f),
+            UniformName::new("tinted", UniformType::_1f),
+            UniformName::new("mono", UniformType::_4f),
+            UniformName::new("mono_bg", UniformType::_1f),
+        ],
+    )
 }
 
 pub fn init(renderer: &mut GlesRenderer) {

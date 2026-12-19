@@ -119,6 +119,9 @@ enum SecondBuffers {
     Done,
 }
 
+/// Not an fd: `CastInner::shm_texture` in `CastInner::out_of_date`.
+const SHM_TEXTURE: i64 = -1;
+
 #[derive(Debug)]
 struct CastInner {
     is_active: bool,
@@ -135,6 +138,9 @@ struct CastInner {
     shm_buffers: HashMap<i64, ShmBuffer>,
     /// Reused between frames in ordinary memory: what they're drawn on before the copy.
     shm_texture: Option<GlesTexture>,
+    /// lnome: what changed since each buffer (by its fd; `SHM_TEXTURE` for that one) was drawn:
+    /// only that is drawn when its turn comes. One that isn't here has nothing usable in it.
+    out_of_date: HashMap<i64, Vec<smithay::utils::Rectangle<i32, Physical>>>,
     /// Buffers dequeued from PipeWire in process of rendering.
     ///
     /// This is an ordered list of buffers that we started rendering to and waiting for the
@@ -435,6 +441,7 @@ impl PipeWire {
             shm: false,
             shm_buffers: HashMap::new(),
             shm_texture: None,
+            out_of_date: HashMap::new(),
             rendering_buffers: Vec::new(),
         }));
 
@@ -589,6 +596,7 @@ impl PipeWire {
                             last_cursor_location: None,
                         };
                         inner.shm_texture = None;
+                        inner.out_of_date.remove(&SHM_TEXTURE);
                         if inner.second_buffers == SecondBuffers::Asked {
                             inner.second_buffers = SecondBuffers::Done;
                         }
@@ -886,6 +894,7 @@ impl PipeWire {
                         assert!((*spa_buffer).n_datas > 0);
 
                         let fd = (*spa_data).fd;
+                        inner.out_of_date.remove(&fd);
                         if inner.dmabufs.remove(&fd).is_none() {
                             inner.shm_buffers.remove(&fd);
                         }
@@ -1195,13 +1204,14 @@ impl Cast {
         scale: Scale<f64>,
     ) -> bool {
         let mut inner = self.inner.borrow_mut();
+        let inner_ = &mut *inner;
 
         let CastState::Ready {
             damage_tracker,
             cursor_damage_tracker,
             last_cursor_location,
             ..
-        } = &mut inner.state
+        } = &mut inner_.state
         else {
             error!("cast must be in Ready state to render");
             return false;
@@ -1238,6 +1248,13 @@ impl Cast {
             elements = &elements[cursor_data.elem_count..];
         }
         let (damage, states) = damage_tracker.damage_output(1, elements).unwrap();
+        // Also when this frame won't be drawn after all.
+        for rects in inner_.out_of_date.values_mut() {
+            rects.extend(damage.iter().copied().flatten());
+            if rects.len() > 64 {
+                *rects = vec![smithay::utils::Rectangle::from_size(size)];
+            }
+        }
 
         if self.cursor_mode == CursorMode::Metadata {
             let (damage, _states) = cursor_damage_tracker
@@ -1284,12 +1301,15 @@ impl Cast {
             // Unfortunately, I think the OBS PipeWire code needs to be updated first to cleanly
             // allow for that codepath.
             let fd = (*(*spa_buffer).datas).fd;
+            let mut drawn = fd;
             let (res, len) = if inner_.shm {
                 let fourcc = if *alpha {
                     Fourcc::Argb8888
                 } else {
                     Fourcc::Xrgb8888
                 };
+                let region = inner_.out_of_date.remove(&SHM_TEXTURE);
+                drawn = SHM_TEXTURE;
                 let res = render_to_mapping(
                     renderer,
                     damage_tracker,
@@ -1297,14 +1317,26 @@ impl Cast {
                     fourcc,
                     elements,
                     states,
+                    region.as_deref(),
                 )
                 .map(|(sync, mapping)| (sync, Some(mapping)));
                 (res, inner_.shm_buffers[&fd].len)
             } else {
                 let dmabuf = inner_.dmabufs[&fd].clone();
-                let res = render_to_dmabuf(renderer, damage_tracker, dmabuf, elements, states);
+                let region = inner_.out_of_date.remove(&fd);
+                let res = render_to_dmabuf(
+                    renderer,
+                    damage_tracker,
+                    dmabuf,
+                    elements,
+                    states,
+                    region.as_deref(),
+                );
                 (res.map(|sync| (sync, None)), 1)
             };
+            if res.is_ok() {
+                inner_.out_of_date.insert(drawn, Vec::new());
+            }
             drop(inner);
 
             match res {
@@ -1335,6 +1367,7 @@ impl Cast {
         {
             *damage_tracker = None;
             *cursor_damage_tracker = None;
+            inner.out_of_date.clear();
         };
         drop(inner);
 

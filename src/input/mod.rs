@@ -120,6 +120,8 @@ impl State {
         I::Device: 'static, // Needed for downcasting.
     {
         let _span = tracy_client::span!("process_input_event");
+        self.niri.quiet_input = false;
+        let monitors_were_active = self.niri.monitors_active;
 
         // Make sure some logic like workspace clean-up has a chance to run before doing actions.
         self.niri.advance_animations();
@@ -179,6 +181,10 @@ impl State {
             TouchFrame { event } => self.on_touch_frame::<I>(event),
             SwitchToggle { event } => self.on_switch_toggle::<I>(event),
             Special(_) => (),
+        }
+
+        if !monitors_were_active || hide_hotkey_overlay {
+            self.niri.quiet_input = false;
         }
 
         // Don't hide overlays if consumed by a11y, so that you can use the screen reader
@@ -2642,6 +2648,16 @@ impl State {
 
         self.niri.handle_focus_follows_mouse(&under);
 
+        // Nothing under the pointer changed, and nothing but the pointer follows the mouse: the
+        // full refresh would find nothing to do, and a mouse can send 1000 of these a second.
+        let quiet = !under.hot_corner
+            && !was_inside_hot_corner
+            && !pointer.is_grabbed()
+            && !self.niri.screenshot_ui.is_open()
+            && !self.niri.window_mru_ui.is_open()
+            && !self.niri.exit_confirm_dialog.is_open()
+            && self.niri.pointer_contents == under;
+
         self.niri.pointer_contents.clone_from(&under);
 
         pointer.motion(
@@ -2696,6 +2712,10 @@ impl State {
         // Redraw to update the cursor position.
         // FIXME: redraw only outputs overlapping the cursor.
         self.niri.queue_redraw_all();
+
+        if quiet && !pointer.is_grabbed() {
+            self.refresh_after_motion();
+        }
     }
 
     fn on_pointer_motion_absolute<I: InputBackend>(

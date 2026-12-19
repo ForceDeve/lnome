@@ -18,7 +18,7 @@ use smithay::wayland::shm::with_buffer_contents;
 
 use super::gen_cells::{self, Cells, GEN_HEADER};
 use super::renderer::{AsGlesFrame as _, NiriRenderer};
-use super::shaders::{mat3_uniform, Shaders};
+use super::shaders::{self, mat3_uniform};
 use crate::backend::tty::{TtyFrame, TtyRenderer, TtyRendererError};
 use crate::protocols::lnome_wallpaper::WallpaperScaling;
 
@@ -176,6 +176,8 @@ impl GenLayout {
 pub struct ScaledSurfaceRenderElement<R: NiriRenderer> {
     inner: WaylandSurfaceRenderElement<R>,
     program: GlesTexProgram,
+    /// The program is the one that only looks characters up (shaders/cells_surface.frag).
+    is_lookup: bool,
     scaling: WallpaperScaling,
     text: Option<TextLayout>,
     generated: Option<GenLayout>,
@@ -191,7 +193,6 @@ impl<R: NiriRenderer> ScaledSurfaceRenderElement<R> {
     /// buffer that isn't one): then draw `elem` as usual.
     pub fn new(
         elem: WaylandSurfaceRenderElement<R>,
-        program: Option<GlesTexProgram>,
         scaling: WallpaperScaling,
         scale: Scale<f64>,
         renderer: &mut R,
@@ -200,9 +201,6 @@ impl<R: NiriRenderer> ScaledSurfaceRenderElement<R> {
         if scaling == WallpaperScaling::Smooth {
             return Err(elem);
         }
-        let Some(program) = program else {
-            return Err(elem);
-        };
         let text = if scaling == WallpaperScaling::TextCells {
             match TextLayout::read(&elem) {
                 Some(t) => Some(t),
@@ -241,9 +239,19 @@ impl<R: NiriRenderer> ScaledSurfaceRenderElement<R> {
                 }
             }
         }
+        let gles = renderer.as_gles_renderer();
+        let lookup = cells
+            .as_ref()
+            .filter(|c| c.on == 1.)
+            .and_then(|_| shaders::cells_surface(gles));
+        let is_lookup = lookup.is_some();
+        let Some(program) = lookup.or_else(|| shaders::scaled_surface(gles)) else {
+            return Err(elem);
+        };
         Ok(Self {
             inner: elem,
             program,
+            is_lookup,
             scaling,
             text,
             generated,
@@ -251,10 +259,6 @@ impl<R: NiriRenderer> ScaledSurfaceRenderElement<R> {
             cells,
             scale,
         })
-    }
-
-    pub fn shader(renderer: &mut R) -> Option<GlesTexProgram> {
-        Shaders::get(renderer).scaled_surface.clone()
     }
 
     fn compute_uniforms(&self) -> Vec<Uniform<'static>> {
@@ -286,6 +290,10 @@ impl<R: NiriRenderer> ScaledSurfaceRenderElement<R> {
             * Mat3::from_scale(buf_size / src_size)
             * Mat3::from_translation(-src_loc / buf_size)
             * y_invert;
+
+        if let (true, Some(g), Some(c)) = (self.is_lookup, &self.generated, &self.cells) {
+            return Self::lookup_uniforms(g, c, buf_size, elem_size, input_to_geo);
+        }
 
         let t = self.text.unwrap_or(TextLayout {
             cols: 1,
@@ -338,6 +346,44 @@ impl<R: NiriRenderer> ScaledSurfaceRenderElement<R> {
         uniforms.push(Uniform::new("cells_size", size));
         uniforms.push(Uniform::new("cells_base", base));
         uniforms
+    }
+
+    /// For shaders/cells_surface.frag. What's the same for every pixel is worked out here.
+    fn lookup_uniforms(
+        gen: &GenLayout,
+        cells: &Cells,
+        buf_size: Vec2,
+        elem_size: Vec2,
+        input_to_geo: Mat3,
+    ) -> Vec<Uniform<'static>> {
+        let g = gen.uniforms();
+        let (time, drift) = (g[0][1], g[0][2]);
+        let mut origin = Vec2::new(g[4][2], g[4][3]);
+        if drift > 0. {
+            let at = Vec2::new((time * 0.011).sin(), (time * 0.017 + 1.3).sin());
+            origin -= (drift * at + 0.5).floor();
+        }
+        let mono = &g[5][1..];
+        let is_mono = mono.iter().any(|c| *c > 0.);
+        let tinted = gen.h[25] & 1 != 0;
+        let mono_bg = 255. / 900. / (g[3][3] - 1.).max(1.);
+        vec![
+            Uniform::new("tex_size", buf_size.to_array()),
+            Uniform::new("elem_size", elem_size.to_array()),
+            mat3_uniform("input_to_geo", input_to_geo),
+            Uniform::new("cell", (g[4][0], g[4][1])),
+            Uniform::new("origin", origin.to_array()),
+            Uniform::new("font_at", 1. + gen.h[4] as f32),
+            // Always unit 1, as below.
+            Uniform::new("cells", 1i32),
+            Uniform::new("cells_size", cells.size),
+            Uniform::new("tinted", if tinted { 1f32 } else { 0f32 }),
+            Uniform::new(
+                "mono",
+                (mono[0], mono[1], mono[2], if is_mono { 1f32 } else { 0f32 }),
+            ),
+            Uniform::new("mono_bg", mono_bg),
+        ]
     }
 
     /// Text cells: the client damages cells in buffer coordinates, which on screen are

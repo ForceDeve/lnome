@@ -27,6 +27,7 @@ pub mod screencasting;
 pub mod ui;
 pub mod unresponsive;
 pub mod utils;
+pub mod warm_shaders;
 pub mod window;
 
 #[cfg(test)]

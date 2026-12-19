@@ -14,7 +14,8 @@ pub struct FocusRing {
     buffers: [SolidColorBuffer; 8],
     locations: [Point<f64, Logical>; 8],
     sizes: [Size<f64, Logical>; 8],
-    borders: [BorderRenderElement; 8],
+    /// With rounded corners or a gradient: the whole ring, one element.
+    border: BorderRenderElement,
     full_size: Size<f64, Logical>,
     is_border: bool,
     use_border_shader: bool,
@@ -35,7 +36,7 @@ impl FocusRing {
             buffers: Default::default(),
             locations: Default::default(),
             sizes: Default::default(),
-            borders: Default::default(),
+            border: BorderRenderElement::empty(),
             full_size: Default::default(),
             is_border: false,
             use_border_shader: false,
@@ -49,9 +50,7 @@ impl FocusRing {
     }
 
     pub fn update_shaders(&mut self) {
-        for elem in &mut self.borders {
-            elem.damage_all();
-        }
+        self.border.damage_all();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -179,40 +178,30 @@ impl FocusRing {
                 buf.resize(size);
             }
 
-            for (border, (loc, size)) in zip(&mut self.borders, zip(self.locations, self.sizes)) {
-                border.update(
-                    size,
-                    Rectangle::new(gradient_area.loc - loc, gradient_area.size),
-                    gradient.in_,
-                    gradient.from,
-                    gradient.to,
-                    ((gradient.angle as f32) - 90.).to_radians(),
-                    Rectangle::new(full_rect.loc - loc, full_rect.size),
-                    rounded_corner_border_width,
-                    radius,
-                    scale as f32,
-                    alpha,
-                );
-            }
+            let parts: [_; 8] = std::array::from_fn(|i| {
+                Rectangle::new(self.locations[i] - full_rect.loc, self.sizes[i])
+            });
+            self.border.set_parts(&parts);
         } else {
             self.sizes[0] = self.full_size;
             self.buffers[0].resize(self.sizes[0]);
-            self.locations[0] = Point::from((-width, -width));
-
-            self.borders[0].update(
-                self.sizes[0],
-                Rectangle::new(gradient_area.loc - self.locations[0], gradient_area.size),
-                gradient.in_,
-                gradient.from,
-                gradient.to,
-                ((gradient.angle as f32) - 90.).to_radians(),
-                Rectangle::new(full_rect.loc - self.locations[0], full_rect.size),
-                rounded_corner_border_width,
-                radius,
-                scale as f32,
-                alpha,
-            );
+            self.locations[0] = full_rect.loc;
+            self.border.set_parts(&[]);
         }
+
+        self.border.update(
+            full_rect.size,
+            Rectangle::new(gradient_area.loc - full_rect.loc, gradient_area.size),
+            gradient.in_,
+            gradient.from,
+            gradient.to,
+            ((gradient.angle as f32) - 90.).to_radians(),
+            Rectangle::from_size(full_rect.size),
+            rounded_corner_border_width,
+            radius,
+            scale as f32,
+            alpha,
+        );
     }
 
     pub fn render(
@@ -232,29 +221,19 @@ impl FocusRing {
             return;
         }
 
-        let has_border_shader = BorderRenderElement::has_shader(renderer);
+        if self.use_border_shader && BorderRenderElement::has_shader(renderer) {
+            let width = self.config.width;
+            let location = location - Point::from((width, width));
+            push(self.border.clone().with_location(location).into());
+            return;
+        }
 
-        let mut push = |buffer, border: &BorderRenderElement, location: Point<f64, Logical>| {
-            let elem = if self.use_border_shader && has_border_shader {
-                border.clone().with_location(location).into()
-            } else {
-                let alpha = border.alpha();
-                SolidColorRenderElement::from_buffer(buffer, location, alpha, Kind::Unspecified)
-                    .into()
-            };
-            push(elem);
-        };
-
-        if self.is_border {
-            for ((buf, border), loc) in zip(zip(&self.buffers, &self.borders), self.locations) {
-                push(buf, border, location + loc);
-            }
-        } else {
-            push(
-                &self.buffers[0],
-                &self.borders[0],
-                location + self.locations[0],
-            );
+        let count = if self.is_border { 8 } else { 1 };
+        for (buf, loc) in zip(&self.buffers, self.locations).take(count) {
+            let alpha = self.border.alpha();
+            let elem =
+                SolidColorRenderElement::from_buffer(buf, location + loc, alpha, Kind::Unspecified);
+            push(elem.into());
         }
     }
 

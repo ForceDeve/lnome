@@ -3,8 +3,8 @@ use std::ptr;
 use anyhow::{ensure, Context as _};
 use niri_config::BlockOutFrom;
 use smithay::backend::allocator::dmabuf::Dmabuf;
-use smithay::backend::egl::fence::EGLFence;
 use smithay::backend::allocator::{Buffer, Fourcc};
+use smithay::backend::egl::fence::EGLFence;
 use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::element::utils::{Relocate, RelocateRenderElement};
 use smithay::backend::renderer::element::{Element, Kind, RenderElement, RenderElementStates};
@@ -31,7 +31,6 @@ pub mod background_effect;
 pub mod blur;
 pub mod border;
 pub mod clipped_surface;
-pub mod scaled_surface;
 pub mod damage;
 pub mod debug;
 pub mod effect_buffer;
@@ -45,6 +44,7 @@ pub mod render_elements;
 pub mod renderer;
 pub mod resize;
 pub mod resources;
+pub mod scaled_surface;
 pub mod shader_element;
 pub mod shaders;
 pub mod shadow;
@@ -272,12 +272,15 @@ pub fn render_to_vec(
     Ok(copy.to_vec())
 }
 
+/// `region`: what of the buffer is out of date, where that's known (and `elements` are what
+/// `damage_output` was last called with); the rest of it stays. `None` draws all of it.
 pub fn render_to_dmabuf(
     renderer: &mut GlesRenderer,
     damage_tracker: &mut OutputDamageTracker,
     mut dmabuf: Dmabuf,
     elements: &[impl RenderElement<GlesRenderer>],
     states: RenderElementStates,
+    region: Option<&[Rectangle<i32, Physical>]>,
 ) -> anyhow::Result<SyncPoint> {
     let _span = tracy_client::span!();
     let (size, _scale, _transform) = damage_tracker.mode().try_into().unwrap();
@@ -287,16 +290,25 @@ pub fn render_to_dmabuf(
     );
 
     let mut target = renderer.bind(&mut dmabuf).context("error binding dmabuf")?;
-    let res = damage_tracker
-        .render_output_with_states(
+    let res = match region {
+        Some(region) => damage_tracker.render_output_region(
+            renderer,
+            &mut target,
+            region,
+            elements,
+            Color32F::TRANSPARENT,
+            states,
+        ),
+        None => damage_tracker.render_output_with_states(
             renderer,
             &mut target,
             0,
             elements,
             Color32F::TRANSPARENT,
             states,
-        )
-        .context("error rendering to dmabuf")?;
+        ),
+    }
+    .context("error rendering to dmabuf")?;
     Ok(res.sync)
 }
 
@@ -309,27 +321,36 @@ pub fn render_to_mapping(
     fourcc: Fourcc,
     elements: &[impl RenderElement<GlesRenderer>],
     states: RenderElementStates,
+    region: Option<&[Rectangle<i32, Physical>]>,
 ) -> anyhow::Result<(SyncPoint, GlesMapping)> {
     let _span = tracy_client::span!();
     let (size, _scale, _transform) = damage_tracker.mode().try_into().unwrap();
 
     let texture = match texture {
         Some(texture) => texture,
-        None => texture.insert(
-            create_texture(renderer, size, fourcc).context("error creating texture")?,
-        ),
+        None => texture
+            .insert(create_texture(renderer, size, fourcc).context("error creating texture")?),
     };
     let mut target = renderer.bind(texture).context("error binding texture")?;
-    damage_tracker
-        .render_output_with_states(
+    match region {
+        Some(region) => damage_tracker.render_output_region(
+            renderer,
+            &mut target,
+            region,
+            elements,
+            Color32F::TRANSPARENT,
+            states,
+        ),
+        None => damage_tracker.render_output_with_states(
             renderer,
             &mut target,
             0,
             elements,
             Color32F::TRANSPARENT,
             states,
-        )
-        .context("error rendering")?;
+        ),
+    }
+    .context("error rendering")?;
     let mapping =
         copy_framebuffer(renderer, &target, fourcc).context("error copying framebuffer")?;
     drop(target);

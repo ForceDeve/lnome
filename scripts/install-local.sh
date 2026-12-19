@@ -29,6 +29,8 @@ mkdir -p "$BIN" "$UNITS"
 for f in niri lnome-shell; do
     objcopy --strip-debug "$TARGET/release/$f" "$BIN/.$f.new" && chmod 755 "$BIN/.$f.new" && mv -f "$BIN/.$f.new" "$BIN/$f"
 done
+# Now, so that the next login doesn't wait for the GPU driver's compiler.
+"$BIN/niri" warm-shaders || true
 for f in lnome-session lnome-lock lnome-shell-run; do
     install -m755 "$REPO/resources/$f" "$BIN/$f"
 done
@@ -109,6 +111,11 @@ cmake -S "$REPO/lnome-wallpaper" -B "$TARGET/lnome-wallpaper" -G Ninja -DCMAKE_C
 ninja -C "$TARGET/lnome-wallpaper"
 install -m755 "$TARGET/lnome-wallpaper/lnome-wallpaper" "$BIN/.lnome-wallpaper.new" && mv -f "$BIN/.lnome-wallpaper.new" "$BIN/lnome-wallpaper"
 mkdir -p "$(dirname "$BIN")/share/lnome" && install -m644 "$REPO/resources/hands.png" "$(dirname "$BIN")/share/lnome/"
+
+echo "==> lnome-sound (C): the volume, for the top bar and the volume keys"
+cmake -S "$REPO/lnome-sound" -B "$TARGET/lnome-sound" -G Ninja -DCMAKE_C_FLAGS="-march=native" >/dev/null
+ninja -C "$TARGET/lnome-sound"
+install -m755 "$TARGET/lnome-sound/lnome-sound" "$BIN/.lnome-sound.new" && mv -f "$BIN/.lnome-sound.new" "$BIN/lnome-sound"
 
 echo "==> lnome-media, lnome-widgets (C): what's playing, and widgets on the desktop"
 # Both run only when something uses them: the pill or the notification menu; a widget on the desktop.

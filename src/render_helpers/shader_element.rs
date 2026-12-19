@@ -26,6 +26,9 @@ pub struct ShaderRenderElement {
     commit_counter: CommitCounter,
     area: Rectangle<f64, Logical>,
     opaque_regions: Vec<Rectangle<f64, Logical>>,
+    /// lnome: only these parts of the area are drawn (relative to it), in one go; empty = all of
+    /// it. A frame around a window is then one draw call, without the window's middle.
+    parts: Rc<[Rectangle<f64, Logical>]>,
     // Should only be used for visual improvements, i.e. corner radius anti-aliasing.
     scale: f32,
     alpha: f32,
@@ -196,6 +199,7 @@ impl ShaderRenderElement {
             commit_counter: CommitCounter::default(),
             area: Rectangle::from_size(size),
             opaque_regions: opaque_regions.unwrap_or_default(),
+            parts: Rc::new([]),
             scale,
             alpha,
             additional_uniforms,
@@ -211,6 +215,7 @@ impl ShaderRenderElement {
             commit_counter: CommitCounter::default(),
             area: Rectangle::default(),
             opaque_regions: vec![],
+            parts: Rc::new([]),
             scale: 1.,
             alpha: 1.,
             additional_uniforms: Rc::new([]),
@@ -240,6 +245,42 @@ impl ShaderRenderElement {
         self.textures = textures;
 
         self.commit_counter.increment();
+    }
+
+    pub fn set_parts(&mut self, parts: &[Rectangle<f64, Logical>]) {
+        if *self.parts != *parts {
+            self.parts = parts.into();
+            self.commit_counter.increment();
+        }
+    }
+
+    /// The parts within an area of `size`. Neighbours share their rounded edges. Zoomed out, edges
+    /// fall between pixels: they go towards the middle then, where the window covers the rest; the
+    /// other way would leave a gap beside it.
+    fn parts_in(
+        &self,
+        size: Size<i32, Physical>,
+    ) -> impl Iterator<Item = Rectangle<i32, Physical>> + '_ {
+        let area = self.area.size;
+        let edge = |v: f64, whole: f64, pixels: i32| {
+            let at = v / whole * f64::from(pixels);
+            // The tolerance is for what's meant to be a whole pixel.
+            let inwards = if v < whole / 2. {
+                (at - 0.01).ceil()
+            } else {
+                (at + 0.01).floor()
+            };
+            inwards as i32
+        };
+        self.parts.iter().map(move |part| {
+            let x = |v| edge(v, area.w, size.w);
+            let y = |v| edge(v, area.h, size.h);
+            let end = part.loc + part.size.to_point();
+            Rectangle::from_extremities(
+                (x(part.loc.x), y(part.loc.y)),
+                (x(end.x).max(x(part.loc.x)), y(end.y).max(y(part.loc.y))),
+            )
+        })
     }
 
     pub fn with_location(mut self, location: Point<f64, Logical>) -> Self {
@@ -308,6 +349,17 @@ impl RenderElement<GlesRenderer> for ShaderRenderElement {
             return Ok(());
         };
         let mut resources = resources.borrow_mut();
+
+        let in_parts: Vec<_>;
+        let damage = if self.parts.is_empty() {
+            damage
+        } else {
+            in_parts = self
+                .parts_in(dest.size)
+                .flat_map(|part| damage.iter().filter_map(move |d| d.intersection(part)))
+                .collect();
+            &in_parts[..]
+        };
 
         let supports_instancing = frame.capabilities().contains(&Capability::Instancing);
 

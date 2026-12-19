@@ -168,6 +168,9 @@ static int by_page(gconstpointer a, gconstpointer b, gpointer _) {
 	return 1;
 }
 
+static void search_again(void);
+static void on_search_enter(GtkSearchEntry *entry, gpointer _);
+
 static void on_search(GtkSearchEntry *entry, gpointer _) {
 	GtkWidget *old;
 	while ((old = gtk_widget_get_first_child(sb.results)))
@@ -179,7 +182,7 @@ static void on_search(GtkSearchEntry *entry, gpointer _) {
 		gtk_stack_set_visible_child_name(GTK_STACK(sb.lists), "pages");
 		return;
 	}
-	pages_make_all(); // it looks through their rows
+	gboolean all = pages_make_all(search_again); // it looks through their rows; until then, through those that are there
 	g_auto(GStrv) words = g_strsplit_set(query, " ", -1);
 
 	int n = 0;
@@ -223,12 +226,26 @@ static void on_search(GtkSearchEntry *entry, gpointer _) {
 			add_result(page, e->row, e->title, where);
 			n++;
 		}
-	gtk_widget_set_visible(sb.none, n == 0);
+	gtk_widget_set_visible(sb.none, n == 0 && all);
 	gtk_stack_set_visible_child_name(GTK_STACK(sb.lists), "results");
+}
+
+static gboolean entered; // Enter came before every page was there to be searched
+
+static void search_again(void) {
+	if (!*gtk_editable_get_text(GTK_EDITABLE(sb.entry)))
+		return;
+	if (entered)
+		on_search_enter(GTK_SEARCH_ENTRY(sb.entry), NULL);
+	else
+		on_search(GTK_SEARCH_ENTRY(sb.entry), NULL);
 }
 
 static void on_search_enter(GtkSearchEntry *entry, gpointer _) {
 	on_search(entry, NULL); // "search-changed" comes a moment after the typing
+	entered = !pages_make_all(search_again);
+	if (entered)
+		return;
 	GtkWidget *first = gtk_widget_get_first_child(sb.results);
 	if (first) {
 		gtk_list_box_select_row(GTK_LIST_BOX(sb.results), GTK_LIST_BOX_ROW(first));
@@ -237,6 +254,7 @@ static void on_search_enter(GtkSearchEntry *entry, gpointer _) {
 }
 
 static void on_search_stop(GtkSearchEntry *entry, gpointer _) {
+	entered = FALSE;
 	gtk_editable_set_text(GTK_EDITABLE(entry), "");
 	on_search(entry, NULL);
 	gtk_widget_grab_focus(sb.nav);

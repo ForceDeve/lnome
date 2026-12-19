@@ -743,10 +743,9 @@ impl Quick {
                 }
                 if self.muted {
                     self.muted = false;
-                    self.run("mute", &["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"], false);
+                    crate::sources::set_sound("mute 0");
                 }
-                let arg = format!("{v:.3}");
-                self.run("volume", &["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", &arg], false);
+                crate::sources::set_sound(&format!("volume {v:.3}"));
             }
             Slider::Brightness => {
                 let v = v.max(0.01);
@@ -807,7 +806,7 @@ impl Quick {
             Hit::Mute => {
                 self.muted = !self.muted;
                 self.hold_until = Instant::now() + Duration::from_millis(800);
-                self.run("mute", &["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", if self.muted { "1" } else { "0" }], false);
+                crate::sources::set_sound(if self.muted { "mute 1" } else { "mute 0" });
                 Act::Redraw
             }
             Hit::Slider(_) | Hit::Entry => Act::None,

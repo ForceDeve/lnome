@@ -11,8 +11,8 @@ use super::ResolvedLayerRules;
 use crate::animation::Clock;
 use crate::layout::shadow::Shadow;
 use crate::niri_render_elements;
-use crate::render_helpers::background_effect::BackgroundEffectElement;
 use crate::protocols::lnome_wallpaper::surface_scaling;
+use crate::render_helpers::background_effect::BackgroundEffectElement;
 use crate::render_helpers::renderer::NiriRenderer;
 use crate::render_helpers::scaled_surface::ScaledSurfaceRenderElement;
 use crate::render_helpers::shadow::ShadowRenderElement;
@@ -223,11 +223,6 @@ impl MappedLayer {
 
             // lnome_wallpaper_v1: the GPU scales sharp pixels / draws text cells.
             let scaling = surface_scaling(surface);
-            let program = if scaling == Default::default() {
-                None
-            } else {
-                ScaledSurfaceRenderElement::shader(ctx.renderer)
-            };
             let mut elems = Vec::new();
             push_elements_from_surface_tree(
                 ctx.renderer,
@@ -239,14 +234,8 @@ impl MappedLayer {
                 &mut |elem| elems.push(elem),
             );
             for elem in elems {
-                let scaled = ScaledSurfaceRenderElement::new(
-                    elem,
-                    program.clone(),
-                    scaling,
-                    scale,
-                    ctx.renderer,
-                    surface,
-                );
+                let scaled =
+                    ScaledSurfaceRenderElement::new(elem, scaling, scale, ctx.renderer, surface);
                 match scaled {
                     Ok(scaled) => push(scaled.into()),
                     Err(elem) => push(elem.into()),

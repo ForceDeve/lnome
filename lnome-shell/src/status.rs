@@ -508,7 +508,7 @@ impl Status {
             (Seg::Layout, _) => ipc::action(Action::SwitchLayout {
                 layout: LayoutSwitchTarget::Next,
             }),
-            (Seg::Volume, _) => spawn("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"),
+            (Seg::Volume, _) => crate::sources::set_sound("mute toggle"),
             (Seg::Network, _) => spawn(match self.net {
                 Net::Wired => "gnome-control-center network",
                 _ => "lnome-settings --page wifi",
@@ -541,11 +541,7 @@ impl Status {
     /// Scroll over the volume: 5 % steps (never above 100 %).
     pub fn scroll(&mut self, seg: Seg, up: bool) {
         if seg == Seg::Volume {
-            spawn(if up {
-                "wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+"
-            } else {
-                "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"
-            });
+            crate::sources::set_sound(if up { "volume 0.05+" } else { "volume 0.05-" });
         }
     }
 
@@ -789,7 +785,7 @@ fn blit(pm: &mut Pixmap, src: &Pixmap, x: f32, y: f32, s: f32) {
     pm.draw_pixmap((x * s).round() as i32, (y * s).round() as i32, src.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
 }
 
-fn spawn(command: &str) {
+pub fn spawn(command: &str) {
     ipc::action(Action::SpawnSh { command: command.into() });
 }
 

@@ -53,6 +53,11 @@ pub enum Sub {
         #[arg(short, long)]
         config: Option<PathBuf>,
     },
+    /// lnome: compile the shaders now, into the GPU driver's cache, so that no login waits for it.
+    WarmShaders {
+        /// The GPU's render node, like /dev/dri/renderD128 (default: every GPU).
+        node: Option<PathBuf>,
+    },
     /// Cause a panic to check if the backtraces are good.
     Panic,
     /// Generate shell completions.

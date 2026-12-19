@@ -1,5 +1,3 @@
-use std::iter::zip;
-
 use niri_config::CornerRadius;
 use smithay::utils::{Logical, Point, Rectangle, Size};
 
@@ -8,16 +6,17 @@ use crate::render_helpers::shadow::ShadowRenderElement;
 
 #[derive(Debug)]
 pub struct Shadow {
-    shader_rects: Vec<Rectangle<f64, Logical>>,
-    shaders: Vec<ShadowRenderElement>,
+    /// The whole shadow: one element that leaves the window's middle out.
+    shader: ShadowRenderElement,
+    loc: Point<f64, Logical>,
     config: niri_config::Shadow,
 }
 
 impl Shadow {
     pub fn new(config: niri_config::Shadow) -> Self {
         Self {
-            shader_rects: Vec::new(),
-            shaders: Vec::new(),
+            shader: ShadowRenderElement::empty(),
+            loc: Point::default(),
             config,
         }
     }
@@ -27,9 +26,7 @@ impl Shadow {
     }
 
     pub fn update_shaders(&mut self) {
-        for elem in &mut self.shaders {
-            elem.damage_all();
-        }
+        self.shader.damage_all();
     }
 
     pub fn update_render_elements(
@@ -122,31 +119,33 @@ impl Shadow {
                 rect.loc -= offset;
             }
 
-            self.shader_rects = shader_geo.subtract_rects(background);
-            self.shaders
-                .resize_with(self.shader_rects.len(), Default::default);
-
-            for (shader, rect) in zip(&mut self.shaders, &mut self.shader_rects) {
-                shader.update(
-                    rect.size,
-                    Rectangle::new(rect.loc.upscale(-1.), box_size),
-                    color,
-                    sigma as f32,
-                    radius,
-                    scale as f32,
-                    Rectangle::new(window_geo.loc - offset - rect.loc, window_geo.size),
-                    win_radius,
-                    alpha,
-                );
-
-                rect.loc += offset;
+            let mut parts = shader_geo.subtract_rects(background);
+            for part in &mut parts {
+                part.loc -= shader_geo.loc;
             }
-        } else {
-            self.shader_rects.resize_with(1, Default::default);
-            self.shader_rects[0] = shader_geo;
+            self.shader.set_parts(&parts);
 
-            self.shaders.resize_with(1, Default::default);
-            self.shaders[0].update(
+            // The shader cuts the window out again, for its round corners. Square ones are exact
+            // without it, also zoomed out, where its edge falls between two pixels.
+            let cut_out = if win_radius == CornerRadius::default() {
+                Rectangle::zero()
+            } else {
+                Rectangle::new(window_geo.loc - offset - shader_geo.loc, window_geo.size)
+            };
+            self.shader.update(
+                shader_geo.size,
+                Rectangle::new(shader_geo.loc.upscale(-1.), box_size),
+                color,
+                sigma as f32,
+                radius,
+                scale as f32,
+                cut_out,
+                win_radius,
+                alpha,
+            );
+        } else {
+            self.shader.set_parts(&[]);
+            self.shader.update(
                 shader_geo.size,
                 Rectangle::new(shader_geo.loc.upscale(-1.), box_size),
                 color,
@@ -157,9 +156,8 @@ impl Shadow {
                 Default::default(),
                 alpha,
             );
-
-            self.shader_rects[0].loc += offset;
         }
+        self.loc = shader_geo.loc + offset;
     }
 
     pub fn render(
@@ -177,8 +175,6 @@ impl Shadow {
             return;
         }
 
-        for (shader, rect) in zip(&self.shaders, &self.shader_rects) {
-            push(shader.clone().with_location(location + rect.loc));
-        }
+        push(self.shader.clone().with_location(location + self.loc));
     }
 }

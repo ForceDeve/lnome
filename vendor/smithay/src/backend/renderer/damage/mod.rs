@@ -430,6 +430,54 @@ impl OutputDamageTracker {
         self.render_output_internal(renderer, framebuffer, &render_elements, clear_color, states)
     }
 
+    /// lnome: renders the state the last [`OutputDamageTracker::damage_output`] saw (with the same
+    /// `elements`), but only `region`: for a caller that knows what each of its buffers lacks.
+    pub fn render_output_region<E, R>(
+        &mut self,
+        renderer: &mut R,
+        framebuffer: &mut R::Framebuffer<'_>,
+        region: &[Rectangle<i32, Physical>],
+        elements: &[E],
+        clear_color: impl Into<Color32F>,
+        states: RenderElementStates,
+    ) -> Result<RenderOutputResult<'_>, Error<R::Error>>
+    where
+        E: RenderElement<R>,
+        R: Renderer,
+        R::TextureId: Texture,
+    {
+        // These look at what's below them, so a piece of them isn't enough.
+        if elements.iter().any(|e| e.is_framebuffer_effect()) {
+            return self.render_output_with_states(renderer, framebuffer, 0, elements, clear_color, states);
+        }
+
+        let clear_color = clear_color.into();
+        let (output_size, output_scale, output_transform) =
+            std::convert::TryInto::<(Size<i32, Physical>, Scale<f64>, Transform)>::try_into(&self.mode)?;
+        let output_transform = output_transform.invert();
+        let output_geo = Rectangle::from_size(output_transform.transform_size(output_size));
+
+        let mut render_elements: Vec<&E> = Vec::with_capacity(elements.len());
+        let _ = self.damage_output_internal(
+            1,
+            elements,
+            output_scale,
+            output_transform,
+            output_geo,
+            Some(clear_color),
+            &mut render_elements,
+            Some(&states),
+        );
+        self.damage
+            .extend(region.iter().filter_map(|r| r.intersection(output_geo)));
+        self.damage_shaper.shape_damage(&mut self.damage);
+        if self.damage.is_empty() {
+            return Ok(RenderOutputResult::skipped(states));
+        }
+
+        self.render_output_internal(renderer, framebuffer, &render_elements, clear_color, states)
+    }
+
     /// Damage this output and return the damage without actually rendering the difference
     ///
     /// - `elements` for this output in front-to-back order
