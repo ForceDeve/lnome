@@ -435,7 +435,7 @@ struct Ping {
     }
     if !anyway {
         // Up: a moment more, for their first frames (the black hole is drawn by niri).
-        // ...schedules lift_curtain(true) in 50 ms, once
+        // ...schedules lift_curtain(true) in 10 ms, once
         return;
     }
     info!("desktop up: fading in");
@@ -445,10 +445,8 @@ struct Ping {
     });
     self.niri.startup_curtain = None;
     self.niri.queue_redraw_all();
-    // ...lets go of the login screen's picture, then starts what was waiting:
-    for then in std::mem::take(&mut self.niri.after_curtain) {
-        then();
-    }
+    // ...lets go of the login screen's picture, then, once the fade is over (320 ms), runs what was waiting:
+    // for then in after_curtain { then(state); }
 }</script></div>
   <ol class="notes">
     <li>Called whenever a layer surface maps. <code>desktop_is_up()</code> checks: a background layer on every output, and the top bar.</li>
@@ -457,8 +455,9 @@ struct Ping {
   </ol>
   <h2>What loads first</h2>
   <ul>
-    <li><b>Before the graphics card is set up</b>, <code>main.rs</code> opens the sockets programs connect to (<code>open_sockets_early</code>) and starts the top bar, the wallpaper and Night Light. They load while the card wakes up.</li>
-    <li><b>Everything else waits</b> for the curtain to lift (<code>after_curtain</code>): the other <code>spawn-at-startup</code> lines, and the word to systemd that lnome is ready, which starts the autostart programs.</li>
+    <li><b>Before the graphics card is set up</b>, <code>main.rs</code> opens the sockets programs connect to (<code>open_sockets_early</code>) and starts the top bar, the wallpaper and Night Light. They do all they can before their first question to niri, which it only answers once the card is awake. Meanwhile other threads load the graphics drivers and bring the console to the front (<code>prepare_early</code>).</li>
+    <li><b>The wallpaper's first frame is kept on disk</b> at the size it's drawn from (<code>first_save</code>, in <code>~/.local/state/lnome/wallpaper/*.first</code>, the newest six), so it isn't decoded again at login.</li>
+    <li><b>Everything else waits</b> until the fade is over (<code>after_curtain</code>): niri's D-Bus services, the other <code>spawn-at-startup</code> lines, and the word to systemd that lnome is ready, which starts the autostart programs.</li>
     <li>niri doesn't open input devices it has no use for (headphone and HDMI jacks, beepers): <code>UsefulInputs</code> in <code>tty.rs</code>. The kernel is slow to close them again.</li>
     <li>niri writes where the time went to its log: <code>journalctl --user -b -t niri | grep startup</code>.</li>
   </ul>
@@ -834,7 +833,7 @@ let lock_state = SessionLockState::new(&globals, &qh);</script></div>
     <li>Runs as greetd's <code>_greetd</code> user in a niri with an empty <code>binds {}</code>: before anyone logs in, no key may start anything.</li>
     <li>Talks to greetd over its socket (a length, then JSON) from a thread, because a wrong password takes seconds.</li>
     <li>Shows each person's own wallpaper, blurred, from the still their lnome session left in <code>/var/lib/lnome-greeter/backgrounds/</code>. For other desktops, <code>lnome-login</code> leaves GNOME's picture there.</li>
-    <li><b>The picture never leaves the display.</b> After the right password everything but the wallpaper fades away. The login screen's niri then starts <code>lnome-hold</code> and ends. That small program keeps the last picture up from a console of its own (tty63) until your niri is ready, and gives it a copy to start from (<code>src/handover.rs</code>). Nothing of yours runs before the password is right, and only the user who logged in is answered. If anything in this chain fails, you get the dark screen and the fade instead.</li>
+    <li><b>The picture never leaves the display.</b> Pressing Enter starts a fade to the wallpaper alone, before the password is checked. If it's wrong, or the check takes more than 0.7 seconds, everything is back. After the right one, the login screen's niri then starts <code>lnome-hold</code> and ends. That small program keeps the last picture up from a console of its own (tty63) until your niri is ready, and gives it a copy to start from (<code>src/handover.rs</code>). Nothing of yours runs before the password is right, and only the user who logged in is answered. If anything in this chain fails, you get the dark screen and the fade instead.</li>
     <li><b>It reads ahead</b> while the password is typed: the files of niri, the bar, the graphics driver and so on (a list only root can change, <code>/usr/local/lib/lnome-greeter/preload</code>) go into memory. Nothing in it is started, and nobody's own files are in it.</li>
     <li>The gear lists every desktop installed (the same <code>.desktop</code> files GDM reads) and remembers each person's choice.</li>
     <li>If it can't start, <code>lnome-greeter</code> falls back to a text login (<code>agreety</code>); if greetd itself fails, GDM starts.</li>

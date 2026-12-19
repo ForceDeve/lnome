@@ -153,6 +153,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Load the config.
     let config_path = config_path(cli.config);
     env::remove_var("NIRI_CONFIG");
+
+    // Create the main event loop.
+    let mut event_loop = EventLoop::<State>::try_new().unwrap();
+
+    // lnome: a session on a display of its own (as State::new decides it) gets ahead where it can.
+    // In this order: no variable may be added while other threads may be reading them.
+    let on_a_display = cli.session
+        && env::var_os("WAYLAND_DISPLAY").is_none()
+        && env::var_os("WAYLAND_SOCKET").is_none()
+        && env::var_os("DISPLAY").is_none();
+    let handover = cli.session.then(niri::handover::take).flatten();
+    let mut early = false;
+    if on_a_display {
+        match niri::niri::open_sockets_early(&event_loop.handle()) {
+            Ok(()) => early = true,
+            Err(err) => warn!("error opening the sockets early: {err:?}"),
+        }
+        // CursorManager sets these meanwhile: that must be a change, not an addition.
+        for (name, value) in [("XCURSOR_THEME", "default"), ("XCURSOR_SIZE", "24")] {
+            if env::var_os(name).is_none() {
+                env::set_var(name, value);
+            }
+        }
+        niri::backend::tty::prepare_early();
+    }
+
     let (config_created_at, config_load_result) = config_path.load_or_create();
     let config_errored = config_load_result.config.is_err();
     let mut config = config_load_result.config.unwrap_or_else(|err| {
@@ -166,9 +192,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     *CHILD_ENV.write().unwrap() = mem::take(&mut config.environment);
 
     store_and_increase_nofile_rlimit();
-
-    // Create the main event loop.
-    let mut event_loop = EventLoop::<State>::try_new().unwrap();
 
     // Handle Ctrl+C and other signals.
     niri::utils::signals::listen(&event_loop.handle());
@@ -200,13 +223,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             later.push(elem.command);
         }
     }
-    let handover = cli.session.then(niri::handover::take).flatten();
-    if cli.session && curtain {
-        match niri::niri::open_sockets_early(&event_loop.handle()) {
-            Ok(()) => mem::take(&mut first)
-                .into_iter()
-                .for_each(|command| spawn(command, None)),
-            Err(err) => warn!("error opening the sockets early: {err:?}"),
+    if early {
+        for command in mem::take(&mut first) {
+            spawn(command, None);
         }
     }
 
@@ -248,26 +267,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         env::remove_var("DISPLAY");
     }
 
-    if cli.session {
-        // We're starting as a session. Import our variables.
-        import_environment();
+    // We're starting as a session. Import our variables. (On a thread: it takes a while, and only
+    // what starts after the desktop is up needs them.)
+    let import = cli.session.then(|| std::thread::spawn(import_environment));
 
-        // Inhibit power key handling so we can suspend on it.
-        #[cfg(feature = "dbus")]
-        if !state.niri.config.borrow().input.disable_power_key_handling {
-            if let Err(err) = state.niri.inhibit_power_key() {
-                warn!("error inhibiting power key: {err:?}");
+    // lnome: nothing of this can be seen, so with a curtain it waits until the desktop is.
+    let session = cli.session;
+    let services = move |state: &mut State| {
+        if let Some(import) = import {
+            let _ = import.join();
+        }
+        if session {
+            // Inhibit power key handling so we can suspend on it.
+            #[cfg(feature = "dbus")]
+            if !state.niri.config.borrow().input.disable_power_key_handling {
+                if let Err(err) = state.niri.inhibit_power_key() {
+                    warn!("error inhibiting power key: {err:?}");
+                }
             }
         }
-    }
 
-    #[cfg(feature = "dbus")]
-    dbus::DBusServers::start(&mut state, cli.session);
+        #[cfg(feature = "dbus")]
+        dbus::DBusServers::start(state, session);
 
-    #[cfg(feature = "dbus")]
-    if cli.session {
-        state.niri.a11y.start();
-    }
+        #[cfg(feature = "dbus")]
+        if session {
+            state.niri.a11y.start();
+        }
+    };
 
     // With a curtain, that's once the desktop is up: systemd then starts the autostart programs.
     let notify_ready = || {
@@ -314,12 +341,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         spawn(command, None);
     }
     let ready = began.elapsed().as_millis();
-    let start_rest = move || {
+    let fading = state.niri.startup_curtain.is_some();
+    let start_rest = move |state: &mut State| {
         // (`ready`: up to here, with the first frame about to be drawn.)
         info!(
             "startup: ready after {ready} ms, desktop up after {} ms",
-            began.elapsed().as_millis()
+            began.elapsed().as_millis() - if fading { 320 } else { 0 }
         );
+        services(state);
         for command in later {
             spawn(command, None);
         }
@@ -331,7 +360,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if state.niri.startup_curtain.is_some() {
         state.niri.after_curtain.push(Box::new(start_rest));
     } else {
-        start_rest();
+        start_rest(&mut state);
     }
 
     // Show the config error notification right away if needed.

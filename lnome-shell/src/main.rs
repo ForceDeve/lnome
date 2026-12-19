@@ -316,6 +316,31 @@ fn main() -> anyhow::Result<()> {
 
     text::load_fonts_early();
     let conn = Connection::connect_to_env()?;
+
+    // At login niri answers only once the graphics card is set up: whatever doesn't need it is
+    // done before the first question.
+    let mut dock = Dock::new();
+    {
+        let s = settings::Settings::load();
+        dock.side = s.dock_side;
+        dock.icon_size = s.dock_icon_size;
+    }
+    // LNOME_SHELL_SAFE=1 (set by lnome-shell-run after a crash): start with the default settings,
+    // in case one of them caused it. The next change in lnome Settings loads settings.ini again.
+    let initial = if std::env::var("LNOME_SHELL_SAFE").is_ok_and(|v| v == "1") {
+        info!("started after a crash: using default settings until settings.ini changes");
+        settings::Settings::parse("")
+    } else {
+        settings::Settings::load()
+    };
+    theme::set(theme::load(&initial.theme));
+    style::set(initial.style);
+    let status = Status::new();
+    let (toasts, center, osd) = (notify::Toasts::new(), notify::Center::new(), osd::Osd::new());
+    let note_icons = IconCache::new();
+    let autohide = dock_autohide(&initial);
+    let (_, _) = (text::cached("0", 13., [255; 4], true, 1.), sources::local_time("%H:%M"));
+
     let (globals, queue) = registry_queue_init::<Shell>(&conn)?;
     let qh = queue.handle();
 
@@ -355,23 +380,7 @@ fn main() -> anyhow::Result<()> {
 
     // On whichever output niri picks for now; moved to the main display once the outputs are
     // known (see `place_on`).
-    let mut dock = Dock::new();
-    {
-        let s = settings::Settings::load();
-        dock.side = s.dock_side;
-        dock.icon_size = s.dock_icon_size;
-    }
     let layer = dock_layer(&layer_shell, &compositor, &qh, None, &dock);
-    // LNOME_SHELL_SAFE=1 (set by lnome-shell-run after a crash): start with the default settings,
-    // in case one of them caused it. The next change in lnome Settings loads settings.ini again.
-    let initial = if std::env::var("LNOME_SHELL_SAFE").is_ok_and(|v| v == "1") {
-        info!("started after a crash: using default settings until settings.ini changes");
-        settings::Settings::parse("")
-    } else {
-        settings::Settings::load()
-    };
-    theme::set(theme::load(&initial.theme));
-    style::set(initial.style);
     // Quick settings: state reads and changes run on a worker thread.
     let (quick_tx, quick_rx) = channel::channel::<quick::Reply>();
     handle
@@ -443,7 +452,7 @@ fn main() -> anyhow::Result<()> {
         app_grid: None,
         grid_data: None,
         grid_worker,
-        status: Status::new(),
+        status,
         status_layer,
         status_width: 0,
         status_configured: false,
@@ -471,15 +480,15 @@ fn main() -> anyhow::Result<()> {
         placed: false,
         hide_timer: None,
         input_is_panel: None,
-        autohide: dock_autohide(&initial),
+        autohide,
         settings: initial.clone(),
         quick,
         notes,
-        toasts: notify::Toasts::new(),
+        toasts,
         toast_timer: None,
-        center: notify::Center::new(),
-        note_icons: IconCache::new(),
-        osd: osd::Osd::new(),
+        center,
+        note_icons,
+        osd,
         osd_timer: None,
         osd_seen: OsdSeen::default(),
         media,
@@ -767,7 +776,7 @@ impl Shell {
             self.handle.remove(t);
         }
         // At login the outputs are all there at once: no need to wait for more.
-        let wait = if self.placed { Duration::from_secs(1) } else { Duration::from_millis(50) };
+        let wait = if self.placed { Duration::from_secs(1) } else { Duration::ZERO };
         self.monitor_timer = self
             .handle
             .insert_source(Timer::from_duration(wait), |_, _, shell: &mut Shell| {

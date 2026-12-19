@@ -411,6 +411,28 @@ struct ConnectorProperties<'a> {
     properties: Vec<(property::Info, property::RawValue)>,
 }
 
+#[cfg(feature = "dbus")]
+static EARLY: std::sync::Mutex<Option<std::thread::JoinHandle<Option<LogindSession>>>> =
+    std::sync::Mutex::new(None);
+
+static DRIVERS: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
+
+/// lnome: at login, what takes time and doesn't depend on anything else, on threads of its own
+/// while the config is read: having this session shown, and loading the graphics drivers.
+pub fn prepare_early() {
+    #[cfg(feature = "dbus")]
+    {
+        let thread = std::thread::Builder::new().name("logind".to_owned());
+        *EARLY.lock().unwrap() = thread.spawn(LogindSession::shown).ok();
+    }
+    let thread = std::thread::Builder::new().name("egl".to_owned());
+    let thread = thread.spawn(|| {
+        // The answer isn't needed: asking loads every driver there is.
+        let _ = smithay::backend::egl::EGLDevice::enumerate().map(|devices| devices.count());
+    });
+    *DRIVERS.lock().unwrap() = thread.ok();
+}
+
 /// lnome: this session, as logind sees it.
 ///
 /// libseat asks logind to show the session, then looks once whether it is shown. Changing consoles
@@ -424,6 +446,20 @@ struct LogindSession {
 #[cfg(feature = "dbus")]
 impl LogindSession {
     const NAME: &'static str = "org.freedesktop.login1";
+
+    /// Finds the session and has it shown.
+    fn shown() -> Option<Self> {
+        match Self::find() {
+            Ok(logind) => {
+                logind.bring_to_front();
+                Some(logind)
+            }
+            Err(err) => {
+                debug!("no logind session: {err:?}");
+                None
+            }
+        }
+    }
 
     fn find() -> anyhow::Result<Self> {
         let conn = zbus::blocking::Connection::system()?;
@@ -551,15 +587,11 @@ impl Tty {
         // lnome: where the time goes at login.
         let began = std::time::Instant::now();
         #[cfg(feature = "dbus")]
-        let logind = match LogindSession::find() {
-            Ok(logind) => {
-                logind.bring_to_front();
-                Some(logind)
-            }
-            Err(err) => {
-                debug!("no logind session: {err:?}");
-                None
-            }
+        let logind = {
+            let early = EARLY.lock().unwrap().take();
+            early
+                .and_then(|thread| thread.join().ok())
+                .unwrap_or_else(LogindSession::shown)
         };
         let (session, notifier) = LibSeatSession::new().context(
             "Error creating a session. This might mean that you're trying to run niri on a TTY \
@@ -616,6 +648,12 @@ impl Tty {
 
         let input_ms = began.elapsed().as_millis() - seat_ms;
         info!("startup: seat {seat_ms} ms, input devices {input_ms} ms");
+
+        // (Waits for nothing that wouldn't be waited for now. After this, only this thread reads
+        // variables, so it may add some.)
+        if let Some(thread) = DRIVERS.lock().unwrap().take() {
+            let _ = thread.join();
+        }
 
         let api = GbmGlesBackend::with_context_priority(ContextPriority::High);
         let gpu_manager = GpuManager::new(api).context("error creating the GPU manager")?;

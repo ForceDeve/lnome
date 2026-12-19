@@ -253,6 +253,7 @@ static struct {
 	MediaInfo media;  // of `uri`
 	char *media_uri;  // the uri `media` belongs to
 	Video *video;
+	gboolean save_first; // the next decoded frame is the first one: keep it (first_save)
 	Bake *bake;
 	GstSample *last;  // the frame being shown (Normal / Dithered; ASCII: its source)
 	uint32_t *keys;   // ASCII: the frame being shown, one key per character (keys_w × keys_h)
@@ -322,6 +323,7 @@ static int fps_now(int fallback) {
 static void schedule_reload(void);
 static gboolean trim_later(gpointer data);
 static void learn_palette(GstSample *s);
+static void first_save(GstSample *s);
 
 // ---- buffers --------------------------------------------------------------------------------
 
@@ -1354,6 +1356,11 @@ static gboolean on_tick(gpointer _) {
 			if (caps && gst_video_info_from_caps(&vi, caps) && GST_VIDEO_INFO_WIDTH(&vi) == W.frame_w &&
 			    GST_VIDEO_INFO_HEIGHT(&vi) == W.frame_h) {
 				show_sample(s);
+				if (W.save_first) {
+					W.save_first = FALSE;
+					draw_dirty();
+					first_save(s);
+				}
 				if (loop_capture(s)) {
 					// The cache runs its own timer from here (this tick's source goes away
 					// by returning REMOVE; loop_tick sets the next one).
@@ -1368,7 +1375,7 @@ static gboolean on_tick(gpointer _) {
 	draw_dirty();
 
 	// A still picture is on every screen: drop the decoder and the frame (nothing to redo).
-	if (W.video && video_done(W.video) && (W.last || W.keys) && all_drawn()) {
+	if ((W.video ? video_done(W.video) : W.media.image) && (W.last || W.keys) && all_drawn()) {
 		video_free(W.video);
 		W.video = NULL;
 		g_clear_pointer(&W.last, gst_sample_unref);
@@ -1403,7 +1410,7 @@ static char *bake_dir(void) {
 }
 
 // Keep the newest few pre-rendered files.
-static void bake_prune(void) {
+static void prune(const char *suffix) {
 	g_autofree char *dir = bake_dir();
 	GDir *d = g_dir_open(dir, 0, NULL);
 	if (!d)
@@ -1411,7 +1418,7 @@ static void bake_prune(void) {
 	GPtrArray *files = g_ptr_array_new_with_free_func(g_free);
 	const char *n;
 	while ((n = g_dir_read_name(d)))
-		if (g_str_has_suffix(n, ".webm"))
+		if (g_str_has_suffix(n, suffix))
 			g_ptr_array_add(files, g_build_filename(dir, n, NULL));
 	g_dir_close(d);
 	while (files->len > 6) {
@@ -1426,6 +1433,11 @@ static void bake_prune(void) {
 		g_ptr_array_remove_index(files, oldest);
 	}
 	g_ptr_array_free(files, TRUE);
+}
+
+static void bake_prune(void) {
+	prune(".webm");
+	prune(".first");
 }
 
 // What a file is (size, still or not), remembered so a restart doesn't have to open the big
@@ -1906,8 +1918,66 @@ static void start_generated(Output *p) {
 	draw_dirty();
 }
 
+// ---- the first picture ------------------------------------------------------------------------
+//
+// Decoding a large picture (or starting a video) takes 0.1 s and more, and at login the desktop
+// waits for it. So the first frame is kept on disk as it's drawn, at the size it's decoded to.
+
+static char *first_path(void) {
+	g_autofree char *mk = W.uri ? media_key(W.uri) : NULL;
+	if (!mk)
+		return NULL;
+	g_autofree char *dir = bake_dir();
+	g_autofree char *name = g_strdup_printf("%s-%dx%d.first", mk, W.frame_w, W.frame_h);
+	return g_build_filename(dir, name, NULL);
+}
+
+static GstSample *bgrx_sample(void *px, gsize len) {
+	GstCaps *caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "BGRx", "width", G_TYPE_INT, W.frame_w,
+		"height", G_TYPE_INT, W.frame_h, "framerate", GST_TYPE_FRACTION, 0, 1, NULL);
+	GstBuffer *b = gst_buffer_new_wrapped(px, len);
+	GstSample *s = gst_sample_new(b, caps, NULL, NULL);
+	gst_buffer_unref(b);
+	gst_caps_unref(caps);
+	return s;
+}
+
+static GstSample *first_load(void) {
+	g_autofree char *path = first_path();
+	char *px = NULL;
+	gsize len = 0;
+	if (!path || !g_file_get_contents(path, &px, &len, NULL))
+		return NULL;
+	if (len != (gsize)W.frame_w * W.frame_h * 4) {
+		g_free(px);
+		return NULL;
+	}
+	g_utime(path, NULL); // most recently used
+	return bgrx_sample(px, len);
+}
+
+static void first_save(GstSample *s) {
+	GstVideoInfo vi;
+	GstBuffer *gb = gst_sample_get_buffer(s);
+	GstMapInfo map;
+	g_autofree char *path = first_path(), *dir = bake_dir();
+	if (!path || !gb || !gst_video_info_from_caps(&vi, gst_sample_get_caps(s)) || g_mkdir_with_parents(dir, 0700) != 0 ||
+	    !gst_buffer_map(gb, &map, GST_MAP_READ))
+		return;
+	int w = GST_VIDEO_INFO_WIDTH(&vi), h = GST_VIDEO_INFO_HEIGHT(&vi), stride = GST_VIDEO_INFO_PLANE_STRIDE(&vi, 0);
+	if (w == W.frame_w && h == W.frame_h && (gsize)stride * (h - 1) + (gsize)w * 4 <= map.size) {
+		g_autofree char *px = g_malloc((gsize)w * h * 4);
+		for (int y = 0; y < h; y++)
+			memcpy(px + (gsize)y * w * 4, map.data + (gsize)y * stride, (gsize)w * 4);
+		g_file_set_contents_full(path, px, (gssize)w * h * 4, G_FILE_SET_CONTENTS_CONSISTENT, 0600, NULL);
+		bake_prune();
+	}
+	gst_buffer_unmap(gb, &map);
+}
+
 static gboolean reload(gpointer _) {
 	W.reload_idle = 0;
+	W.save_first = FALSE;
 	stop_playback();
 	if (W.cfg.generated) {
 		g_clear_pointer(&W.uri, g_free);
@@ -1964,9 +2034,8 @@ static gboolean reload(gpointer _) {
 		}
 	}
 	setup_palette();
-	if (!W.uri || W.on_battery) {
-		if (!W.uri)
-			draw_dirty();
+	if (!W.uri) {
+		draw_dirty();
 		return G_SOURCE_REMOVE;
 	}
 
@@ -2018,6 +2087,29 @@ static gboolean reload(gpointer _) {
 		g_printerr("lnome-wallpaper: screen %dx%d (logical %dx%d), %s %dx%d -> frames %dx%d (%s)%s\n", pw, ph,
 			p->log_w, p->log_h, W.media.image ? "image" : "video", W.media.w, W.media.h, W.frame_w, W.frame_h, play == W.uri ? "original" : "pre-rendered",
 			W.bake ? ", pre-rendering in the background" : "");
+
+	// The kept first frame right away. That's all there is to a picture; a video starts behind it.
+	static gboolean any; // has something been shown since the start?
+	GstSample *first = W.media.image || !W.hist ? first_load() : NULL;
+	if (!first && W.on_battery && !any && !W.media.image) {
+		uint32_t *px = video_still(W.uri, W.frame_w, W.frame_h, 0, 0, W.frame_w, W.frame_h);
+		first = px ? bgrx_sample(px, (gsize)W.frame_w * W.frame_h * 4) : NULL;
+	}
+	gboolean kept = first != NULL;
+	if (kept && (!any || W.media.image)) {
+		show_sample(first);
+		draw_dirty();
+	} else if (kept) {
+		gst_sample_unref(first);
+	}
+	any = TRUE;
+	if (W.on_battery && !W.media.image)
+		return G_SOURCE_REMOVE; // the last picture stays
+	if (kept && W.media.image) {
+		W.tick = g_timeout_add(16, on_tick, NULL); // until it's on every screen
+		return G_SOURCE_REMOVE;
+	}
+	W.save_first = !kept;
 
 	W.video = video_new(play, W.frame_w, W.frame_h, W.media.image ? 0 : W.cfg.fps > 0 ? fps_now(0) : W.slow ? SAVER_FPS : 0);
 	// Probing (and any previous pipeline) used big decoder buffers; glibc keeps freed memory, so
@@ -2412,6 +2504,16 @@ int main(int argc, char **argv) {
 		g_signal_connect(W.gnome_bg, "changed", G_CALLBACK(on_gnome_bg), NULL);
 	}
 
+	// At login niri answers only once the graphics card is set up: until then, what doesn't need it.
+	profiles = g_dbus_proxy_new_for_bus_sync(G_BUS_TYPE_SYSTEM, G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START, NULL,
+		"net.hadess.PowerProfiles", "/net/hadess/PowerProfiles", "net.hadess.PowerProfiles", NULL, NULL);
+	if (profiles)
+		g_signal_connect_swapped(profiles, "g-properties-changed", G_CALLBACK(on_power_tick), NULL);
+	W.on_battery = paused_for_power();
+	W.slow = W.cfg.slow_in_saver && in_saver();
+	if (W.cfg.style == STYLE_ASCII && !W.cfg.generated)
+		ascii_free(ascii_new(16, W.cfg.charset)); // looks through the fonts
+
 	struct wl_registry *reg = wl_display_get_registry(W.dpy);
 	wl_registry_add_listener(reg, &registry_listener, NULL);
 	wl_display_roundtrip(W.dpy);
@@ -2437,12 +2539,6 @@ int main(int argc, char **argv) {
 	if (mon)
 		g_signal_connect(mon, "changed", G_CALLBACK(on_ini_changed), NULL);
 
-	profiles = g_dbus_proxy_new_for_bus_sync(G_BUS_TYPE_SYSTEM, G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START, NULL,
-		"net.hadess.PowerProfiles", "/net/hadess/PowerProfiles", "net.hadess.PowerProfiles", NULL, NULL);
-	if (profiles)
-		g_signal_connect_swapped(profiles, "g-properties-changed", G_CALLBACK(on_power_tick), NULL);
-	W.on_battery = paused_for_power();
-	W.slow = W.cfg.slow_in_saver && in_saver();
 	g_timeout_add_seconds(10, on_power_tick, NULL);
 	if (W.debug)
 		W.stats_id = g_timeout_add_seconds(1, on_stats, NULL);

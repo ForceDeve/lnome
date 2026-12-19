@@ -28,6 +28,7 @@ use smithay::utils::Scale;
 use crate::backend::Backend;
 use crate::niri::State;
 use crate::render_helpers::{render_to_vec, RenderCtx, RenderTarget};
+use crate::utils::get_monotonic_time;
 
 /// For the login screen's niri: the file in which `lnome-shell --greet` says who logged in and
 /// under which name the picture is to be handed over ("NAME UID").
@@ -44,6 +45,10 @@ pub struct Picture {
 
 pub struct Handover {
     pub pictures: Vec<Picture>,
+    /// When Enter was pressed on the login screen: ms of the monotonic clock.
+    pub entered: Option<i64>,
+    /// And when this niri got here, by the same clock.
+    pub taken: i64,
     /// Open for as long as the old picture is needed on the display.
     _stream: UnixStream,
 }
@@ -53,7 +58,9 @@ pub fn take() -> Option<Handover> {
     let name = std::env::var(NAME_ENV).ok()?;
     std::env::remove_var(NAME_ENV);
     match receive(&name) {
-        Ok(handover) => {
+        Ok(mut handover) => {
+            // The name ends with it.
+            handover.entered = name.rsplit('-').next().and_then(|t| t.parse().ok());
             info!(
                 "got {} picture(s) from the login screen",
                 handover.pictures.len()
@@ -102,6 +109,8 @@ fn receive(name: &str) -> anyhow::Result<Handover> {
 
     Ok(Handover {
         pictures,
+        entered: None,
+        taken: get_monotonic_time().as_millis() as i64,
         _stream: stream,
     })
 }

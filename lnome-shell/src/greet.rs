@@ -65,6 +65,8 @@ const MAX_PASSWORD: usize = 1024;
 const FADE: Duration = Duration::from_millis(280);
 /// Logged in: how long the clock and the password field take to fade away.
 const LEAVE: Duration = Duration::from_millis(120);
+/// How long the fade waits for the answer to the password before everything is shown again.
+const PATIENCE: Duration = Duration::from_millis(700);
 /// Where to tell niri about the handover.
 const HANDOVER_FILE: &str = "LNOME_HANDOVER_FILE";
 const BTN_LEFT: u32 = 0x110;
@@ -142,10 +144,16 @@ struct Leaving {
 }
 
 /// A name nobody can guess, so that nobody else can be there first.
-fn handover_name() -> Option<String> {
+/// It ends with when Enter was pressed (ms of the monotonic clock), for niri's log.
+fn handover_name(entered: Option<Instant>) -> Option<String> {
     let mut b = [0u8; 16];
     fs::File::open("/dev/urandom").ok()?.read_exact(&mut b).ok()?;
-    Some(b.iter().fold(String::from("lnome-login-"), |s, b| s + &format!("{b:02x}")))
+    let name = b.iter().fold(String::from("lnome-login-"), |s, b| s + &format!("{b:02x}"));
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: a plain call that fills in `t`.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+    let ago = entered.map_or(0, |e| e.elapsed().as_millis() as i64);
+    Some(format!("{name}-{}", t.tv_sec * 1000 + t.tv_nsec / 1_000_000 - ago))
 }
 
 /// Programs' own files that every lnome session needs (written by scripts/install-greeter.sh, as
@@ -215,6 +223,10 @@ struct Greeter {
     round: HashMap<(usize, u32), Option<Pixmap>>,
     /// Logged in, and handing the display over to the desktop.
     leaving: Option<Leaving>,
+    /// When Enter was pressed, while the answer is checked.
+    entered: Option<Instant>,
+    /// The answer takes long: everything is shown again.
+    back: bool,
     exit: bool,
 }
 
@@ -293,6 +305,8 @@ pub fn run() -> anyhow::Result<()> {
         icons: IconCache::new(),
         round: HashMap::new(),
         leaving: None,
+        entered: None,
+        back: false,
         exit: false,
     };
     preload();
@@ -320,7 +334,8 @@ pub fn run() -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     while !g.exit {
-        event_loop.dispatch(Duration::from_millis(if g.leaving.is_some() { 20 } else { 500 }), &mut g)?;
+        event_loop.dispatch(Duration::from_millis(if g.leaving.is_some() || g.entered.is_some() { 20 } else { 500 }), &mut g)?;
+        g.take_long();
         g.leave();
         if let Status::Failed(at) = g.status {
             if at.elapsed() > Duration::from_secs(6) {
@@ -443,6 +458,7 @@ impl Greeter {
             Event::Prompt { text, secret } => {
                 wipe(&mut self.input);
                 self.status = Status::Idle;
+                self.entered = None;
                 let label = text.trim_end_matches([':', ' ']).to_owned();
                 self.prompt = Some((if label.is_empty() { "Password".into() } else { label }, secret));
             }
@@ -452,6 +468,7 @@ impl Greeter {
                 wipe(&mut self.input);
                 self.prompt = None;
                 self.leaving = None;
+                self.entered = None;
                 self.message = if text.is_empty() { "Wrong password. Try again.".into() } else { text };
                 self.status = Status::Failed(Instant::now());
             }
@@ -471,9 +488,11 @@ impl Greeter {
                 }
                 // Only lnome knows how to take over the picture.
                 if s.wayland && s.desktops.split([':', ';']).any(|d| d == "lnome") && std::env::var_os(HANDOVER_FILE).is_some() {
-                    if let Some(name) = handover_name() {
+                    if let Some(name) = handover_name(self.entered) {
                         env.push(format!("LNOME_HANDOVER={name}"));
-                        self.leaving = Some(Leaving { since: Instant::now(), name, launched: false, told: false });
+                        // Fading since Enter, unless that took so long that everything came back.
+                        let since = self.entered.filter(|_| !self.back).unwrap_or_else(Instant::now);
+                        self.leaving = Some(Leaving { since, name, launched: false, told: false });
                     }
                 }
                 let cmd = vec![login, kind.into(), s.file.to_string_lossy().into_owned()];
@@ -577,9 +596,32 @@ impl Greeter {
         };
         self.message.clear();
         self.status = Status::Checking;
+        self.entered = Some(Instant::now());
+        self.back = false;
         if self.ask.send(ask).is_err() {
             self.message = "The login service stopped".into();
             self.status = Status::Failed(Instant::now());
+            self.entered = None;
+        }
+    }
+
+    /// No answer yet: shows the name and "Checking…" again.
+    fn take_long(&mut self) {
+        if !self.back && self.leaving.is_none() && self.entered.is_some_and(|e| e.elapsed() > PATIENCE) {
+            self.back = true;
+            self.redraw_all();
+        }
+    }
+
+    /// How far everything but the wallpaper has faded away (0 to 1). It starts with Enter, not
+    /// only once the password is known to be right, so that something happens at once.
+    fn gone(&self) -> f32 {
+        let since = |t: Instant| (t.elapsed().as_secs_f32() / LEAVE.as_secs_f32()).min(1.);
+        match (&self.leaving, self.entered) {
+            (Some(l), _) => since(l.since),
+            (None, Some(e)) if !self.back => since(e),
+            (None, Some(e)) => 1. - since(e + PATIENCE),
+            (None, None) => 0.,
         }
     }
 
@@ -795,7 +837,7 @@ impl Greeter {
         }
 
         // Leaving: the rest fades away, down to the wallpaper alone.
-        let gone = self.leaving.as_ref().map_or(0., |l| l.since.elapsed().as_secs_f32() / LEAVE.as_secs_f32());
+        let gone = self.gone();
         let bare = (gone > 0.).then(|| pm.clone());
         if gone > 0. && gone < 1. {
             fading = true;

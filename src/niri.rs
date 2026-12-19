@@ -233,7 +233,7 @@ pub struct Niri {
     /// come up; then the desktop fades in whole (`lift_curtain`).
     pub startup_curtain: Option<std::time::Instant>,
     /// lnome: what waits for the desktop to be up, so as not to slow it down.
-    pub after_curtain: Vec<Box<dyn FnOnce()>>,
+    pub after_curtain: Vec<Box<dyn FnOnce(&mut State)>>,
     /// lnome: the login screen's picture, until the desktop is up.
     pub handover: Option<crate::handover::Handover>,
 
@@ -780,11 +780,11 @@ impl State {
             return;
         }
         if !anyway {
-            // Up: a moment more, for their first frames (the black hole is drawn by niri).
+            // Up: a frame more, for what niri draws itself (the black hole).
             static SOON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !SOON.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 let _ = self.niri.event_loop.insert_source(
-                    calloop::timer::Timer::from_duration(std::time::Duration::from_millis(50)),
+                    calloop::timer::Timer::from_duration(std::time::Duration::from_millis(10)),
                     |_, _, state| {
                         state.lift_curtain(true);
                         calloop::timer::TimeoutAction::Drop
@@ -794,6 +794,16 @@ impl State {
             return;
         }
         info!("desktop up: fading in");
+        if let Some(handover) = &self.niri.handover {
+            if let Some(entered) = handover.entered {
+                let now = crate::utils::get_monotonic_time().as_millis() as i64;
+                info!(
+                    "startup: {} ms after Enter on the login screen, {} of them before niri",
+                    now - entered,
+                    handover.taken - entered
+                );
+            }
+        }
         // The dark screen as it is now, fading into the desktop.
         self.backend.with_primary_renderer(|renderer| {
             self.niri.do_screen_transition(renderer, Some(0));
@@ -816,8 +826,19 @@ impl State {
                 },
             );
         }
-        for then in std::mem::take(&mut self.niri.after_curtain) {
-            then();
+        // Everything else once the fade is over, so that it runs smoothly.
+        let then = std::mem::take(&mut self.niri.after_curtain);
+        if !then.is_empty() {
+            let mut then = Some(then);
+            let _ = self.niri.event_loop.insert_source(
+                calloop::timer::Timer::from_duration(std::time::Duration::from_millis(320)),
+                move |_, _, state| {
+                    for then in then.take().into_iter().flatten() {
+                        then(state);
+                    }
+                    calloop::timer::TimeoutAction::Drop
+                },
+            );
         }
     }
 
