@@ -102,7 +102,11 @@ void access_start(void); // at login
 void mouse_extras(GtkWidget *column);
 
 // pages.c: packages' pages (page.h), for as long as they're installed. `changed`: they just did.
-void pages_into(GtkStack *stack, void (*changed)(void));
+void pages_watch(void (*changed)(void));
+void pages_into(GtkStack *stack); // there's a window now
+// main.c: a page that is made the first time it's shown; returns its place in the stack.
+GtkWidget *page_later(GtkWidget *(*make)(void), const char *name, const char *title);
+void pages_make_all(void); // for the search
 
 // sidebar.c: the list of pages, grouped, with a search box over it.
 typedef struct {

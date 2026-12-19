@@ -9,6 +9,8 @@
 typedef struct {
 	GtkWidget *row;
 	char *title, *subtitle;
+	guint nth;       // which one it is
+	GtkWidget *page; // while searching
 } Entry;
 
 static GPtrArray *entries; // Entry*, every make_row row; they live as long as the app
@@ -38,6 +40,8 @@ void sidebar_index_row(GtkWidget *row, const char *title, const char *subtitle) 
 	if (!entries)
 		entries = g_ptr_array_new();
 	Entry *e = g_new0(Entry, 1);
+	static guint n;
+	e->nth = n++;
 	e->row = row;
 	e->title = g_strdup(title);
 	e->subtitle = g_strdup(subtitle);
@@ -154,6 +158,16 @@ static void add_result(GtkWidget *page, GtkWidget *row, const char *title, const
 	gtk_list_box_append(GTK_LIST_BOX(sb.results), r);
 }
 
+static int by_page(gconstpointer a, gconstpointer b, gpointer _) {
+	const Entry *x = *(Entry *const *)a, *y = *(Entry *const *)b;
+	if (x->page == y->page)
+		return x->nth < y->nth ? -1 : 1;
+	for (GtkWidget *w = x->page; w; w = gtk_widget_get_next_sibling(w))
+		if (w == y->page)
+			return -1;
+	return 1;
+}
+
 static void on_search(GtkSearchEntry *entry, gpointer _) {
 	GtkWidget *old;
 	while ((old = gtk_widget_get_first_child(sb.results)))
@@ -165,6 +179,7 @@ static void on_search(GtkSearchEntry *entry, gpointer _) {
 		gtk_stack_set_visible_child_name(GTK_STACK(sb.lists), "pages");
 		return;
 	}
+	pages_make_all(); // it looks through their rows
 	g_auto(GStrv) words = g_strsplit_set(query, " ", -1);
 
 	int n = 0;
@@ -180,12 +195,18 @@ static void on_search(GtkSearchEntry *entry, gpointer _) {
 		if (has_words(words, text) && n++ < MAX_RESULTS)
 			add_result(page, NULL, page_title(page), NULL);
 	}
+	// In the order of the pages, whichever was made first.
+	g_autoptr(GPtrArray) found = g_ptr_array_new();
+	for (guint i = 0; entries && i < entries->len; i++) {
+		Entry *e = g_ptr_array_index(entries, i);
+		if ((e->page = page_of(e->row)))
+			g_ptr_array_add(found, e);
+	}
+	g_ptr_array_sort_with_data(found, by_page, NULL);
 	for (int pass = 0; pass < 2; pass++)
-		for (guint i = 0; entries && i < entries->len && n < MAX_RESULTS; i++) {
-			Entry *e = g_ptr_array_index(entries, i);
-			GtkWidget *page = page_of(e->row);
-			if (!page)
-				continue;
+		for (guint i = 0; i < found->len && n < MAX_RESULTS; i++) {
+			Entry *e = g_ptr_array_index(found, i);
+			GtkWidget *page = e->page;
 			const char *section = section_of(e->row);
 			gboolean by_title = has_words(words, e->title);
 			if (by_title != (pass == 0))

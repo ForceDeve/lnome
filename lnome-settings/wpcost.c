@@ -320,7 +320,7 @@ static struct {
 	// Measure: 0 = not measuring, 1 = as it is, 2 = held, settling, 3 = held
 	int phase;
 	Sample a, b;
-	guint sampler;
+	guint sampler, timer;
 } wc;
 
 static void set_subtitle(GtkWidget *row, const char *text) {
@@ -357,7 +357,7 @@ static void show_gpus(GPtrArray *gpus) {
 }
 
 static gboolean update(gpointer _) {
-	if (!wc.wp_value || !gtk_widget_get_mapped(wc.wp_value) || wc.phase)
+	if (wc.phase)
 		return G_SOURCE_CONTINUE;
 	int wpid = find_pid("lnome-wallpaper"), npid = find_pid("niri");
 	if (wpid)
@@ -388,6 +388,15 @@ static gboolean update(gpointer _) {
 	set_subtitle(wc.bat_row, bat >= 0 ? "What the whole laptop draws now" : "Its draw shows while running on battery");
 	wc.wp_pid = wpid, wc.niri_pid = npid, wc.wp_ticks = wt, wc.niri_ticks = nt, wc.when = now;
 	return G_SOURCE_CONTINUE;
+}
+
+static void on_shown(GtkWidget *w, gpointer _) {
+	if (!wc.timer)
+		wc.timer = g_timeout_add_seconds(2, update, NULL);
+}
+
+static void on_hidden(GtkWidget *w, gpointer _) {
+	g_clear_handle_id(&wc.timer, g_source_remove);
 }
 
 // ---- Measure --------------------------------------------------------------------------------
@@ -531,5 +540,6 @@ void wallpaper_cost(GtkWidget *column) {
 	gtk_widget_set_margin_top(wc.result, 8);
 	gtk_widget_set_margin_bottom(wc.result, 8);
 	gtk_list_box_append(GTK_LIST_BOX(mlist), rrow);
-	g_timeout_add_seconds(2, update, NULL);
+	g_signal_connect(wc.wp_value, "map", G_CALLBACK(on_shown), NULL);
+	g_signal_connect(wc.wp_value, "unmap", G_CALLBACK(on_hidden), NULL);
 }

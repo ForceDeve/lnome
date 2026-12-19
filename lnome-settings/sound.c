@@ -236,6 +236,8 @@ static void vol_fill(Vol *v, const char *target, JsonObject *o) {
 
 void sound_set_loud(gboolean loud) {
 	s.loud = loud;
+	if (!s.out.scale)
+		return; // its page does it
 	s.filling = TRUE;
 	gtk_range_set_range(GTK_RANGE(s.out.scale), 0, loud ? 150 : 100);
 	gtk_scale_clear_marks(GTK_SCALE(s.out.scale));
@@ -817,6 +819,8 @@ GtkWidget *sound_page(void) {
 		s.card_heading, s.card_list};
 	for (guint i = 0; i < G_N_ELEMENTS(hide); i++)
 		gtk_widget_set_visible(hide[i], FALSE);
+	g_autofree char *loud = ui_get("sound", "loud");
+	sound_set_loud(!g_strcmp0(loud, "true"));
 	g_signal_connect(scroll, "map", G_CALLBACK(on_open), NULL);
 	g_signal_connect(scroll, "unmap", G_CALLBACK(on_close), NULL);
 	return scroll;

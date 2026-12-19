@@ -15,6 +15,7 @@
 #include <glib/gstdio.h>
 #include <stdlib.h>
 #include <errno.h>
+#include <malloc.h>
 #include <signal.h>
 #include <string.h>
 #include <unistd.h>
@@ -34,6 +35,8 @@ typedef struct {
 	GtkWidget *banner;
 	GtkWidget *banner_label;
 	GtkWidget *banner_button;
+	char *problem; // what the banner says, also while there is no window
+	gboolean problem_fix;
 	GtkWindow *window;
 	GtkStack *stack;
 	GHashTable *rows; // "group.key" -> its row
@@ -79,6 +82,13 @@ static gboolean config_includes_settings(void) {
 }
 
 static void show_banner(const char *text, gboolean offer_fix) {
+	if (text != app.problem) {
+		g_free(app.problem);
+		app.problem = g_strdup(text);
+	}
+	app.problem_fix = offer_fix;
+	if (!app.banner)
+		return;
 	gtk_label_set_text(GTK_LABEL(app.banner_label), text ? text : "");
 	gtk_widget_set_visible(app.banner_button, offer_fix);
 	gtk_revealer_set_reveal_child(GTK_REVEALER(app.banner), text != NULL);
@@ -1117,6 +1127,8 @@ static void ensure_wallpaper(void) {
 }
 
 static void update_file_label(void) {
+	if (!wp.file_label)
+		return;
 	g_autofree char *file = g_key_file_get_string(app.kf, "wallpaper", "file", NULL);
 	g_autofree char *gen = g_key_file_get_string(app.kf, "wallpaper", "generated", NULL);
 	const Option *go = settings_find("wallpaper", "generated");
@@ -1282,6 +1294,8 @@ static int by_name(gconstpointer a, gconstpointer b) {
 }
 
 static void gallery_fill(void) {
+	if (!gallery)
+		return;
 	GtkWidget *old;
 	while ((old = gtk_widget_get_first_child(gallery)))
 		gtk_flow_box_remove(GTK_FLOW_BOX(gallery), old);
@@ -1588,8 +1602,7 @@ static void show_settings(void) {
 		palette_fill(palette);
 	}
 	app.syncing = FALSE;
-	if (wp.file_label)
-		update_file_label();
+	update_file_label();
 	picker_refresh();
 	theme_to_widgets();
 	update_dependents();
@@ -1636,15 +1649,24 @@ static void title_bar_follow(const char *schema, const char *key) {
 	g_signal_connect(gs, signal, G_CALLBACK(on_title_bar_setting), NULL);
 }
 
-static void look_start(void) {
+// Also without a window. `login`: the first time.
+static void look_start(gboolean login) {
+	static gboolean started;
+	if (started)
+		return;
+	started = TRUE;
+	if (!th.iface)
+		th.iface = g_settings_new("org.gnome.desktop.interface"); // lives as long as the app
 	title_bar_follow("org.gnome.desktop.wm.preferences", "button-layout");
 	title_bar_follow("org.gnome.desktop.interface", "font-name");
 	const char *display = g_getenv("WAYLAND_DISPLAY");
 	g_autofree char *base = g_path_get_basename(display && *display ? display : "wayland-0");
 	g_autofree char *name = g_strdup_printf("lnome-night-%s", base);
 	look.path = g_build_filename(g_get_user_runtime_dir(), name, NULL);
-	sync_apps(); // at login: the files match the theme in use (they could be from before an update)
-	settings_write_kdl(app.kf, NULL);
+	if (login) { // the files match the theme in use (they could be from before an update)
+		sync_apps();
+		settings_write_kdl(app.kf, NULL);
+	}
 	g_autoptr(GFile) file = g_file_new_for_path(look.path);
 	look.monitor = g_file_monitor_file(file, G_FILE_MONITOR_WATCH_MOVES, NULL, NULL);
 	if (look.monitor)
@@ -1729,9 +1751,10 @@ static void on_text_scale(GtkSpinButton *spin, gpointer data) {
 static GtkWidget *appearance_page(void) {
 	GtkWidget *column;
 	GtkWidget *scroll = new_page(&column);
-	GSettings *iface = g_settings_new("org.gnome.desktop.interface"); // lives as long as the app
+	if (!th.iface)
+		th.iface = g_settings_new("org.gnome.desktop.interface"); // lives as long as the app
+	GSettings *iface = th.iface;
 
-	th.iface = iface;
 	look_bar(column, 0);
 	add_heading(column, "Theme");
 	GtkWidget *tlist = new_list();
@@ -1945,13 +1968,10 @@ static const SidebarPage SIDEBAR[] = { // "System/Time & Language": a group in a
 	{"System", "more", "preferences-system-symbolic", "vpn printers colour sharing"},
 };
 
-static void add_page(GtkStack *stack, GtkWidget *page, const char *name, const char *title) {
-	gtk_stack_add_titled(stack, page, name, title);
-}
-
-// --service: started at login, keeps the (hidden, already realized) window, so opening lnome
-// Settings later is only a D-Bus activate + map instead of a cold GTK start.
-static gboolean service_mode;
+// --service: started at login, without a window: GTK and the theme are ready, so opening lnome
+// Settings is one page to make instead of a cold start. Closed, the window is kept for a while, to come
+// back at once; then the service starts itself anew, without one (rest_now).
+static gboolean service_mode, again; // again: not at login, but after a rest
 static gint64 t0;
 
 // LNOME_SETTINGS_TRACE=1: startup timings on stderr.
@@ -1961,12 +1981,84 @@ static void trace(const char *what) {
 			(long long)(g_get_real_time() / 1000), what);
 }
 
+// ---- pages made when they're needed ---------------------------------------------------------
+// Each is an empty box in the stack until it's first shown. The rest are made one at a time once the
+// window is there, or all at once when something is searched for.
+
+typedef struct {
+	GtkWidget *box;
+	GtkWidget *(*make)(void);
+	const char *group; // or: the page of these options
+} Later;
+
+static GArray *later; // Later
+
+static void fill_page(guint i) {
+	Later l = g_array_index(later, Later, i);
+	g_array_remove_index(later, i);
+	GtkWidget *page = l.make ? l.make() : options_page(l.group);
+	gtk_widget_set_hexpand(page, TRUE);
+	gtk_widget_set_vexpand(page, TRUE);
+	gtk_box_append(GTK_BOX(l.box), page);
+}
+
+static void on_page_shown(GtkStack *stack, GParamSpec *ps, gpointer _) {
+	GtkWidget *shown = gtk_stack_get_visible_child(stack);
+	for (guint i = 0; i < later->len; i++)
+		if (g_array_index(later, Later, i).box == shown) {
+			fill_page(i);
+			update_dependents();
+			return;
+		}
+}
+
+void pages_make_all(void) {
+	if (!later || !later->len)
+		return;
+	while (later->len)
+		fill_page(0);
+	update_dependents();
+}
+
+static gboolean fill_next(gpointer _) {
+	// A few at once: after each time the window lays itself out again.
+	gint64 from = g_get_monotonic_time();
+	while (later->len && g_get_monotonic_time() - from < 12000)
+		fill_page(0);
+	if (later->len)
+		return G_SOURCE_CONTINUE;
+	update_dependents();
+	trace("every page built");
+	return G_SOURCE_REMOVE;
+}
+
+static gboolean fill_rest(gpointer _) {
+	g_idle_add_full(G_PRIORITY_LOW, fill_next, NULL, NULL);
+	return G_SOURCE_REMOVE;
+}
+
+static GtkWidget *add_later(GtkWidget *(*make)(void), const char *group, const char *name, const char *title) {
+	if (!later)
+		later = g_array_new(FALSE, FALSE, sizeof(Later));
+	Later l = {gtk_box_new(GTK_ORIENTATION_VERTICAL, 0), make, group};
+	g_array_append_val(later, l);
+	gtk_stack_add_titled(app.stack, l.box, name, title);
+	return l.box;
+}
+
+GtkWidget *page_later(GtkWidget *(*make)(void), const char *name, const char *title) {
+	return add_later(make, NULL, name, title);
+}
+
+static guint rest_id; // closed: waiting for rest_now
+
 static void on_painted(GdkFrameClock *clock, gpointer _) {
 	trace("frame painted");
 	g_signal_handlers_disconnect_by_func(clock, on_painted, NULL);
 }
 
 static void on_map(GtkWidget *w, gpointer _) {
+	g_clear_handle_id(&rest_id, g_source_remove);
 	trace("window mapped");
 	GdkFrameClock *clock = gtk_widget_get_frame_clock(w);
 	if (clock && g_getenv("LNOME_SETTINGS_TRACE"))
@@ -1980,14 +2072,23 @@ static void packages_changed(void) {
 
 static void new_window(GtkApplication *gapp);
 
-static void build_window(GtkApplication *gapp) {
-	trace("building window");
+static void load_style(void) {
+	static gboolean loaded;
+	if (loaded)
+		return;
+	loaded = TRUE;
 	GtkCssProvider *css = gtk_css_provider_new();
 	gtk_css_provider_load_from_data(css, CSS, -1);
 	gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css),
 		LNOME_CSS_PRIORITY + 1);
 	g_object_unref(css);
 	apply_theme();
+}
+
+// `page`: the one to start on (NULL: the first).
+static void build_window(GtkApplication *gapp, const char *page) {
+	trace("building window");
+	load_style();
 
 	new_window(gapp);
 	GtkWidget *win = GTK_WIDGET(app.window);
@@ -1999,35 +2100,40 @@ static void build_window(GtkApplication *gapp) {
 	gtk_stack_set_transition_type(GTK_STACK(stack), GTK_STACK_TRANSITION_TYPE_NONE);
 	gtk_widget_set_hexpand(stack, TRUE);
 
-	add_page(GTK_STACK(stack), appearance_page(), "appearance", "Appearance");
-	add_page(GTK_STACK(stack), wallpaper_page(), "wallpaper", "Wallpaper");
+	page_later(appearance_page, "appearance", "Appearance");
+	page_later(wallpaper_page, "wallpaper", "Wallpaper");
 	for (size_t i = 0; i < N_PAGES; i++)
-		add_page(GTK_STACK(stack), options_page(PAGES[i].group), PAGES[i].group, PAGES[i].title);
-	add_page(GTK_STACK(stack), widgets_page(), "widgets", "Widgets");
-	add_page(GTK_STACK(stack), wifi_page(), "wifi", "Wi-Fi");
-	add_page(GTK_STACK(stack), bluetooth_page(), "bluetooth", "Bluetooth");
-	add_page(GTK_STACK(stack), sound_page(), "sound", "Sound");
-	sound_set_loud(settings_get_bool(app.kf, "sound", "loud"));
-	add_page(GTK_STACK(stack), keyboard_page(), "keyboard", "Keyboard");
-	add_page(GTK_STACK(stack), displays_page(), "displays", "Displays");
-	add_page(GTK_STACK(stack), power_page(), "power", "Power");
-	add_page(GTK_STACK(stack), apps_page(), "apps", "Apps");
-	add_page(GTK_STACK(stack), default_apps_page(), "default-apps", "Default Apps");
-	add_page(GTK_STACK(stack), startup_page(), "startup", "Startup Apps");
-	add_page(GTK_STACK(stack), notifications_page(), "notifications", "Notifications");
-	add_page(GTK_STACK(stack), shortcuts_page(), "shortcuts", "Keyboard Shortcuts");
-	add_page(GTK_STACK(stack), network_page(), "network", "Network");
-	add_page(GTK_STACK(stack), privacy_page(), "privacy", "Privacy");
-	add_page(GTK_STACK(stack), access_page(), "accessibility", "Accessibility");
-	add_page(GTK_STACK(stack), users_page(), "users", "Users");
-	add_page(GTK_STACK(stack), region_page(), "region", "Region & Language");
-	add_page(GTK_STACK(stack), datetime_page(), "datetime", "Date & Time");
-	add_page(GTK_STACK(stack), about_page(), "about", "About");
-	add_page(GTK_STACK(stack), more_page(), "more", "More Settings");
-	update_dependents();
+		add_later(NULL, PAGES[i].group, PAGES[i].group, PAGES[i].title);
+	page_later(widgets_page, "widgets", "Widgets");
+	page_later(wifi_page, "wifi", "Wi-Fi");
+	page_later(bluetooth_page, "bluetooth", "Bluetooth");
+	page_later(sound_page, "sound", "Sound");
+	page_later(keyboard_page, "keyboard", "Keyboard");
+	page_later(displays_page, "displays", "Displays");
+	page_later(power_page, "power", "Power");
+	page_later(apps_page, "apps", "Apps");
+	page_later(default_apps_page, "default-apps", "Default Apps");
+	page_later(startup_page, "startup", "Startup Apps");
+	page_later(notifications_page, "notifications", "Notifications");
+	page_later(shortcuts_page, "shortcuts", "Keyboard Shortcuts");
+	page_later(network_page, "network", "Network");
+	page_later(privacy_page, "privacy", "Privacy");
+	page_later(access_page, "accessibility", "Accessibility");
+	page_later(users_page, "users", "Users");
+	page_later(region_page, "region", "Region & Language");
+	page_later(datetime_page, "datetime", "Date & Time");
+	page_later(about_page, "about", "About");
+	page_later(more_page, "more", "More Settings");
+	if (page)
+		show_page(page); // now, so only that one is made
 
 	GtkWidget *sidebar = sidebar_new(GTK_WINDOW(win), GTK_STACK(stack), SIDEBAR, G_N_ELEMENTS(SIDEBAR));
-	pages_into(GTK_STACK(stack), packages_changed);
+	pages_into(GTK_STACK(stack));
+	if (page)
+		show_page(page); // a package's
+	on_page_shown(GTK_STACK(stack), NULL, NULL);
+	g_signal_connect(stack, "notify::visible-child", G_CALLBACK(on_page_shown), NULL);
+	g_timeout_add(700, fill_rest, NULL);
 
 	// Banner for problems (generated settings rejected, include missing).
 	app.banner = gtk_revealer_new();
@@ -2054,17 +2160,47 @@ static void build_window(GtkApplication *gapp) {
 	gtk_box_append(GTK_BOX(body), right);
 	gtk_window_set_child(GTK_WINDOW(win), body);
 
-	const char *page = g_getenv("LNOME_SETTINGS_PAGE"); // tests / deep links
-	if (page && gtk_stack_get_child_by_name(GTK_STACK(stack), page))
-		gtk_stack_set_visible_child_name(GTK_STACK(stack), page);
-
-	check_include();
+	if (app.problem) // from before there was a window
+		show_banner(app.problem, app.problem_fix);
+	else
+		check_include();
 	trace("window built");
-	if (service_mode)
-		gtk_widget_realize(win);
 }
 
 static GtkWidget *kept; // what was in the window, while it's closed (--service)
+
+#define REST_SECS 300
+// Closed for a while: the service starts anew, in the same process, which is the one sure way to get all
+// of the window's memory back.
+static gboolean rest_now(gpointer _) {
+	rest_id = 0;
+	GListModel *windows = gtk_window_get_toplevels();
+	for (guint i = 0; i < g_list_model_get_n_items(windows); i++) {
+		g_autoptr(GtkWidget) w = g_list_model_get_item(windows, i);
+		if (gtk_widget_get_visible(w))
+			return G_SOURCE_REMOVE; // closing it starts the wait again
+	}
+	if (app.save_id || tried.running || th.fhi_id) {
+		rest_id = g_timeout_add_seconds(5, rest_now, NULL);
+		return G_SOURCE_REMOVE;
+	}
+	g_autofree char *exe = g_file_read_link("/proc/self/exe", NULL);
+	if (exe && g_str_has_suffix(exe, " (deleted)")) // updated since: the new one
+		exe[strlen(exe) - strlen(" (deleted)")] = '\0';
+	if (exe && g_file_test(exe, G_FILE_TEST_IS_EXECUTABLE)) {
+		trace("starting anew");
+		execl(exe, "lnome-settings", "--service", "--again", NULL);
+	}
+	return G_SOURCE_REMOVE; // it can't: everything stays as it is
+}
+
+static void on_unmap(GtkWidget *w, gpointer _) {
+	if (!service_mode)
+		return;
+	const char *secs = g_getenv("LNOME_SETTINGS_REST"); // tests
+	g_clear_handle_id(&rest_id, g_source_remove);
+	rest_id = g_timeout_add_seconds(secs ? (guint)atoi(secs) : REST_SECS, rest_now, NULL);
+}
 
 // Closed, in the service: the window goes, what's in it stays for the next one. (A hidden window
 // drawn by the GPU doesn't come back reliably; one made anew does, about as fast.)
@@ -2086,6 +2222,7 @@ static void new_window(GtkApplication *gapp) {
 	gtk_window_set_default_size(GTK_WINDOW(win), 940, 680);
 	gtk_window_set_icon_name(GTK_WINDOW(win), "preferences-system");
 	g_signal_connect(win, "map", G_CALLBACK(on_map), NULL);
+	g_signal_connect(win, "unmap", G_CALLBACK(on_unmap), NULL);
 	// Closed in the service: hidden, ready to come back at once. Drawn by the GPU it's made anew
 	// instead (on_close).
 	if (service_mode && !g_strcmp0(g_getenv("GSK_RENDERER"), "gl"))
@@ -2100,27 +2237,29 @@ static void new_window(GtkApplication *gapp) {
 }
 
 // The window, made if it isn't there.
-static void ensure_window(GtkApplication *gapp) {
+static void ensure_window(GtkApplication *gapp, const char *page) {
 	if (app.window)
 		return;
 	if (kept) {
 		new_window(gapp);
 		return;
 	}
-	build_window(gapp);
-	look_start();
+	build_window(gapp, page);
+	look_start(TRUE);
 }
 
 static void activate(GtkApplication *gapp, gpointer _) {
+	if (service_mode)
+		t0 = g_get_monotonic_time();
 	trace("activate");
-	ensure_window(gapp);
+	ensure_window(gapp, g_getenv("LNOME_SETTINGS_PAGE")); // tests
 	gtk_window_present(app.window);
 }
 
 static void on_page(GSimpleAction *a, GVariant *page, gpointer gapp) {
-	ensure_window(gapp);
-	if (gtk_stack_get_child_by_name(app.stack, g_variant_get_string(page, NULL)))
-		gtk_stack_set_visible_child_name(app.stack, g_variant_get_string(page, NULL));
+	const char *name = g_variant_get_string(page, NULL);
+	ensure_window(gapp, name);
+	show_page(name);
 	gtk_window_present(app.window);
 }
 
@@ -2160,11 +2299,14 @@ static void startup(GtkApplication *gapp, gpointer _) {
 		{.name = "set", .activate = on_set, .parameter_type = "s"},
 		{.name = "wallpaper", .activate = on_wallpaper, .parameter_type = "s"}};
 	g_action_map_add_action_entries(G_ACTION_MAP(gapp), actions, G_N_ELEMENTS(actions), gapp);
+	pages_watch(packages_changed);
 	if (service_mode) {
 		g_application_hold(G_APPLICATION(gapp));
-		build_window(gapp);
-		look_start();
-		access_start();
+		load_style();
+		look_start(!again);
+		if (!again)
+			access_start();
+		malloc_trim(0);
 	}
 }
 
@@ -2224,6 +2366,7 @@ int main(int argc, char **argv) {
 	GApplicationFlags flags = G_APPLICATION_DEFAULT_FLAGS;
 	if (argc > 1 && !strcmp(argv[1], "--service")) {
 		service_mode = TRUE;
+		again = argc > 2 && !strcmp(argv[2], "--again");
 		flags |= G_APPLICATION_IS_SERVICE;
 		argc = 1; // nothing else for GApplication to parse
 	}
