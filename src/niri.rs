@@ -916,7 +916,10 @@ impl State {
         // lnome: with early sockets it's our own WAYLAND_DISPLAY.
         let has_display = has_display && EARLY_SOCKETS.with_borrow(|s| s.is_none());
 
-        let mut backend = if headless {
+        // lnome: for comparing with other desktops.
+        let test_screen = crate::backend::headless::test_screen().filter(|_| !headless);
+
+        let mut backend = if headless || test_screen.is_some() {
             let headless = Headless::new();
             Backend::Headless(headless)
         } else if has_display {
@@ -940,6 +943,10 @@ impl State {
         backend.init(&mut niri);
 
         let mut state = Self { backend, niri };
+        if let Some(size) = test_screen {
+            let backend = state.backend.headless();
+            backend.add_screen(&mut state.niri, size)?;
+        }
 
         // Load the xkb_file config option if set by the user.
         state.load_xkb_file();
