@@ -8,7 +8,7 @@ use smithay::backend::renderer::gles::{
     ffi, link_program, Capability, GlesError, GlesFrame, GlesRenderer, GlesTexture, Uniform,
     UniformDesc, UniformName,
 };
-use smithay::backend::renderer::utils::{CommitCounter, OpaqueRegions};
+use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions};
 use smithay::utils::user_data::UserDataMap;
 use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size};
 
@@ -23,6 +23,8 @@ pub struct ShaderRenderElement {
     program: ProgramType,
     id: Id,
     commit_counter: CommitCounter,
+    /// When `parts` or the size last changed: damage from before that is the whole area.
+    reshaped_at: CommitCounter,
     area: Rectangle<f64, Logical>,
     opaque_regions: Vec<Rectangle<f64, Logical>>,
     /// lnome: only these parts of the area are drawn (relative to it), in one go; empty = all of
@@ -155,6 +157,7 @@ impl ShaderRenderElement {
             program,
             id: Id::new(),
             commit_counter: CommitCounter::default(),
+            reshaped_at: CommitCounter::default(),
             area: Rectangle::from_size(size),
             opaque_regions: opaque_regions.unwrap_or_default(),
             parts: Rc::new([]),
@@ -171,6 +174,7 @@ impl ShaderRenderElement {
             program,
             id: Id::new(),
             commit_counter: CommitCounter::default(),
+            reshaped_at: CommitCounter::default(),
             area: Rectangle::default(),
             opaque_regions: vec![],
             parts: Rc::new([]),
@@ -195,6 +199,7 @@ impl ShaderRenderElement {
         uniforms: Rc<[Uniform<'static>]>,
         textures: HashMap<String, GlesTexture>,
     ) {
+        let resized = self.area.size != size;
         self.area.size = size;
         self.opaque_regions = opaque_regions.unwrap_or_default();
         self.scale = scale;
@@ -203,12 +208,16 @@ impl ShaderRenderElement {
         self.textures = textures;
 
         self.commit_counter.increment();
+        if resized {
+            self.reshaped_at = self.commit_counter;
+        }
     }
 
     pub fn set_parts(&mut self, parts: &[Rectangle<f64, Logical>]) {
         if *self.parts != *parts {
             self.parts = parts.into();
             self.commit_counter.increment();
+            self.reshaped_at = self.commit_counter;
         }
     }
 
@@ -267,6 +276,35 @@ impl Element for ShaderRenderElement {
 
     fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
         self.area.to_physical_precise_round(scale)
+    }
+
+    /// lnome: a new colour only changes the parts that are drawn, not the window in the middle.
+    fn damage_since(
+        &self,
+        scale: Scale<f64>,
+        commit: Option<CommitCounter>,
+    ) -> DamageSet<i32, Physical> {
+        if commit == Some(self.commit_counter) {
+            return DamageSet::default();
+        }
+
+        let size = self.geometry(scale).size;
+        let whole = Rectangle::from_size(size);
+        let same_shape = self.reshaped_at.distance(commit).is_none()
+            && self.commit_counter.distance(commit).is_some();
+        if self.parts.is_empty() || !(same_shape || commit == Some(self.reshaped_at)) {
+            return DamageSet::from_slice(&[whole]);
+        }
+
+        // Zoomed out, the parts are rounded at another size when drawn: leave some room.
+        self.parts_in(size)
+            .filter(|part| !part.is_empty())
+            .filter_map(|mut part| {
+                part.loc -= Point::from((2, 2));
+                part.size += Size::from((4, 4));
+                part.intersection(whole)
+            })
+            .collect()
     }
 
     fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
