@@ -106,8 +106,7 @@ GtkWidget *privacy_page(void) {
 	gtk_box_append(GTK_BOX(column), list);
 	allow_row(list, "disable-camera", "The camera");
 	allow_row(list, "disable-microphone", "The microphone");
-	add_note(column, "Off: none of them can, whatever they were allowed. Apps that aren't sandboxed (anything that isn't a Flatpak) don't ask, "
-		"so this can't stop them.");
+	add_note(column, "Applies to sandboxed apps (Flatpak) only.");
 	pv.box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	gtk_box_append(GTK_BOX(column), pv.box);
 	g_signal_connect(scroll, "map", G_CALLBACK(on_privacy_map), NULL);
@@ -162,10 +161,10 @@ GtkWidget *access_page(void) {
 	append(list, make_row("Large text", "A quarter bigger; Appearance has any size", large));
 	append(list, gsettings_row("org.gnome.desktop.a11y.interface", "high-contrast", "High contrast", "In apps that can"));
 	invert_row(list, "enable-animations", "Less motion", "No animations in apps");
-	append(list, make_row("lnome's animations", NULL, link_button("Animations", "animations")));
+	append(list, make_row("Animations", NULL, link_button("Animations", "animations")));
 	append(list, make_row("Pointer size", NULL, link_button("Cursor", "cursor")));
 	invert_row(list, "overlay-scrolling", "Scroll bars always there", "In apps that can");
-	append(list, make_row("Bigger everything", "The display's scale", link_button("Displays", "displays")));
+	append(list, make_row("Scale", NULL, link_button("Displays", "displays")));
 
 	g_autofree char *orca = g_find_program_in_path("orca");
 	if (orca && gsettings_has("org.gnome.desktop.a11y.applications", "screen-reader-enabled")) {

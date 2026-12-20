@@ -9,7 +9,7 @@ use smithay::wayland::compositor::{with_states, Cacheable};
 
 use super::raw::lnome_wallpaper::v1::server::lnome_wallpaper_v1::{self, LnomeWallpaperV1};
 
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 
 /// How a surface's buffer is scaled; double-buffered surface state.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +32,33 @@ impl Cacheable for WallpaperScaling {
 }
 
 /// The scaling in effect for `surface` (Smooth unless lnome-wallpaper asked otherwise).
+/// lnome: the packaged scene program 100 draws (set_scene).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct WallpaperScene(pub Option<String>);
+
+impl Cacheable for WallpaperScene {
+    fn commit(&mut self, _dh: &DisplayHandle) -> Self {
+        self.clone()
+    }
+
+    fn merge_into(self, into: &mut Self, _dh: &DisplayHandle) {
+        *into = self;
+    }
+}
+
+pub fn surface_scene(
+    surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+) -> Option<String> {
+    with_states(surface, |states| {
+        states
+            .cached_state
+            .get::<WallpaperScene>()
+            .current()
+            .0
+            .clone()
+    })
+}
+
 pub fn surface_scaling(
     surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
 ) -> WallpaperScaling {
@@ -97,6 +124,12 @@ where
                 };
                 with_states(&surface, |states| {
                     *states.cached_state.get::<WallpaperScaling>().pending() = scaling;
+                });
+            }
+            lnome_wallpaper_v1::Request::SetScene { surface, id } => {
+                with_states(&surface, |states| {
+                    *states.cached_state.get::<WallpaperScene>().pending() =
+                        WallpaperScene(Some(id));
                 });
             }
         }

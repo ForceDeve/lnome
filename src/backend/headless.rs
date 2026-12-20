@@ -84,6 +84,23 @@ impl Headless {
         let _ = renderer.bind_wl_display(&niri.display_handle);
         resources::init(&mut renderer);
         shaders::init(&mut renderer);
+        // As the tty backend does: the config's own animation shaders.
+        {
+            let config = niri.config.borrow();
+            let a = &config.animations;
+            if let Some(src) = a.window_resize.custom_shader.as_deref() {
+                shaders::set_custom_resize_program(&mut renderer, Some(src));
+            }
+            if let Some(src) = a.window_close.custom_shader.as_deref() {
+                shaders::set_custom_close_program(&mut renderer, Some(src));
+            }
+            if let Some(src) = a.window_open.custom_shader.as_deref() {
+                shaders::set_custom_open_program(&mut renderer, Some(src));
+            }
+            if let Some(src) = a.window_minimize.custom_shader.as_deref() {
+                shaders::set_custom_minimize_program(&mut renderer, Some(src));
+            }
+        }
 
         let feedback = DmabufFeedbackBuilder::new(node.dev_id(), renderer.dmabuf_formats())
             .build()

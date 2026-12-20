@@ -1201,7 +1201,7 @@ GtkWidget *wifi_page(void) {
 	gtk_list_box_append(GTK_LIST_BOX(list), w.power_row);
 	GtkWidget *sign = gtk_button_new_with_label("Sign In…");
 	g_signal_connect(sign, "clicked", G_CALLBACK(on_sign_in), NULL);
-	w.portal_row = make_row("This network wants you to sign in", "Opens its page in your browser", sign);
+	w.portal_row = make_row("Sign-in required", "Open the network's sign-in page", sign);
 	sidebar_forget_row(w.portal_row);
 	gtk_list_box_append(GTK_LIST_BOX(list), w.portal_row);
 	w.note = gtk_label_new(NULL);

@@ -140,8 +140,8 @@ static void on_own_changed(GVariant *v, const char *error, gpointer data) {
 	Change *c = data;
 	on_done(v, error, NULL);
 	if (v && *c->old && !keyring_password(c->old, c->new))
-		tell("Your password is changed, but not for saved passwords",
-			"They still open with the one they had: the current password you typed isn't it. lnome asks for it when they're needed.");
+		tell("Keyring password not changed",
+			"The current password was incorrect, so the keyring keeps its old password.");
 	explicit_bzero(c->old, strlen(c->old));
 	explicit_bzero(c->new, strlen(c->new));
 	g_free(c->old), g_free(c->new);
@@ -231,8 +231,7 @@ static void on_password(GtkButton *b, gpointer path) {
 		return;
 	g_autofree char *keyring = keyring_file();
 	gboolean own = x->uid == getuid() && g_file_test(keyring, G_FILE_TEST_EXISTS);
-	ask_password("New password", own ? "The current one is for your saved passwords, so they open with the new one too. "
-		"Left empty, they keep the one they have." : NULL, path, own);
+	ask_password("New password", own ? "Enter the current password to update the keyring as well." : NULL, path, own);
 }
 
 static void on_remove_yes(GtkButton *b, gpointer path) {

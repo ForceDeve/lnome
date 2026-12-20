@@ -102,22 +102,20 @@ void gpu_cells_free(GpuCells *g) {
 	g_free(g);
 }
 
-GpuCells *gpu_cells_new(struct wl_display *wl) {
-	GpuCells *g = g_new0(GpuCells, 1);
+// A GL context of our own, without a window (g->dpy, g->ctx, g->es3).
+static gboolean make_context(GpuCells *g, struct wl_display *wl) {
 	g->ctx = EGL_NO_CONTEXT;
 	PFNEGLGETPLATFORMDISPLAYEXTPROC get_platform =
 		(PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
 	g->dpy = get_platform ? get_platform(EGL_PLATFORM_WAYLAND_KHR, wl, NULL) : eglGetDisplay((EGLNativeDisplayType)wl);
 	if (g->dpy == EGL_NO_DISPLAY || !eglInitialize(g->dpy, NULL, NULL)) {
 		g_warning("text mode: no EGL display");
-		g_free(g);
-		return NULL;
+		return FALSE;
 	}
 	const char *ext = eglQueryString(g->dpy, EGL_EXTENSIONS);
 	if (!ext || !strstr(ext, "EGL_KHR_surfaceless_context")) {
 		g_warning("text mode: EGL can't draw without a window here");
-		g_free(g);
-		return NULL;
+		return FALSE;
 	}
 	eglBindAPI(EGL_OPENGL_ES_API);
 	for (int version = 3; version >= 2 && g->ctx == EGL_NO_CONTEXT; version--) {
@@ -131,6 +129,14 @@ GpuCells *gpu_cells_new(struct wl_display *wl) {
 	}
 	if (g->ctx == EGL_NO_CONTEXT || !eglMakeCurrent(g->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, g->ctx)) {
 		g_warning("text mode: no GL context");
+		return FALSE;
+	}
+	return TRUE;
+}
+
+GpuCells *gpu_cells_new(struct wl_display *wl) {
+	GpuCells *g = g_new0(GpuCells, 1);
+	if (!make_context(g, wl)) {
 		gpu_cells_free(g);
 		return NULL;
 	}
@@ -309,6 +315,85 @@ gboolean gpu_cells_render(GpuCells *g, const float u[7][4], float pw, float ph, 
 	g->pend_w = cols, g->pend_h = rows;
 	glFlush();
 	return got;
+}
+
+// ---- scenes from packages -------------------------------------------------------------------
+
+// What niri puts before a packaged scene (src/render_helpers/scene_pack.rs: PRELUDE): keep in step.
+static const char *SCENE_PRELUDE = "\n#define scene_time (g0.y * g1.z)\n"
+				   "#define param1 g1.x\n#define param2 g1.y\n#define param3 g1.w\n"
+				   "#define param4 g2.x\n#define param5 g2.z\n#define param6 g2.w\n"
+				   "vec3 scene_color() {\n"
+				   "    return vec3(floor(g2.y / 65536.0), mod(floor(g2.y / 256.0), 256.0), mod(g2.y, 256.0)) / 255.0;\n"
+				   "}\n";
+static const char *SCENE_TAIL = "\nvoid main() {\n"
+				"    vec2 c = floor(gl_FragCoord.xy);\n"
+				"    gl_FragColor = vec4(clamp(scene(c * elem_size / vec2(480.0, 270.0)), 0.0, 1.0), 1.0);\n"
+				"}\n";
+
+// Draws a scene from a package off screen before niri is asked to: FALSE if it doesn't compile,
+// or a 1080p frame of it would take the GPU longer than `budget_ms` (it would hold up the whole
+// desktop). `ms` gets the estimate.
+gboolean scene_test(struct wl_display *wl, const char *glsl, double budget_ms, double *ms) {
+	*ms = -1;
+	GpuCells *g = g_new0(GpuCells, 1);
+	gboolean ok = make_context(g, wl);
+	GLuint v = 0, f = 0;
+	if (ok) {
+		const char *fs[] = {FRAG_HEAD, SCENE_GLSL, SCENE_PRELUDE, glsl, SCENE_TAIL};
+		v = compile(GL_VERTEX_SHADER, 1, &VERTEX), f = compile(GL_FRAGMENT_SHADER, 5, fs);
+		ok = v && f;
+	}
+	if (ok) {
+		g->prog = glCreateProgram();
+		glAttachShader(g->prog, v);
+		glAttachShader(g->prog, f);
+		glBindAttribLocation(g->prog, 0, "pos");
+		glLinkProgram(g->prog);
+		GLint linked = 0;
+		glGetProgramiv(g->prog, GL_LINK_STATUS, &linked);
+		ok = linked;
+	}
+	if (v)
+		glDeleteShader(v);
+	if (f)
+		glDeleteShader(f);
+	if (ok) {
+		static const float tri[] = {-1, -1, 3, -1, -1, 3};
+		const int w = 480, h = 270;
+		glGenBuffers(1, &g->vbo);
+		glBindBuffer(GL_ARRAY_BUFFER, g->vbo);
+		glBufferData(GL_ARRAY_BUFFER, sizeof tri, tri, GL_STATIC_DRAW);
+		glGenTextures(1, &g->fbo_tex);
+		glBindTexture(GL_TEXTURE_2D, g->fbo_tex);
+		tex_params();
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+		glGenFramebuffers(1, &g->fbo);
+		glBindFramebuffer(GL_FRAMEBUFFER, g->fbo);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g->fbo_tex, 0);
+		glViewport(0, 0, w, h);
+		glUseProgram(g->prog);
+		glUniform2f(glGetUniformLocation(g->prog, "elem_size"), 1920, 1080);
+		// Typical numbers: time 100 s, speed 1, parameters 1.
+		float u[7][4] = {{100, 100, 0, 0}, {1, 1, 1, 1}, {1, 0xffffff, 1, 1}};
+		for (int i = 0; i < 7; i++) {
+			char name[3] = {'g', (char)('0' + i), 0};
+			glUniform4f(glGetUniformLocation(g->prog, name), u[i][0], u[i][1], u[i][2], u[i][3]);
+		}
+		glEnableVertexAttribArray(0);
+		glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+		glDrawArrays(GL_TRIANGLES, 0, 3); // the first one includes the driver's own setup
+		glFinish();
+		gint64 t0 = g_get_monotonic_time();
+		for (int i = 0; i < 4; i++)
+			glDrawArrays(GL_TRIANGLES, 0, 3);
+		glFinish();
+		// 1080p has 16 times the pixels.
+		*ms = (g_get_monotonic_time() - t0) / 1000.0 / 4 * 16;
+		ok = glGetError() == GL_NO_ERROR && *ms <= budget_ms;
+	}
+	gpu_cells_free(g);
+	return ok;
 }
 
 double gpu_cells_take_gpu_ms(GpuCells *g) {

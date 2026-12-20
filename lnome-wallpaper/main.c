@@ -9,6 +9,7 @@
 #define _GNU_SOURCE
 #include "video.h"
 #include "wallpaper.h"
+#include "../lnome-common/extras.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -80,6 +81,7 @@ static const struct {
 };
 #define MEADOW 6
 #define HANDS 7
+#define SCENE_PACKAGED 100 // a scene from a package (lnome-common/extras.h), drawn by niri
 
 static const struct {
 	const char *id;
@@ -107,6 +109,65 @@ static uint32_t meadow_grass(GKeyFile *kf) {
 	return kf_color(kf, "meadow-own", GRASSES[0].color);
 }
 
+static guint lw_version(void);
+static struct wl_display *wl_dpy(void);
+
+// A scene from a package: niri draws it (version 5) once it has drawn well here. What was tried is
+// remembered for as long as we run, by file: a changed scene.glsl is tried again.
+static void packaged_scene(Config *c, GKeyFile *kf) {
+	static GHashTable *tried; // "path:size:mtime" -> GINT_TO_POINTER(1 good, 2 not)
+	if (lw_version() < 5)
+		return;
+	LnomeExtra *e = lnome_extra_find("scenes", c->generated);
+	g_autofree char *glsl = e ? lnome_extra_text(e, "scene.glsl", 64 * 1024) : NULL;
+	g_autofree char *path = e ? g_build_filename(e->dir, "scene.glsl", NULL) : NULL;
+	GStatBuf st;
+	if (!glsl || g_stat(path, &st)) {
+		if (e)
+			g_warning("wallpaper scene %s: no scene.glsl", e->id);
+		lnome_extra_free(e);
+		return;
+	}
+	g_autofree char *key = g_strdup_printf("%s:%lld:%lld", path, (long long)st.st_size, (long long)st.st_mtime);
+	if (!tried)
+		tried = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	int seen = GPOINTER_TO_INT(g_hash_table_lookup(tried, key));
+	if (!seen) {
+		double ms = -1;
+		gboolean ok = !strchr(glsl, '#') && wl_dpy() && scene_test(wl_dpy(), glsl, 8.0, &ms);
+		if (!ok)
+			g_warning("wallpaper scene %s: doesn't compile or is too slow (%.1f ms a 1080p frame); not shown", e->id, ms);
+		g_hash_table_insert(tried, g_strdup(key), GINT_TO_POINTER(ok ? 1 : 2));
+		seen = ok ? 1 : 2;
+	}
+	if (seen == 1) {
+		c->gen_program = SCENE_PACKAGED;
+		c->scene = g_strdup(e->id);
+		g_autoptr(GPtrArray) opts = lnome_scene_options(e);
+		int n = 0;
+		for (guint i = 0; i < opts->len; i++) {
+			const LnomeSceneOption *o = g_ptr_array_index(opts, i);
+			if (o->color) {
+				char hex[8];
+				uint32_t def = 0xffffff;
+				g_autofree char *d = g_key_file_get_string(e->kf, o->group, "default", NULL);
+				if (d && d[0] == '#' && strlen(d) == 7) {
+					g_strlcpy(hex, d + 1, sizeof hex);
+					def = (uint32_t)strtoul(hex, NULL, 16);
+				}
+				c->scene_color = kf_color(kf, o->key, def);
+			} else if (n < 6) {
+				g_autofree char *v = kf_str(kf, o->key, NULL);
+				double x = v ? g_ascii_strtod(v, NULL) : o->def;
+				c->scene_params[n++] = (uint32_t)lround(CLAMP(x, o->min, o->max) * 1000);
+			}
+		}
+		for (; n < 6; n++)
+			c->scene_params[n] = 1000;
+	}
+	lnome_extra_free(e);
+}
+
 // Defaults match lnome-settings' table.
 void config_load(Config *c) {
 	g_autoptr(GKeyFile) kf = g_key_file_new();
@@ -130,6 +191,8 @@ void config_load(Config *c) {
 				if (v && !strcmp(v, PROGRAMS[i].colors[k]))
 					c->gen_variant = k;
 		}
+	if (!c->gen_program && c->generated)
+		packaged_scene(c, kf);
 	if (!c->gen_program)
 		g_clear_pointer(&c->generated, g_free);
 	c->gen_speed = kf_int(kf, "gen-speed", 100, 10, 400);
@@ -178,6 +241,7 @@ void config_load(Config *c) {
 void config_clear(Config *c) {
 	g_free(c->file);
 	g_free(c->generated);
+	g_clear_pointer(&c->scene, g_free);
 	g_free(c->palette);
 	g_free(c->palette_source);
 	g_free(c->custom_palette);
@@ -236,6 +300,8 @@ typedef struct {
 	gboolean drawn;   // has had a picture at all
 	// ASCII on a generated scene (text mode): this screen's characters (scenes.c).
 	TextGrid text;
+	char *scene; // the packaged scene niri was told this surface shows
+
 } Output;
 
 static struct {
@@ -311,6 +377,13 @@ static struct {
 	int hands_pw, hands_ph;       // that picture's size, 0 = none
 	gint64 gen_t0;      // monotonic µs at time 0
 } W;
+
+static guint lw_version(void) {
+	return W.lw ? W.lw_version : 0;
+}
+static struct wl_display *wl_dpy(void) {
+	return W.dpy;
+}
 
 // Power Saver: the fewest frames a second that still look smooth (film).
 #define SAVER_FPS 24
@@ -769,6 +842,13 @@ static void gen_header(uint32_t vals[GEN_HEADER], int pw, int ph, int npal, int 
 		v[8] = (uint32_t)W.cfg.meadow_clouds * 10;
 		v[10] = W.cfg.meadow_grass;
 	}
+	if (W.cfg.gen_program == SCENE_PACKAGED) {
+		static const int at[6] = {5, 6, 8, 9, 11, 12};
+		for (int i = 0; i < 6; i++)
+			v[at[i]] = W.cfg.scene_params[i];
+		v[7] = (uint32_t)W.cfg.gen_speed * 1000;
+		v[10] = W.cfg.scene_color;
+	}
 	if (W.cfg.gen_program == HANDS) {
 		v[5] = (uint32_t)W.cfg.hands_angle * 1000;
 		v[6] = W.cfg.hands_random ? 1000 : 0;
@@ -799,6 +879,11 @@ static gboolean draw_generated_gpu(Output *o, int pw, int ph) {
 	if (!b)
 		return FALSE;
 	set_scaling(o, LNOME_WALLPAPER_V1_SCALING_GENERATED, 0, 0);
+	if (W.cfg.gen_program == SCENE_PACKAGED && g_strcmp0(o->scene, W.cfg.scene)) {
+		lnome_wallpaper_v1_set_scene(W.lw, o->surface, W.cfg.scene);
+		g_free(o->scene);
+		o->scene = g_strdup(W.cfg.scene);
+	}
 	uint32_t *hdr = (uint32_t *)b->data;
 	uint32_t vals[GEN_HEADER];
 	gen_header(vals, pw, ph, npal, map_w, map_h);
@@ -2223,6 +2308,7 @@ static void output_destroy_surface(Output *o) {
 		wl_surface_destroy(o->surface);
 	g_free(o->shown);
 	text_grid_free(&o->text);
+	g_clear_pointer(&o->scene, g_free);
 	o->shown = NULL, o->nshown = 0;
 	o->frame_cb = NULL, o->viewport = NULL, o->layer = NULL, o->surface = NULL, o->configured = FALSE;
 }
@@ -2281,7 +2367,7 @@ static void registry_global(void *data, struct wl_registry *r, uint32_t name, co
 	} else if (!strcmp(iface, wp_viewporter_interface.name)) {
 		W.viewporter = wl_registry_bind(r, name, &wp_viewporter_interface, 1);
 	} else if (!strcmp(iface, lnome_wallpaper_v1_interface.name) && !g_getenv("LNOME_WALLPAPER_NO_GPU")) {
-		W.lw_version = MIN(version, 4u);
+		W.lw_version = MIN(version, 5u);
 		W.lw = wl_registry_bind(r, name, &lnome_wallpaper_v1_interface, W.lw_version);
 	} else if (!strcmp(iface, wl_output_interface.name)) {
 		Output *o = g_new0(Output, 1);
@@ -2585,6 +2671,11 @@ int main(int argc, char **argv) {
 	if (!W.compositor || !W.shm || !W.layer_shell || !W.viewporter) {
 		g_printerr("lnome-wallpaper: the compositor lacks wlr-layer-shell or wp_viewporter\n");
 		return 1;
+	}
+	if (W.lw_version >= 5) { // packaged scenes need to know niri can draw them
+		config_clear(&W.cfg);
+		memset(&W.cfg, 0, sizeof W.cfg);
+		config_load(&W.cfg);
 	}
 	for (GList *l = W.outputs; l; l = l->next)
 		output_create_surface(l->data);

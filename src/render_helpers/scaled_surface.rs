@@ -3,6 +3,8 @@
 //! The client then uploads only a small buffer per frame: the low-resolution picture, one texel
 //! per character cell, or (generated) just the time.
 
+use std::rc::Rc;
+
 use glam::{Mat3, Vec2};
 use smithay::backend::renderer::buffer_y_inverted;
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
@@ -18,9 +20,27 @@ use smithay::wayland::shm::with_buffer_contents;
 
 use super::gen_cells::{self, Cells, GEN_HEADER};
 use super::renderer::{AsGlesFrame as _, NiriRenderer};
+use super::scene_pack::{self, Scene};
 use super::shaders::{self, mat3_uniform};
 use crate::backend::tty::{TtyFrame, TtyRenderer, TtyRendererError};
 use crate::protocols::lnome_wallpaper::WallpaperScaling;
+
+/// The scene a surface names, read from its file once per name (scene_pack.rs).
+struct SurfaceScene(std::cell::RefCell<Option<(String, Option<Rc<Scene>>)>>);
+
+fn surface_scene(surface: &WlSurface) -> Option<Rc<Scene>> {
+    let id = crate::protocols::lnome_wallpaper::surface_scene(surface)?;
+    smithay::wayland::compositor::with_states(surface, |states| {
+        states
+            .data_map
+            .insert_if_missing(|| SurfaceScene(std::cell::RefCell::new(None)));
+        let mut slot = states.data_map.get::<SurfaceScene>()?.0.borrow_mut();
+        if slot.as_ref().map(|(i, _)| i.as_str()) != Some(id.as_str()) {
+            *slot = Some((id.clone(), scene_pack::load(&id)));
+        }
+        slot.as_ref().and_then(|(_, s)| s.clone())
+    })
+}
 
 /// The text_cells header (row 0 of the buffer); see resources/lnome-wallpaper-v1.xml.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -109,7 +129,10 @@ impl GenLayout {
             for (i, v) in h.iter_mut().enumerate() {
                 *v = px(i);
             }
-            if h[0] != GEN_MAGIC || h[1] == 0 || h[1] > GEN_PROGRAMS {
+            if h[0] != GEN_MAGIC
+                || h[1] == 0
+                || (h[1] > GEN_PROGRAMS && h[1] != scene_pack::PROGRAM)
+            {
                 return None;
             }
             let g = GenLayout { h };
@@ -212,6 +235,7 @@ impl<R: NiriRenderer> ScaledSurfaceRenderElement<R> {
         let mut generated = None;
         let mut frame = None;
         let mut cells = None;
+        let mut scene: Option<Rc<Scene>> = None;
         if scaling == WallpaperScaling::Generated {
             if Id::from_wayland_resource(surface) == *elem.id() {
                 let commit = elem.current_commit();
@@ -220,6 +244,12 @@ impl<R: NiriRenderer> ScaledSurfaceRenderElement<R> {
                     return Err(elem);
                 };
                 let g = GenLayout { h };
+                if h[1] == scene_pack::PROGRAM {
+                    scene = surface_scene(surface);
+                    if scene.is_none() {
+                        return Err(elem);
+                    }
+                }
                 cells = gen_cells::prepare(
                     renderer.as_gles_renderer(),
                     surface,
@@ -229,11 +259,12 @@ impl<R: NiriRenderer> ScaledSurfaceRenderElement<R> {
                     &g.h,
                     g.uniforms(),
                     elem.geometry(scale).size,
+                    scene.as_deref(),
                 );
                 frame = Some(at);
                 generated = Some(g);
             } else {
-                generated = GenLayout::read(&elem);
+                generated = GenLayout::read(&elem).filter(|g| g.h[1] != scene_pack::PROGRAM);
                 if generated.is_none() {
                     return Err(elem);
                 }
@@ -245,7 +276,11 @@ impl<R: NiriRenderer> ScaledSurfaceRenderElement<R> {
             .filter(|c| c.on == 1.)
             .and_then(|_| shaders::cells_surface(gles));
         let is_lookup = lookup.is_some();
-        let Some(program) = lookup.or_else(|| shaders::scaled_surface(gles)) else {
+        let program = match &scene {
+            Some(s) => lookup.or_else(|| shaders::scene_surface(gles, s)),
+            None => lookup.or_else(|| shaders::scaled_surface(gles)),
+        };
+        let Some(program) = program else {
             return Err(elem);
         };
         Ok(Self {

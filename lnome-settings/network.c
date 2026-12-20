@@ -342,7 +342,7 @@ static void proxy_into(GtkWidget *column) {
 	n.auto_list = new_list();
 	gtk_widget_set_margin_top(n.auto_list, 8);
 	gtk_box_append(GTK_BOX(column), n.auto_list);
-	gtk_list_box_append(GTK_LIST_BOX(n.auto_list), make_row("Address", "Of the proxy settings file. Empty: the network says",
+	gtk_list_box_append(GTK_LIST_BOX(n.auto_list), make_row("Address", "Proxy auto-config URL. Leave empty to detect automatically",
 		bound_entry(n.proxy, "autoconfig-url", "https://…")));
 	n.manual = new_list();
 	gtk_widget_set_margin_top(n.manual, 8);

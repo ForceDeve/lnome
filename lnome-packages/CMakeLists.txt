@@ -86,6 +86,28 @@ lnome_widget(nowplaying SOURCES widget-nowplaying/nowplaying.c ../lnome-common/m
 	SUMMARY "Now-playing widget for lnome's desktop
  The song, its cover, buttons and a visualiser.")
 
+# lnome_look(<kind> <id> SUMMARY <text>): plain files, no code. <kind>/<id>/ goes to
+# share/lnome/<kind>/<id> in the package lnome-<kind without the s>-<id>, for every architecture.
+# Kinds: scenes (generated wallpapers), effects (window animations), shapes and materials (the top
+# bar and dock). README.md says what goes in them.
+function(lnome_look kind id)
+	cmake_parse_arguments(P "" "SUMMARY" "" ${ARGN})
+	string(REGEX REPLACE "s$" "" one ${kind})
+	set(name ${one}-${id})
+	install(DIRECTORY ${kind}/${id}/ DESTINATION share/lnome/${kind}/${id} COMPONENT ${name})
+	string(TOUPPER ${name} upper)
+	set(CPACK_DEBIAN_${upper}_PACKAGE_NAME lnome-${name} PARENT_SCOPE)
+	set(CPACK_DEBIAN_${upper}_PACKAGE_ARCHITECTURE all PARENT_SCOPE)
+	set(CPACK_COMPONENT_${upper}_DESCRIPTION "${P_SUMMARY}" PARENT_SCOPE)
+endfunction()
+
+lnome_look(scenes lava-lamp SUMMARY "Lava lamp wallpaper for lnome
+ A generated, animated wallpaper: soft blobs that rise, sink and merge.")
+lnome_look(effects genie SUMMARY "Genie window effect for lnome
+ Minimised windows pour into their dock icon.")
+lnome_look(shapes hexagon SUMMARY "Hexagon shape for lnome's top bar and dock")
+lnome_look(materials copper SUMMARY "Copper material for lnome's top bar and dock")
+
 get_cmake_property(CPACK_COMPONENTS_ALL COMPONENTS)
 set(CPACK_COMPONENTS_GROUPING ONE_PER_GROUP)
 include(CPack)

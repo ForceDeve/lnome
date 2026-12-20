@@ -45,6 +45,7 @@ pub mod renderer;
 pub mod resize;
 pub mod resources;
 pub mod scaled_surface;
+pub mod scene_pack;
 pub mod shader_element;
 pub mod shaders;
 pub mod shadow;

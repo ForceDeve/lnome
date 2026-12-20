@@ -9,6 +9,7 @@
 //! the wallpaper did it in its own GL context and sent the characters over (text_cells): a GPU
 //! readback, a pass on the CPU and an upload per frame, in two processes.
 
+use crate::render_helpers::scene_pack::{self, Scene};
 use std::cell::RefCell;
 use std::ffi::CStr;
 use std::rc::Rc;
@@ -194,18 +195,24 @@ struct Program {
     u: [ffi::types::GLint; NAMES.len()],
 }
 
-/// Compiled on first use, once per GL context (the scene takes the driver a second or two).
-struct ProgramSlot(RefCell<Option<Option<Rc<Program>>>>);
+/// Compiled on first use, once per GL context (the scene takes the driver a second or two); a
+/// packaged scene's once per scene version (scene_pack.rs), under its key.
+struct ProgramSlot(RefCell<std::collections::HashMap<String, Option<Rc<Program>>>>);
 
-fn program(renderer: &mut GlesRenderer) -> Option<Rc<Program>> {
+fn program(renderer: &mut GlesRenderer, scene: Option<&Scene>) -> Option<Rc<Program>> {
+    let key = scene.map_or(String::new(), |s| s.key.clone());
     let data = renderer.egl_context().user_data();
-    data.insert_if_missing(|| ProgramSlot(RefCell::new(None)));
-    if let Some(p) = &*data.get::<ProgramSlot>().unwrap().0.borrow() {
+    data.insert_if_missing(|| ProgramSlot(RefCell::new(Default::default())));
+    if let Some(p) = data.get::<ProgramSlot>().unwrap().0.borrow().get(&key) {
         return p.clone();
     }
 
-    let frag =
-        include_str!("shaders/scaled_surface.frag").replace("//_DEFINES_", "#define CELL_PASS\n");
+    let base = include_str!("shaders/scaled_surface.frag");
+    let base = match scene {
+        Some(s) => scene_pack::insert(base, s)?,
+        None => base.to_owned(),
+    };
+    let frag = base.replace("//_DEFINES_", "#define CELL_PASS\n");
     let compiled = renderer
         .with_context(|gl| unsafe {
             let program = link_program(gl, include_str!("shaders/blur.vert"), &frag)?;
@@ -231,13 +238,15 @@ fn program(renderer: &mut GlesRenderer) -> Option<Rc<Program>> {
         }
     };
     let data = renderer.egl_context().user_data();
-    *data.get::<ProgramSlot>().unwrap().0.borrow_mut() = Some(p.clone());
+    let mut all = data.get::<ProgramSlot>().unwrap().0.borrow_mut();
+    all.retain(|k, p| k.is_empty() || p.is_some()); // a scene that failed may have been fixed since
+    all.insert(key, p.clone());
     p
 }
 
 /// Compiles the cell pass (for warm_shaders.rs).
 pub fn warm(renderer: &mut GlesRenderer) {
-    let _ = program(renderer);
+    let _ = program(renderer, None);
 }
 
 /// What the cached textures belong to, per surface.
@@ -333,6 +342,7 @@ pub fn prepare(
     h: &[u32; GEN_HEADER],
     g: [[f32; 4]; 7],
     elem_size: Size<i32, Physical>,
+    scene: Option<&Scene>,
 ) -> Option<Cells> {
     let style = h[14];
     if !(style == 1 || style == 2) || !enabled() || elem_size.w <= 0 || elem_size.h <= 0 {
@@ -366,7 +376,7 @@ pub fn prepare(
         h[17],
         h[1],
     ];
-    let prog = program(renderer)?;
+    let prog = program(renderer, scene)?;
     let ctx = renderer.context_id();
 
     with_states(surface, |states| {

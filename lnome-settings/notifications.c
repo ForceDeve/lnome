@@ -63,7 +63,7 @@ static void on_dnd(GObject *sw, GParamSpec *ps, gpointer _) {
 // ---- apps ------------------------------------------------------------------------------------
 
 static const char *const KEYS[][3] = {
-	{"enabled", "Notifications", "Off: lnome throws them away"},
+	{"enabled", "Notifications", NULL},
 	{"popups", "Pop up", "Off: they only go into the list"},
 	{"sound", "Sound", NULL},
 	{"lock", "On the lock screen", NULL},

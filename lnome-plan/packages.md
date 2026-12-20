@@ -32,6 +32,8 @@ to is here, and becomes a page when its package is installed.
 
 - [x] `lnome-tablet`: drawing tablets (screen, on/off, left-handed, try the pen). Pen buttons and pressure need work in lnome's niri.
 - [x] `lnome-widget-clock`, `lnome-widget-nowplaying`: desktop widgets
+- [x] Looks, data only (`lnome_look`, see `lnome-packages/README.md`): `lnome-scene-lava-lamp` (generated wallpaper),
+  `lnome-effect-genie` (window effect), `lnome-shape-hexagon`, `lnome-material-copper` (top bar and dock). Added 2026-12-20.
 - [ ] VPN (was in More Settings)
 - [ ] Printers (was in More Settings); built in or package, not decided
 - [ ] Colour profiles (was in More Settings)

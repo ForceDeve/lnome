@@ -445,9 +445,9 @@ binds {
 
     // Suggested binds for running programs: terminal, app launcher, screen locker.
     // lnome: FHI is both the terminal and the file manager.
-    Mod+T hotkey-overlay-title="Open a Terminal: FHI" { spawn "FHI"; }
+    Mod+T hotkey-overlay-title="Open Terminal" { spawn "FHI"; }
     Ctrl+Alt+T hotkey-overlay-title=null { spawn "FHI"; }
-    Mod+E hotkey-overlay-title="Open Files: FHI" { spawn "FHI"; }
+    Mod+E hotkey-overlay-title="Open Files" { spawn "FHI"; }
     // lnome: the app grid (lnome-shell). Like GNOME's Super+A; the Overview stays on Mod+O.
     Mod+D hotkey-overlay-title="Show Apps" { spawn "lnome-shell" "--toggle-apps"; }
     Mod+A hotkey-overlay-title=null { spawn "lnome-shell" "--toggle-apps"; }
@@ -721,7 +721,7 @@ binds {
     Mod+Escape allow-inhibiting=false { toggle-keyboard-shortcuts-inhibit; }
 
     // The quit action will show a confirmation dialog to avoid accidental exits.
-    Mod+Shift+E { quit; }
+    Mod+Shift+E hotkey-overlay-title="Log Out" { quit; }
     Ctrl+Alt+Delete { quit; }
 
     // Powers off the monitors. To turn them back on, do any input like

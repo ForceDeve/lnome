@@ -22,7 +22,10 @@ typedef enum { STYLE_NORMAL, STYLE_DITHER, STYLE_ASCII } Style;
 typedef struct {
 	char *file; // path; NULL = GNOME's wallpaper
 	char *generated; // instead of a file: blackhole aurora nebula starfield plasma meadow hands
-	int gen_program; // 1..7 (the shader's numbering), 0 = off
+	int gen_program; // 1..7 (the shader's numbering), SCENE_PACKAGED, 0 = off
+	char *scene;     // SCENE_PACKAGED: its id
+	uint32_t scene_params[6]; // its numbers, in thousandths
+	uint32_t scene_color;     // 0xRRGGBB
 	int gen_variant; // the program's colour choice (<program>-color)
 	int gen_speed;   // % of normal
 	int gen_stars;   // % of normal, 0 = none
@@ -183,6 +186,8 @@ gboolean gpu_cells_render(GpuCells *g, const float u[7][4], float pw, float ph, 
 // Milliseconds the GPU worked for us per frame, on average since the last call; -1 if this GPU
 // can't tell (or no frame was timed).
 double gpu_cells_take_gpu_ms(GpuCells *g);
+// A scene from a package (scene.glsl), tried in our own GL context first (see cells.c).
+gboolean scene_test(struct wl_display *wl, const char *glsl, double budget_ms, double *ms);
 
 // One screen's characters.
 typedef struct {

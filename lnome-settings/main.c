@@ -1537,7 +1537,7 @@ static void palette_editor(GtkWidget *column) {
 	gtk_widget_add_css_class(pe.status, "dim-label");
 	gtk_label_set_wrap(GTK_LABEL(pe.status), TRUE);
 	gtk_label_set_xalign(GTK_LABEL(pe.status), 0);
-	GtkWidget *row = make_row("Colours", "Editing these switches \"Colours from\" to My palette. Click a colour to change it", buttons);
+	GtkWidget *row = make_row("Colours", "Changing a colour switches to a custom palette", buttons);
 	gtk_list_box_append(GTK_LIST_BOX(list), row);
 	add_rule(row, "wallpaper.style=dither&wallpaper.palette-source=custom|wallpaper.style=ascii&wallpaper.ascii-color=palette&wallpaper.palette-source=custom");
 
@@ -1764,7 +1764,7 @@ static GtkWidget *appearance_page(void) {
 	picker_refresh();
 	g_signal_connect(dd, "notify::selected", G_CALLBACK(on_theme), NULL);
 	gtk_list_box_append(GTK_LIST_BOX(tlist), make_row("Theme",
-		"Colours of the top bar, dock, pop-ups, lnome's windows and the focus ring. Same files as FHI", dd));
+		"Colours of the top bar, dock, menus and windows", dd));
 	g_autofree char *fhi_dir = g_build_filename(g_get_user_config_dir(), "fhi", NULL);
 	g_autofree char *fhi_bin = g_find_program_in_path("FHI");
 	if (fhi_bin || g_file_test(fhi_dir, G_FILE_TEST_IS_DIR)) {
@@ -1772,25 +1772,25 @@ static GtkWidget *appearance_page(void) {
 		gtk_widget_set_valign(fhi, GTK_ALIGN_CENTER);
 		gtk_switch_set_active(GTK_SWITCH(fhi), fhi_follows());
 		g_signal_connect(fhi, "notify::active", G_CALLBACK(on_fhi_follow), NULL);
-		gtk_list_box_append(GTK_LIST_BOX(tlist), make_row("Use in FHI too",
-			"FHI windows opened after a change use this theme", fhi));
+		gtk_list_box_append(GTK_LIST_BOX(tlist), make_row("Apply to FHI",
+			NULL, fhi));
 	}
 	GtkWidget *apps_sw = gtk_switch_new();
 	gtk_widget_set_valign(apps_sw, GTK_ALIGN_CENTER);
 	gtk_switch_set_active(GTK_SWITCH(apps_sw), apps_follow());
 	g_signal_connect(apps_sw, "notify::active", G_CALLBACK(on_apps_follow), NULL);
-	gtk_list_box_append(GTK_LIST_BOX(tlist), make_row("Use in other apps",
-		"GTK 3 apps and Chromium browsers set to GTK (their Appearance settings) change at once; GTK 4 apps when opened again",
+	gtk_list_box_append(GTK_LIST_BOX(tlist), make_row("Apply to apps",
+		"GTK apps and browsers using the GTK theme",
 		apps_sw));
 	GtkWidget *folder = gtk_button_new_with_label("Open Folder");
 	gtk_widget_set_valign(folder, GTK_ALIGN_CENTER);
 	g_signal_connect(folder, "clicked", G_CALLBACK(on_themes_folder), NULL);
-	gtk_list_box_append(GTK_LIST_BOX(tlist), make_row("Your themes",
-		"Put .ini theme files in ~/.config/lnome/themes; FHI's from ~/.config/fhi/themes show up too", folder));
+	gtk_list_box_append(GTK_LIST_BOX(tlist), make_row("Custom themes",
+		"~/.config/lnome/themes", folder));
 
 	// The theme builder.
 	add_heading(column, "Colours");
-	th.copy_note = gtk_label_new("Changing a preset saves your version as a new theme (\"My …\"); the preset stays as it is.");
+	th.copy_note = gtk_label_new("Changes to a preset are saved as a new theme.");
 	gtk_label_set_wrap(GTK_LABEL(th.copy_note), TRUE);
 	gtk_label_set_xalign(GTK_LABEL(th.copy_note), 0);
 	gtk_widget_add_css_class(th.copy_note, "dim-label");
@@ -1805,10 +1805,10 @@ static GtkWidget *appearance_page(void) {
 	g_signal_connect(th.name, "changed", G_CALLBACK(on_builder_name), NULL);
 	gtk_list_box_append(GTK_LIST_BOX(blist), make_row("Name", NULL, th.name));
 	static const char *const labels[TB_COLORS][2] = {
-		{"Top bar pills and dock", "The pills' and the dock's background"},
-		{"Pop-ups and windows", "Quick settings, notifications, menus, the app grid's folders, lnome's windows"},
+		{"Top bar and dock", NULL},
+		{"Menus and windows", "Quick settings, notifications, menus and dialogs"},
 		{"Text and icons", NULL},
-		{"Accent", "Switches, sliders, selection, default buttons, the focus ring"},
+		{"Accent", "Switches, sliders, selection and the focus ring"},
 		{"Alerts", "Destructive buttons and errors"},
 	};
 	for (int i = 0; i < TB_COLORS; i++) {
@@ -1822,12 +1822,12 @@ static GtkWidget *appearance_page(void) {
 	gtk_widget_set_valign(th.opacity, GTK_ALIGN_CENTER);
 	g_signal_connect(th.opacity, "value-changed", G_CALLBACK(on_builder_spin), NULL);
 	gtk_list_box_append(GTK_LIST_BOX(blist), make_row("Opacity",
-		"Percent; below 100 the pills, dock and pop-ups (and FHI's windows) let the wallpaper through", th.opacity));
+		"Below 100 % the top bar, dock and menus are translucent", th.opacity));
 	th.radius = gtk_spin_button_new_with_range(0, 24, 1);
 	gtk_widget_set_valign(th.radius, GTK_ALIGN_CENTER);
 	g_signal_connect(th.radius, "value-changed", G_CALLBACK(on_builder_spin), NULL);
 	gtk_list_box_append(GTK_LIST_BOX(blist), make_row("Corners",
-		"Rounding (px) of lists, buttons and fields in lnome's windows and in FHI", th.radius));
+		"Corner radius of lists, buttons and fields", th.radius));
 	const char *const schemes[] = {"Dark", "Light", NULL};
 	th.scheme = gtk_drop_down_new_from_strings(schemes);
 	gtk_widget_set_valign(th.scheme, GTK_ALIGN_CENTER);

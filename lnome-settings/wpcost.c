@@ -270,36 +270,27 @@ static gboolean wp_stats(WpStats *s) {
 static char *describe(const WpStats *s) {
 	if (!strcmp(s->mode, "text")) {
 		long all = (long)s->cols * s->rows;
-		g_autofree char *gpu = s->gpu_ms >= 0
-			? g_strdup_printf(" Its own GPU work: %.2f ms a frame (%.1f%% of the card's time).", s->gpu_ms, s->gpu_ms * s->fps / 10.0)
-			: g_strdup("");
-		return g_strdup_printf("Text mode: the scene is worked out once per character, and niri redraws only the "
-				       "characters that changed. %d × %d characters, %.0f frames a second, %ld changed a frame "
-				       "(%.0f%%), %.0f%% of the screen redrawn.%s",
-			s->cols, s->rows, s->fps, s->cells, all ? 100.0 * s->cells / all : 0.0, s->damage, gpu);
+		g_autofree char *gpu = s->gpu_ms >= 0 ? g_strdup_printf(" · GPU %.2f ms/frame", s->gpu_ms) : g_strdup("");
+		return g_strdup_printf("Text mode · %d × %d characters · %.0f fps · %.0f%% of characters change per frame%s",
+			s->cols, s->rows, s->fps, all ? 100.0 * s->cells / all : 0.0, gpu);
 	}
 	if (!strcmp(s->mode, "niri-cells"))
-		return g_strdup_printf("niri works the scene out once per character or block, %.0f frames a second, and "
-				       "keeps it: a window moving over the wallpaper costs no scene work. It's drawn along "
-				       "with other programs' frames where it can be, and not at all while covered. That "
-				       "work is part of the compositor's below.", s->fps);
+		return g_strdup_printf("Rendered by the compositor · %.0f fps", s->fps);
 	if (!strcmp(s->mode, "shader"))
-		return g_strdup_printf("niri works out every pixel of the scene on the graphics card, the whole screen every "
-				       "frame, %.0f frames a second. That work is part of the compositor's below.", s->fps);
+		return g_strdup_printf("Rendered by the compositor · full resolution · %.0f fps", s->fps);
 	if (!strcmp(s->mode, "cpu"))
-		return g_strdup_printf("Drawn by the wallpaper on the CPU: %.0f frames a second, %.1f ms each, %.0f%% of the "
-				       "screen redrawn.", s->fps, s->cpu_ms, s->damage);
+		return g_strdup_printf("Rendered on the CPU · %.0f fps · %.1f ms/frame", s->fps, s->cpu_ms);
 	if (!strcmp(s->mode, "video") || !strcmp(s->mode, "loop"))
-		return g_strdup_printf("%s: %.0f frames a second, %.1f ms of CPU each, %.0f%% of the screen redrawn.",
-			!strcmp(s->mode, "loop") ? "Animation, playing from memory (no decoding)" : "Video", s->fps, s->cpu_ms, s->damage);
+		return g_strdup_printf("%s · %.0f fps · %.1f ms/frame", !strcmp(s->mode, "loop") ? "Animation (cached)" : "Video",
+			s->fps, s->cpu_ms);
 	if (!strcmp(s->mode, "still"))
-		return g_strdup("A still picture: no work after it's shown.");
+		return g_strdup("Still image");
 	if (!strcmp(s->mode, "paused"))
-		return g_strdup("Paused to save power (Quality and cost): no work.");
+		return g_strdup("Paused to save power");
 	if (!strcmp(s->mode, "hidden"))
-		return g_strdup("Covered by windows: paused until it shows again.");
+		return g_strdup("Paused while covered");
 	if (!strcmp(s->mode, "held"))
-		return g_strdup("Held still for the measurement.");
+		return g_strdup("Paused for measurement");
 	return g_strdup("");
 }
 
@@ -351,10 +342,10 @@ static void show_gpus(GPtrArray *gpus) {
 		gtk_label_set_text(GTK_LABEL(l), v);
 		g_autofree char *title = g_strdup_printf("Graphics card: %s", g->name);
 		gtk_list_box_append(GTK_LIST_BOX(wc.gpu_box),
-			make_row(title, g->asleep ? "Not in use, so it isn't woken up to be measured" : "Everything it does, for every program", l));
+			make_row(title, g->asleep ? "Idle" : "All programs", l));
 	}
 	if (!gpus->len)
-		gtk_list_box_append(GTK_LIST_BOX(wc.gpu_box), make_row("Graphics card", "No card found to read", NULL));
+		gtk_list_box_append(GTK_LIST_BOX(wc.gpu_box), make_row("Graphics card", "Not available", NULL));
 }
 
 static gboolean update(gpointer _) {
@@ -369,12 +360,12 @@ static gboolean update(gpointer _) {
 	gboolean ok = wpid == wc.wp_pid && npid == wc.niri_pid && secs > 0.5;
 	if (!wpid) {
 		gtk_label_set_text(GTK_LABEL(wc.wp_value), "not running");
-		set_subtitle(wc.wp_row, "lnome-wallpaper isn't running");
+		set_subtitle(wc.wp_row, "Not running");
 	} else if (ok) {
 		g_autofree char *v = g_strdup_printf("%.1f%% CPU · %ld MB", 100.0 * (double)(wt - wc.wp_ticks) / hz / secs, proc_rss_mb(wpid));
 		gtk_label_set_text(GTK_LABEL(wc.wp_value), v);
 		WpStats s;
-		g_autofree char *d = wp_stats(&s) ? describe(&s) : g_strdup("Reading what it's doing…");
+		g_autofree char *d = wp_stats(&s) ? describe(&s) : g_strdup("Measuring…");
 		set_subtitle(wc.wp_row, d);
 	}
 	if (ok && npid) {
@@ -386,7 +377,7 @@ static gboolean update(gpointer _) {
 	double bat = battery_watts();
 	g_autofree char *bv = bat >= 0 ? g_strdup_printf("%.1f W", bat) : g_strdup("plugged in");
 	gtk_label_set_text(GTK_LABEL(wc.bat_value), bv);
-	set_subtitle(wc.bat_row, bat >= 0 ? "What the whole laptop draws now" : "Its draw shows while running on battery");
+	set_subtitle(wc.bat_row, bat >= 0 ? "Current system power draw" : "Shown when running on battery");
 	wc.wp_pid = wpid, wc.niri_pid = npid, wc.wp_ticks = wt, wc.niri_ticks = nt, wc.when = now;
 	return G_SOURCE_CONTINUE;
 }
@@ -462,9 +453,9 @@ static gboolean measure_step(gpointer _) {
 		wc.sampler = 0;
 		gtk_widget_set_sensitive(wc.button, TRUE);
 		Sample *a = &wc.a, *b = &wc.b;
-		GString *r = g_string_new("Moving → held still, averaged over 8 seconds each:\n");
-		g_autofree char *w = compare("The wallpaper itself", a->wp_cpu, b->wp_cpu, "% CPU", 1);
-		g_autofree char *n = compare("Compositor (niri)", a->niri_cpu, b->niri_cpu, "% CPU", 1);
+		GString *r = g_string_new("Running → paused, 8-second averages:\n");
+		g_autofree char *w = compare("Wallpaper", a->wp_cpu, b->wp_cpu, "% CPU", 1);
+		g_autofree char *n = compare("Compositor", a->niri_cpu, b->niri_cpu, "% CPU", 1);
 		g_string_append(r, w);
 		g_string_append(r, n);
 		if (a->n_busy && b->n_busy) {
@@ -476,13 +467,12 @@ static gboolean measure_step(gpointer _) {
 			g_string_append(r, g);
 		}
 		if (a->n_bat && b->n_bat) {
-			g_autofree char *g = compare("Battery, whole laptop", a->bat / a->n_bat, b->bat / b->n_bat, "W", 1);
+			g_autofree char *g = compare("System power", a->bat / a->n_bat, b->bat / b->n_bat, "W", 1);
 			g_string_append(r, g);
 		} else {
-			g_string_append(r, "Battery: plugged in, so no reading. Unplug to see the whole laptop's watts.\n");
+			g_string_append(r, "System power: unavailable while plugged in.\n");
 		}
-		g_string_append(r, "Other windows redrawing count too: a difference smaller than a few tenths may be chance. "
-				   "Measure again to see.");
+		g_string_append(r, "Small differences may be caused by other apps.");
 		gtk_label_set_text(GTK_LABEL(wc.result), r->str);
 		g_string_free(r, TRUE);
 	}
@@ -493,7 +483,7 @@ static void on_measure(GtkButton *button, gpointer _) {
 	if (wc.phase || !find_pid("lnome-wallpaper"))
 		return;
 	gtk_widget_set_sensitive(wc.button, FALSE);
-	gtk_label_set_text(GTK_LABEL(wc.result), "Measuring… first as it is. Keep the screen still for 18 seconds");
+	gtk_label_set_text(GTK_LABEL(wc.result), "Measuring… Keep the screen still for about 18 seconds");
 	sample_start(&wc.a);
 	wc.phase = 1;
 	wc.sampler = g_timeout_add(500, on_sample, NULL);
@@ -501,7 +491,7 @@ static void on_measure(GtkButton *button, gpointer _) {
 }
 
 void wallpaper_cost(GtkWidget *column) {
-	add_heading(column, "What it costs");
+	add_heading(column, "Resource usage");
 	GtkWidget *list = new_list();
 	gtk_box_append(GTK_BOX(column), list);
 	wc.wp_value = value_label();
@@ -509,8 +499,7 @@ void wallpaper_cost(GtkWidget *column) {
 	gtk_list_box_append(GTK_LIST_BOX(list), wc.wp_row);
 	wc.niri_value = value_label();
 	gtk_list_box_append(GTK_LIST_BOX(list),
-		make_row("Compositor (niri)", "Everything on screen, the wallpaper's frames included. Every frame costs it "
-					      "about the same, however little changed: fewer frames is what saves", wc.niri_value));
+		make_row("Compositor", "Renders the desktop, including the wallpaper", wc.niri_value));
 	wc.bat_value = value_label();
 	wc.bat_row = make_row("Battery", "…", wc.bat_value);
 	gtk_list_box_append(GTK_LIST_BOX(list), wc.bat_row);
@@ -524,9 +513,8 @@ void wallpaper_cost(GtkWidget *column) {
 	gtk_widget_set_valign(wc.button, GTK_ALIGN_CENTER);
 	g_signal_connect(wc.button, "clicked", G_CALLBACK(on_measure), NULL);
 	gtk_list_box_append(GTK_LIST_BOX(mlist),
-		make_row("The wallpaper's share",
-			"No graphics driver says which of the compositor's work is the wallpaper's. This compares 8 seconds as "
-			"it is with 8 seconds of it held still",
+		make_row("Wallpaper impact",
+			"Compares usage with the wallpaper running and paused",
 			wc.button));
 	wc.result = gtk_label_new("CPU is in percent of one core.");
 	gtk_label_set_xalign(GTK_LABEL(wc.result), 0);

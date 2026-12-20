@@ -25,7 +25,7 @@ const PADDING: i32 = 8;
 const FONT: &str = "sans 14px";
 const BORDER: i32 = 4;
 const LINE_INTERVAL: i32 = 2;
-const TITLE: &str = "Important Hotkeys";
+const TITLE: &str = "Keyboard Shortcuts";
 
 pub struct HotkeyOverlay {
     is_open: bool,
@@ -457,8 +457,8 @@ fn render(
 
 fn action_name(action: &Action) -> String {
     match action {
-        Action::Quit(_) => String::from("Exit niri"),
-        Action::ShowHotkeyOverlay => String::from("Show Important Hotkeys"),
+        Action::Quit(_) => String::from("Log Out"),
+        Action::ShowHotkeyOverlay => String::from("Show Keyboard Shortcuts"),
         Action::CloseWindow => String::from("Close Focused Window"),
         Action::FocusColumnLeft => String::from("Focus Column to the Left"),
         Action::FocusColumnRight => String::from("Focus Column to the Right"),

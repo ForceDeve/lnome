@@ -18,6 +18,8 @@ pub struct Shaders {
     /// generated scene and takes the driver about a second, and most desktops never need it.
     scaled_surface: OnceCell<Option<GlesTexProgram>>,
     cells_surface: OnceCell<Option<GlesTexProgram>>,
+    /// lnome: scaled_surface with a packaged scene in it, per scene version (scene_pack.rs).
+    scene_surface: RefCell<std::collections::HashMap<String, Option<GlesTexProgram>>>,
     pub postprocess_and_clip: Option<GlesTexProgram>,
     pub resize: Option<ShaderProgram>,
     pub gradient_fade: Option<GlesTexProgram>,
@@ -160,6 +162,7 @@ impl Shaders {
             clipped_surface,
             scaled_surface: OnceCell::new(),
             cells_surface: OnceCell::new(),
+            scene_surface: RefCell::new(std::collections::HashMap::new()),
             postprocess_and_clip,
             resize,
             gradient_fade,
@@ -246,30 +249,63 @@ pub fn scaled_surface(renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
         |s| &s.scaled_surface,
         "scaled surface",
         include_str!("scaled_surface.frag"),
-        &[
-            UniformName::new("mode", UniformType::_1f),
-            UniformName::new("tex_size", UniformType::_2f),
-            UniformName::new("elem_size", UniformType::_2f),
-            UniformName::new("input_to_geo", UniformType::Matrix3x3),
-            UniformName::new("grid", UniformType::_2f),
-            UniformName::new("cell", UniformType::_2f),
-            UniformName::new("origin", UniformType::_2f),
-            UniformName::new("tinted", UniformType::_1f),
-            UniformName::new("mono", UniformType::_3f),
-            UniformName::new("nglyph", UniformType::_1f),
-            UniformName::new("g0", UniformType::_4f),
-            UniformName::new("g1", UniformType::_4f),
-            UniformName::new("g2", UniformType::_4f),
-            UniformName::new("g3", UniformType::_4f),
-            UniformName::new("g4", UniformType::_4f),
-            UniformName::new("g5", UniformType::_4f),
-            UniformName::new("g6", UniformType::_4f),
-            UniformName::new("cells", UniformType::_1i),
-            UniformName::new("cells_on", UniformType::_1f),
-            UniformName::new("cells_size", UniformType::_2f),
-            UniformName::new("cells_base", UniformType::_1f),
-        ],
+        &scaled_uniforms(),
     )
+}
+
+/// scaled_surface with a packaged scene in it.
+pub fn scene_surface(
+    renderer: &mut GlesRenderer,
+    scene: &crate::render_helpers::scene_pack::Scene,
+) -> Option<GlesTexProgram> {
+    if let Some(p) = Shaders::get(renderer)
+        .scene_surface
+        .borrow()
+        .get(&scene.key)
+    {
+        return p.clone();
+    }
+    let program =
+        crate::render_helpers::scene_pack::insert(include_str!("scaled_surface.frag"), scene)
+            .and_then(|src| {
+                renderer
+                    .compile_custom_texture_shader(src, &scaled_uniforms())
+                    .map_err(|err| {
+                        warn!("error compiling the wallpaper scene {}: {err:?}", scene.key)
+                    })
+                    .ok()
+            });
+    let shaders = Shaders::get(renderer);
+    let mut all = shaders.scene_surface.borrow_mut();
+    all.retain(|_, p| p.is_some()); // a scene that failed may have been fixed since
+    all.insert(scene.key.clone(), program.clone());
+    program
+}
+
+fn scaled_uniforms() -> Vec<UniformName<'static>> {
+    vec![
+        UniformName::new("mode", UniformType::_1f),
+        UniformName::new("tex_size", UniformType::_2f),
+        UniformName::new("elem_size", UniformType::_2f),
+        UniformName::new("input_to_geo", UniformType::Matrix3x3),
+        UniformName::new("grid", UniformType::_2f),
+        UniformName::new("cell", UniformType::_2f),
+        UniformName::new("origin", UniformType::_2f),
+        UniformName::new("tinted", UniformType::_1f),
+        UniformName::new("mono", UniformType::_3f),
+        UniformName::new("nglyph", UniformType::_1f),
+        UniformName::new("g0", UniformType::_4f),
+        UniformName::new("g1", UniformType::_4f),
+        UniformName::new("g2", UniformType::_4f),
+        UniformName::new("g3", UniformType::_4f),
+        UniformName::new("g4", UniformType::_4f),
+        UniformName::new("g5", UniformType::_4f),
+        UniformName::new("g6", UniformType::_4f),
+        UniformName::new("cells", UniformType::_1i),
+        UniformName::new("cells_on", UniformType::_1f),
+        UniformName::new("cells_size", UniformType::_2f),
+        UniformName::new("cells_base", UniformType::_1f),
+    ]
 }
 
 /// Draws a generated ASCII wallpaper whose characters gen_cells.rs has worked out.

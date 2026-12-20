@@ -477,7 +477,7 @@ GtkWidget *power_page(void) {
 	gtk_box_append(GTK_BOX(column), p.bat_list);
 	gtk_list_box_append(GTK_LIST_BOX(p.bat_list), battery_row());
 	p.health = gtk_label_new(NULL);
-	p.health_row = make_row("Battery health", "How much it still holds, of what it held when new", p.health);
+	p.health_row = make_row("Battery health", "Capacity compared to new", p.health);
 	gtk_list_box_append(GTK_LIST_BOX(p.bat_list), p.health_row);
 	p.limit_path = find_limit();
 	if (p.limit_path) {
@@ -485,8 +485,7 @@ GtkWidget *power_page(void) {
 		fill_limit();
 		g_signal_connect(p.limit, "notify::active", G_CALLBACK(on_limit), NULL);
 		gtk_list_box_append(GTK_LIST_BOX(p.bat_list),
-			make_row("Limit charging", "Stops at about 60 %, so the battery ages slower: good for a computer that's "
-				"mostly plugged in. Asks for your password", p.limit));
+			make_row("Limit charging", "Stop charging at about 60 % to extend battery life", p.limit));
 	}
 
 	p.dev_heading = add_heading(column, "Devices");
@@ -506,8 +505,7 @@ GtkWidget *power_page(void) {
 	p.mode_note = note(column, NULL);
 
 	options_into(column, "power");
-	GtkWidget *no_sleep = note(column, "Suspending by itself doesn't work here: suspend is turned off in this computer's "
-		"system settings (systemd).");
+	GtkWidget *no_sleep = note(column, "Automatic suspend is disabled by the system.");
 	// Right under the rows it's about.
 	gtk_box_reorder_child_after(GTK_BOX(column), no_sleep, gtk_widget_get_parent(option_row_of("power", "suspend-plugged")));
 

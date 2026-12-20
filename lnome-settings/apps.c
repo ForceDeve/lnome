@@ -222,7 +222,7 @@ GtkWidget *default_apps_page(void) {
 	add_heading(column, "USB sticks and memory cards");
 	list = new_list();
 	gtk_box_append(GTK_BOX(column), list);
-	gtk_list_box_append(GTK_LIST_BOX(list), make_row("When one is plugged in", "What's shown, and whether it opens by itself",
+	gtk_list_box_append(GTK_LIST_BOX(list), make_row("Removable media", "Notification and automatic mounting",
 		link_button("Pop-ups", "popups")));
 	default_refresh();
 	g_signal_connect(scroll, "map", G_CALLBACK(default_refresh), NULL); // apps come and go
@@ -581,7 +581,7 @@ static void on_app(GtkListBox *box, GtkListBoxRow *row, gpointer _) {
 		g_object_set_data_full(G_OBJECT(d.window), "flatpak", id, g_free);
 		dialog_button(&d, "As It Asks For", NULL, G_CALLBACK(on_reset), id);
 	} else {
-		GtkWidget *l = add_note(d.column, "Part of the system, not in a sandbox: it can use everything you can.");
+		GtkWidget *l = add_note(d.column, "Not sandboxed. Has full access to your files and devices.");
 		gtk_label_set_max_width_chars(GTK_LABEL(l), 48);
 		g_object_ref_sink(list);
 		g_object_unref(list);

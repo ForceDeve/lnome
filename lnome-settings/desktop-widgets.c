@@ -185,7 +185,7 @@ static void fill(void) {
 		add_row(list, make_row(k->name, k->description, add));
 	}
 	if (!d.kinds->len)
-		add_row(list, make_row("No widgets installed", "They come as packages of their own, such as lnome-widget-clock", NULL));
+		add_row(list, make_row("No widgets installed", "Widgets can be installed as packages", NULL));
 }
 
 // What the page shows, but for the places (dragging a widget changes nothing here).
@@ -231,8 +231,7 @@ static void on_file(GFileMonitor *m, GFile *f, GFile *other, GFileMonitorEvent e
 GtkWidget *widgets_page(void) {
 	GtkWidget *column;
 	d.page = new_page(&column);
-	add_note(column, "Drag a widget on the desktop to move it; a right click on one brings you here. "
-					 "Without any, nothing of this runs.");
+	add_note(column, "Drag widgets to move them. Right-click a widget for its settings.");
 	add_heading(column, "Add a widget");
 	d.add = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	gtk_box_append(GTK_BOX(column), d.add);
