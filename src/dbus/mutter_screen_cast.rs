@@ -129,7 +129,10 @@ impl ScreenCast {
         match server.at(&path, session.clone()).await {
             Ok(true) => {
                 let iface = server.interface(&path).await.unwrap();
-                self.sessions.lock().unwrap().push((session, iface));
+                let mut sessions = self.sessions.lock().unwrap();
+                // The ones that ended would stay here for good.
+                sessions.retain(|(session, _)| !session.stopped.load(Ordering::SeqCst));
+                sessions.push((session, iface));
             }
             Ok(false) => return Err(fdo::Error::Failed("session path already exists".to_owned())),
             Err(err) => {
