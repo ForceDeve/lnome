@@ -39,6 +39,36 @@ so the number of draws per real frame must be counted before promising a gain.
 | 2.10 | Root-surface map rewritten per commit; full scan of it per destroyed surface | `src/handlers/compositor.rs:82`, 510 | per commit / per destroyed surface | insert only if different; look up instead of scan | tiny | low | checked |
 | 2.11 | Popup list built per commit and frame without popups; opaque regions rebuilt per buffer; texture wrap set per upload | `src/handlers/compositor.rs:373`, smithay `utils/wayland.rs:215`, `gles/mod.rs:938` | per commit | skip if unchanged | tiny | low-medium | reader only |
 
+## Round 3 (2026-12-20): niri's drawing helpers, and the work after each app message
+
+| # | Finding | Where | How often | Fix | Gain | Risk | Status |
+|---|---|---|---|---|---|---|---|
+| 3.1 | A ring/shadow colour change marks the whole window area as changed, though only the thin parts are drawn; see-through windows (FHI) and the wallpaper under them are redrawn | `src/render_helpers/shader_element.rs:255` (no `damage_since`) | a dozen or so frames per focus change | report only the drawn parts | small; GPU too, only while focus changes | low | checked |
+| 3.2 | Ring/shadow drawing: 3 unbind calls for pictures it doesn't use, attribute set-up repeated, 8-11 name lookups per draw | `src/render_helpers/shader_element.rs:388-510` | every ring/shadow draw | skip when there are no textures; look uniform places up once | small | low | checked (unbinds); counts by the reader |
+| 3.3 | Rounded-corner check does area subtraction with lists for every surface | `src/render_helpers/clipped_surface.rs:106` | per surface per redraw | quick answer for the usual case | tiny | low | checked |
+| 3.4 | Wallpaper/clipping uniforms rebuilt and sent though most never change | `src/render_helpers/clipped_surface.rs:241`, `scaled_surface.rs:353` | per draw | compute once, send on change | tiny | low | reader only |
+| 3.5 | Blur set-up runs for every window although blur is off | `src/render_helpers/background_effect.rs:300` | per window per redraw | leave early | tiny | low-medium | checked |
+| 3.6 | Text wallpaper: helper texture made anew instead of updated; layout parsed again per frame in some modes | `src/render_helpers/gen_cells.rs:406`, `scaled_surface.rs:46` | per wallpaper commit/frame | update in place; cache | tiny | low | reader only |
+| 3.7 | Per-window output tracking, title-bar settings, size bounds, window list, workspace list and bar data recomputed after app messages | smithay `desktop/space/wayland/window.rs:68`, `src/niri.rs:4680`, `src/layout/scrolling.rs:3700`, `src/protocols/*`, `src/ipc/server.rs:605` | every refresh | "something changed" flags | **measured: about 0.05 ms per frame for all together, ~2 %** | medium-high: stale windows/bar if a flag is missed | partly checked; advice: leave |
+
+## Live numbers (2026-12-20, niri's own timers, 5 s, balanced, FHI at 11 pictures/s, 17.6 redraws/s)
+
+niri's main thread: 40.7 ms per second = 4.1 % of a core = 2.31 ms per redraw. Per redraw: draw 0.73, screen commit 0.30,
+elements 0.24, refresh 0.33 (1.7 refreshes; roughly 0.1 of that is the timers themselves), app commits 0.06.
+10 elements on the list, 6.2 drawn. One short sample: other programs and more windows will shift it.
+
+Sizes of the earlier findings against this (share of niri's CPU; upper limits where marked):
+
+| # | Share | Based on |
+|---|---|---|
+| 2.1 fences | up to 6 % (0.14 ms per redraw) | at most 6.2 textured draws x 23 us; rings/shadows don't make fences, so probably less |
+| 2.2 repeated state | up to 2 % | 6.2 draws x 6-8 us |
+| 1.4 pointer lookup | about 2 % (0.044 ms) | measured; still the riskiest one |
+| 2.3 buffer attached again | about 1 % | 11 app pictures/s x 40 us; more with video or Spotify |
+| 2.4 eglMakeCurrent | about 1 % | guess: 4-6 calls x 5 us |
+| 1.1 visibility worked out twice | under 1 % (0.017 ms) | measured; smaller than first thought |
+| 1.2, 1.3, 2.5, 3.1-3.6 | not timed separately | |
+
 ## Not read yet
-Rest of `niri.rs` and `tty.rs`, layout (scrolling, workspaces, floating), input, render helpers and shaders, protocols and IPC,
-screencasting, UI, config, D-Bus, utils, and the rest of smithay.
+Rest of `niri.rs` and `tty.rs`, most of layout, input, animations and the larger wallpaper shader, screencasting, UI, config, D-Bus,
+utils, the rest of protocols, and the rest of smithay. All of it runs less often than what was read, except input while the mouse moves.
