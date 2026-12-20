@@ -973,6 +973,13 @@ impl State {
         {
             let _t = smithay::lnome_prof::scope("nr_flush_clients");
             let _span = tracy_client::span!("flush_clients");
+            // lnome: the answers to frame requests end their objects. Left waiting, that would set
+            // a 1 ms timer in the flush, and one more turn with a full refresh, for nothing. Only
+            // these two, which change nothing here: anything else needs that refresh.
+            let handle = self.niri.display_handle.backend_handle();
+            handle.run_pending_destructors(self, &|interface| {
+                matches!(interface.name, "wl_callback" | "wp_presentation_feedback")
+            });
             self.niri.display_handle.flush_clients().unwrap();
         }
 

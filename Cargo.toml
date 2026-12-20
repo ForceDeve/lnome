@@ -224,6 +224,10 @@ assets = [
 # wallpaper's timer or a screen refresh happened (State::refresh_if_needed).
 [patch.crates-io]
 calloop = { path = "vendor/calloop" }
+# lnome: answering an app's frame request no longer wakes the compositor again 1 ms later
+# (vendor/wayland-backend, Handle::run_pending_destructors). Our own copy: security fixes of
+# wayland-backend have to be carried over by hand.
+wayland-backend = { path = "vendor/wayland-backend" }
 
 [patch."https://github.com/Smithay/smithay.git"]
 smithay = { path = "vendor/smithay" }
