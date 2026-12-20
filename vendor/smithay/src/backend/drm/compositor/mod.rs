@@ -2311,14 +2311,18 @@ where
                                     &output_geometry.size.to_logical(1),
                                 )
                             }));
-                            config.damage_clips = PlaneDamageClips::from_damage(
-                                self.surface.device_fd(),
-                                config.properties.src,
-                                config.properties.dst,
-                                render_damage.iter().copied(),
-                            )
-                            .ok()
-                            .flatten();
+                            config.damage_clips = if self.surface.plane_info().damage_clips {
+                                PlaneDamageClips::from_damage(
+                                    self.surface.device_fd(),
+                                    config.properties.src,
+                                    config.properties.dst,
+                                    render_damage.iter().copied(),
+                                )
+                                .ok()
+                                .flatten()
+                            } else {
+                                None
+                            };
                             config.sync = Some((render_output_result.sync.clone(), None));
                         } else {
                             trace!("skipping primary plane, no damage");
@@ -3973,7 +3977,7 @@ where
         let element_damage = element.damage_since(scale, previous_commit);
         let has_element_damage = !element_damage.is_empty();
 
-        let damage_clips = if has_element_damage {
+        let damage_clips = if has_element_damage && plane.damage_clips {
             PlaneDamageClips::from_damage(
                 self.surface.device_fd(),
                 element_config.properties.src,

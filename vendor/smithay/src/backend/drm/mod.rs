@@ -147,6 +147,8 @@ pub struct PlaneInfo {
     pub formats: FormatSet,
     /// Recommended plane size in order of preference
     pub size_hints: Option<Vec<Size<u16, Physical>>>,
+    /// lnome: whether the plane takes a list of what changed (FB_DAMAGE_CLIPS)
+    pub damage_clips: bool,
 }
 
 fn planes(
@@ -194,6 +196,7 @@ fn planes(
                 zpos,
                 formats,
                 size_hints,
+                damage_clips: plane_has_property(dev, plane, "FB_DAMAGE_CLIPS").unwrap_or(false),
             };
             match type_ {
                 PlaneType::Primary => {
