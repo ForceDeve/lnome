@@ -10,7 +10,6 @@ pub mod freedesktop_screensaver;
 pub mod gnome_shell_introspect;
 pub mod gnome_shell_screenshot;
 pub mod mutter_display_config;
-pub mod mutter_service_channel;
 
 #[cfg(feature = "xdp-gnome-screencast")]
 pub mod mutter_screen_cast;
@@ -21,7 +20,6 @@ use self::freedesktop_a11y::KeyboardMonitor;
 use self::freedesktop_screensaver::ScreenSaver;
 use self::gnome_shell_introspect::Introspect;
 use self::mutter_display_config::DisplayConfig;
-use self::mutter_service_channel::ServiceChannel;
 
 trait Start: Interface {
     fn start(self) -> anyhow::Result<zbus::blocking::Connection>;
@@ -29,7 +27,6 @@ trait Start: Interface {
 
 #[derive(Default)]
 pub struct DBusServers {
-    pub conn_service_channel: Option<Connection>,
     pub conn_display_config: Option<Connection>,
     pub conn_screen_saver: Option<Connection>,
     pub conn_screen_shot: Option<Connection>,
@@ -50,20 +47,6 @@ impl DBusServers {
         let config = niri.config.borrow();
 
         let mut dbus = Self::default();
-
-        if is_session_instance {
-            let (to_niri, from_service_channel) = calloop::channel::channel();
-            let service_channel = ServiceChannel::new(to_niri);
-            niri.event_loop
-                .insert_source(from_service_channel, move |event, _, state| match event {
-                    calloop::channel::Event::Msg(new_client) => {
-                        state.niri.insert_client(new_client);
-                    }
-                    calloop::channel::Event::Closed => (),
-                })
-                .unwrap();
-            dbus.conn_service_channel = try_start(service_channel);
-        }
 
         if is_session_instance || config.debug.dbus_interfaces_in_non_session_instances {
             let (to_niri, from_display_config) = calloop::channel::channel();

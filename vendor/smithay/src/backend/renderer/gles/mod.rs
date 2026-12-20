@@ -1974,8 +1974,6 @@ impl GlesRenderer {
 
         let shader = format!("#version 100\n{}", src.as_ref());
         let program = unsafe { link_program(&self.gl, shaders::VERTEX_SHADER, &shader)? };
-        let debug_shader = format!("#version 100\n#define {}\n{}", shaders::DEBUG_FLAGS, src.as_ref());
-        let debug_program = unsafe { link_program(&self.gl, shaders::VERTEX_SHADER, &debug_shader)? };
 
         let vert = c"vert";
         let vert_position = c"vert_position";
@@ -1983,7 +1981,6 @@ impl GlesRenderer {
         let tex_matrix = c"tex_matrix";
         let size = c"size";
         let alpha = c"alpha";
-        let tint = c"tint";
 
         unsafe {
             Ok(GlesPixelProgram(Arc::new(GlesPixelProgramInner {
@@ -2024,49 +2021,7 @@ impl GlesRenderer {
                         })
                         .collect(),
                 },
-                debug: GlesPixelProgramInternal {
-                    program: debug_program,
-                    uniform_matrix: self
-                        .gl
-                        .GetUniformLocation(debug_program, matrix.as_ptr() as *const ffi::types::GLchar),
-                    uniform_tex_matrix: self
-                        .gl
-                        .GetUniformLocation(debug_program, tex_matrix.as_ptr() as *const ffi::types::GLchar),
-                    uniform_alpha: self
-                        .gl
-                        .GetUniformLocation(debug_program, alpha.as_ptr() as *const ffi::types::GLchar),
-                    uniform_size: self
-                        .gl
-                        .GetUniformLocation(debug_program, size.as_ptr() as *const ffi::types::GLchar),
-                    attrib_vert: self
-                        .gl
-                        .GetAttribLocation(debug_program, vert.as_ptr() as *const ffi::types::GLchar),
-                    attrib_position: self.gl.GetAttribLocation(
-                        debug_program,
-                        vert_position.as_ptr() as *const ffi::types::GLchar,
-                    ),
-                    additional_uniforms: additional_uniforms
-                        .iter()
-                        .map(|uniform| {
-                            let name = CString::new(uniform.name.as_bytes()).expect("Interior null in name");
-                            let location = self.gl.GetUniformLocation(
-                                debug_program,
-                                name.as_ptr() as *const ffi::types::GLchar,
-                            );
-                            (
-                                uniform.name.clone().into_owned(),
-                                UniformDesc {
-                                    location,
-                                    type_: uniform.type_,
-                                },
-                            )
-                        })
-                        .collect(),
-                },
                 destruction_callback_sender: self.gles_cleanup().sender.clone(),
-                uniform_tint: self
-                    .gl
-                    .GetUniformLocation(debug_program, tint.as_ptr() as *const ffi::types::GLchar),
             })))
         }
     }
@@ -2895,11 +2850,7 @@ impl GlesFrame<'_, '_> {
             if !tex.0.is_external { tex.0.format } else { None },
             tex.0.has_alpha,
         );
-        let program = if self.renderer.debug_flags.is_empty() {
-            &program_variant.normal
-        } else {
-            &program_variant.debug
-        };
+        let program = &program_variant.normal;
 
         // render
         let gl = &self.renderer.gl;
@@ -2934,15 +2885,6 @@ impl GlesFrame<'_, '_> {
             gl.UniformMatrix3fv(program.uniform_matrix, 1, ffi::FALSE, matrix.as_ptr());
             gl.UniformMatrix3fv(program.uniform_tex_matrix, 1, ffi::FALSE, tex_matrix.as_ptr());
             gl.Uniform1f(program.uniform_alpha, alpha);
-
-            if !self.renderer.debug_flags.is_empty() {
-                let tint = if self.renderer.debug_flags.contains(DebugFlags::TINT) {
-                    1.0f32
-                } else {
-                    0.0f32
-                };
-                gl.Uniform1f(program_variant.uniform_tint, tint);
-            }
 
             for uniform in additional_uniforms {
                 let desc = program
@@ -3096,11 +3038,7 @@ impl GlesFrame<'_, '_> {
         //apply output transformation
         matrix = self.current_projection * matrix;
 
-        let program = if self.renderer.debug_flags.is_empty() {
-            &pixel_shader.0.normal
-        } else {
-            &pixel_shader.0.debug
-        };
+        let program = &pixel_shader.0.normal;
 
         // render
         let gl = &self.renderer.gl;
@@ -3115,15 +3053,6 @@ impl GlesFrame<'_, '_> {
             gl.UniformMatrix3fv(program.uniform_tex_matrix, 1, ffi::FALSE, tex_matrix.as_ptr());
             gl.Uniform2f(program.uniform_size, size.w as f32, size.h as f32);
             gl.Uniform1f(program.uniform_alpha, alpha);
-            let tint = if self.renderer.debug_flags.contains(DebugFlags::TINT) {
-                1.0f32
-            } else {
-                0.0f32
-            };
-
-            if !self.renderer.debug_flags.is_empty() {
-                gl.Uniform1f(pixel_shader.0.uniform_tint, tint);
-            }
 
             for uniform in additional_uniforms {
                 let desc = program

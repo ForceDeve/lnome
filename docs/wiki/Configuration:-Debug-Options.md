@@ -36,7 +36,6 @@ debug {
 }
 
 binds {
-    Mod+Shift+Ctrl+T { toggle-debug-tint; }
     Mod+Shift+Ctrl+O { debug-toggle-opaque-regions; }
     Mod+Shift+Ctrl+D { debug-toggle-damage; }
 }
@@ -348,18 +347,6 @@ debug {
 ### Key Bindings
 
 These are not debug options, but rather key bindings.
-
-#### `toggle-debug-tint`
-
-Tints all surfaces green, unless they are being directly scanned out.
-
-Useful to check if direct scanout is working.
-
-```kdl
-binds {
-    Mod+Shift+Ctrl+T { toggle-debug-tint; }
-}
-```
 
 #### `debug-toggle-opaque-regions`
 

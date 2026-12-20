@@ -22,10 +22,6 @@ pub(in super::super) struct GlesTexProgramInternal {
 #[derive(Debug)]
 pub(in super::super) struct GlesTexProgramVariant {
     pub(in super::super) normal: GlesTexProgramInternal,
-    pub(in super::super) debug: GlesTexProgramInternal,
-
-    // debug flags
-    pub(in super::super) uniform_tint: ffi::types::GLint,
 }
 
 /// Gles texture shader
@@ -68,9 +64,6 @@ impl Drop for GlesTexProgramInner {
             let _ = self
                 .destruction_callback_sender
                 .send(CleanupResource::Program(variant.normal.program));
-            let _ = self
-                .destruction_callback_sender
-                .send(CleanupResource::Program(variant.debug.program));
         }
     }
 }
@@ -94,11 +87,7 @@ pub struct GlesPixelProgram(pub(in super::super) Arc<GlesPixelProgramInner>);
 #[derive(Debug)]
 pub(in super::super) struct GlesPixelProgramInner {
     pub(in super::super) normal: GlesPixelProgramInternal,
-    pub(in super::super) debug: GlesPixelProgramInternal,
     pub(in super::super) destruction_callback_sender: Sender<CleanupResource>,
-
-    // debug flags
-    pub(in super::super) uniform_tint: ffi::types::GLint,
 }
 
 #[derive(Debug)]
@@ -118,8 +107,5 @@ impl Drop for GlesPixelProgramInner {
         let _ = self
             .destruction_callback_sender
             .send(CleanupResource::Program(self.normal.program));
-        let _ = self
-            .destruction_callback_sender
-            .send(CleanupResource::Program(self.debug.program));
     }
 }

@@ -10,7 +10,7 @@ use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::egl::EGLDevice;
 use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::gles::GlesRenderer;
-use smithay::backend::renderer::{DebugFlags, ImportDma, ImportEgl, Renderer};
+use smithay::backend::renderer::{ImportDma, ImportEgl};
 use smithay::backend::winit::{self, WinitEvent, WinitGraphicsBackend};
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
 use smithay::reexports::calloop::LoopHandle;
@@ -300,11 +300,6 @@ impl Winit {
         }
 
         rv
-    }
-
-    pub fn toggle_debug_tint(&mut self) {
-        let renderer = self.backend.renderer();
-        renderer.set_debug_flags(renderer.debug_flags() ^ DebugFlags::TINT);
     }
 
     pub fn import_dmabuf(&mut self, dmabuf: &Dmabuf) -> bool {

@@ -1,13 +1,12 @@
-//! lnome: the GPU driver's own shader cache, filled before the desktop needs it.
+//! lnome: niri's shaders, compiled before the desktop needs them.
 //!
-//! The first time a driver sees a shader it compiles it: about a second for all of niri's, and the
-//! compiler's memory (some 60 MB with NVIDIA's) then stays with the program for good. Drivers keep
-//! the results on disk, so `niri warm-shaders` compiles them all in a program that ends right
-//! after. The installer runs it, and niri itself does at the first login with another driver.
+//! The first time a driver sees a shader it compiles it: about 0.4 s for all of niri's, and the
+//! compiler's memory (30 to 60 MB with NVIDIA's) then stays with the program for good. So they're
+//! kept on disk (smithay's shaders/store.rs), and it's `niri warm-shaders` that compiles them, a
+//! program that ends right after. The installer runs it, and niri itself does when one is missing:
+//! at the first login with another driver, say.
 
-use std::ffi::CStr;
 use std::fs::{self, File};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -17,63 +16,49 @@ use anyhow::{ensure, Context as _};
 use smithay::backend::allocator::gbm::GbmDevice;
 use smithay::backend::drm::DrmNode;
 use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
-use smithay::backend::renderer::gles::{ffi, GlesRenderer};
+use smithay::backend::renderer::gles::{forget_unused_programs, keep_programs_in, GlesRenderer};
 use smithay::utils::DeviceFd;
 
 use crate::render_helpers::{gen_cells, resources, shaders};
 
-/// What the cache was filled for: this build of niri, with this driver.
-fn wanted(renderer: &mut GlesRenderer) -> Option<String> {
-    let exe = fs::metadata(env::current_exe().ok()?).ok()?;
-    let gl = renderer
-        .with_context(|gl| unsafe {
-            [ffi::RENDERER, ffi::VERSION].map(|what| {
-                let s = gl.GetString(what);
-                if s.is_null() {
-                    return String::new();
-                }
-                CStr::from_ptr(s.cast()).to_string_lossy().into_owned()
-            })
-        })
-        .ok()?;
-    Some(format!(
-        "{}\n{}\nniri {} {}\n",
-        gl[0],
-        gl[1],
-        exe.size(),
-        exe.mtime()
-    ))
-}
+/// How long a shader nobody needed is kept: those of an older niri or driver.
+const KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-fn stamp(node: &DrmNode) -> Option<PathBuf> {
+fn store() -> Option<PathBuf> {
     let cache = env::var_os("XDG_CACHE_HOME")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
         .or_else(|| Some(Path::new(&env::var_os("HOME")?).join(".cache")))?;
-    Some(cache.join(format!("lnome/shaders-{}", node.minor())))
+    Some(cache.join("lnome/shaders"))
 }
 
-/// Has another process fill the cache, if it isn't yet, and waits for it. Whatever goes wrong,
-/// niri compiles what's missing itself.
-pub fn if_needed(renderer: &mut GlesRenderer, node: &DrmNode) {
-    let (Some(wanted), Some(stamp)) = (wanted(renderer), stamp(node)) else {
+/// Uses the shaders on disk from now on. To be called before there's a renderer.
+pub fn use_store(node: &DrmNode) {
+    let (Some(dir), Some(node)) = (store(), node.dev_path()) else {
         return;
     };
-    if fs::read_to_string(&stamp).is_ok_and(|was| was == wanted) {
+    keep_programs_in(
+        dir,
+        Some(Box::new(move |dir| compile_elsewhere(dir, &node))),
+    );
+}
+
+/// Has another process compile them all, and waits for it. Whatever goes wrong, niri compiles
+/// what's missing itself.
+fn compile_elsewhere(dir: &Path, node: &Path) {
+    // Nowhere to keep them: it would be for nothing.
+    let probe = dir.join(".writable");
+    if fs::create_dir_all(dir).is_err() || fs::write(&probe, "").is_err() {
         return;
     }
-    // Nowhere to note it down: there's likely no place for the driver's cache either.
-    let dir = stamp.parent().unwrap();
-    if fs::create_dir_all(dir).is_err() || fs::write(&stamp, "").is_err() {
-        return;
-    }
-    let (Ok(exe), Some(path)) = (env::current_exe(), node.dev_path()) else {
+    let _ = fs::remove_file(probe);
+    let Ok(exe) = env::current_exe() else {
         return;
     };
     let started = Instant::now();
     let child = Command::new(exe)
         .arg("warm-shaders")
-        .arg(path)
+        .arg(node)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn();
@@ -101,6 +86,9 @@ pub fn if_needed(renderer: &mut GlesRenderer, node: &DrmNode) {
 
 /// `niri warm-shaders [RENDER NODE]`: without one, for every GPU there is.
 pub fn run(node: Option<PathBuf>) -> anyhow::Result<()> {
+    if let Some(dir) = store() {
+        keep_programs_in(dir, None);
+    }
     let nodes = match node {
         Some(node) => vec![node],
         None => fs::read_dir("/dev/dri")
@@ -121,11 +109,12 @@ pub fn run(node: Option<PathBuf>) -> anyhow::Result<()> {
             Err(err) => println!("{}: {err:#}", node.display()),
         }
     }
+    forget_unused_programs(KEEP);
     Ok(())
 }
 
 fn warm(path: &Path) -> anyhow::Result<()> {
-    let node = DrmNode::from_path(path).context("not a GPU")?;
+    DrmNode::from_path(path).context("not a GPU")?;
     let file = File::options().read(true).write(true).open(path)?;
     let gbm = GbmDevice::new(DeviceFd::from(std::os::fd::OwnedFd::from(file)))?;
     let display = unsafe { EGLDisplay::new(gbm)? };
@@ -140,12 +129,5 @@ fn warm(path: &Path) -> anyhow::Result<()> {
     let _ = shaders::scaled_surface(&mut renderer);
     let _ = shaders::cells_surface(&mut renderer);
     gen_cells::warm(&mut renderer);
-
-    if let (Some(wanted), Some(stamp)) = (wanted(&mut renderer), stamp(&node)) {
-        // The driver writes its cache as the context goes.
-        drop(renderer);
-        fs::create_dir_all(stamp.parent().unwrap())?;
-        fs::write(stamp, wanted)?;
-    }
     Ok(())
 }

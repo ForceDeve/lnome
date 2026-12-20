@@ -107,6 +107,7 @@ struct Shell {
     /// The app grid's apps, layout, icons and names, prepared on a worker thread so opening is
     /// instant. Refreshed in the background after each use.
     grid_data: Option<Arc<Prepared>>,
+    tidying: bool,
     grid_worker: std::sync::mpsc::Sender<u32>,
 
     // Top status widgets.
@@ -204,6 +205,12 @@ struct OsdSeen {
 fn main() -> anyhow::Result<()> {
     // Before any thread exists: setlocale isn't thread-safe.
     sources::init_time_locale();
+
+    // Pictures (covers, a menu as large as the screen) go back to the system as soon as they're
+    // dropped. Left alone, the C library would raise this limit to the largest one it has seen, and
+    // keep their memory between smaller pieces that are still in use.
+    // SAFETY: a plain call into the C library.
+    unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 512 * 1024) };
 
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -421,15 +428,13 @@ fn main() -> anyhow::Result<()> {
             if grid_tx.send(data).is_err() {
                 break;
             }
-            // What drawing the icons and the closed grid needed goes back to the system.
-            // SAFETY: a plain call into the C library, which locks for itself.
-            unsafe { libc::malloc_trim(0) };
         }
     })?;
     handle
         .insert_source(grid_rx, |event, _, shell: &mut Shell| {
             if let channel::Event::Msg(data) = event {
                 shell.grid_data = Some(data);
+                shell.tidy_soon();
             }
         })
         .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -451,6 +456,7 @@ fn main() -> anyhow::Result<()> {
         keyboard: None,
         app_grid: None,
         grid_data: None,
+        tidying: false,
         grid_worker,
         status,
         status_layer,
@@ -858,6 +864,23 @@ impl Shell {
         self.app_grid = Some(AppGrid::new(layer, data));
     }
 
+    /// Gives the memory of what was just shown back to the system, once it's gone for good: pictures
+    /// as large as the screen, which the C library would keep for later.
+    fn tidy_soon(&mut self) {
+        if self.tidying {
+            return;
+        }
+        self.tidying = self
+            .handle
+            .insert_source(Timer::from_duration(Duration::from_secs(2)), |_, _, shell: &mut Shell| {
+                shell.tidying = false;
+                // SAFETY: a plain call into the C library, which locks for itself.
+                unsafe { libc::malloc_trim(0) };
+                TimeoutAction::Drop
+            })
+            .is_ok();
+    }
+
     /// Closes the grid and refreshes its data in the background (new apps, changed layout).
     fn close_app_grid(&mut self) {
         if self.app_grid.take().is_some() {
@@ -1231,6 +1254,7 @@ impl Shell {
 
     /// The popup is gone (collapsed, or dismissed by the compositor).
     fn quick_gone(&mut self) {
+        self.tidy_soon();
         self.update_bar_later();
         self.quick.destroyed();
         if !self.center.is_open() {
@@ -1440,6 +1464,7 @@ impl Shell {
     }
 
     fn osd_gone(&mut self) {
+        self.tidy_soon();
         if let Some(t) = self.osd_timer.take() {
             self.handle.remove(t);
         }
@@ -1615,6 +1640,7 @@ impl Shell {
     }
 
     fn center_gone(&mut self) {
+        self.tidy_soon();
         self.update_bar_later();
         self.center.destroyed();
         self.update_bars();
@@ -2105,6 +2131,7 @@ impl Shell {
         if self.media.panel.open.is_none() {
             return;
         }
+        self.tidy_soon();
         self.update_bar_later();
         self.media.panel.destroyed();
         self.update_bars();

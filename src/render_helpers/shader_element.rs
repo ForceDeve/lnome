@@ -9,7 +9,6 @@ use smithay::backend::renderer::gles::{
     UniformDesc, UniformName,
 };
 use smithay::backend::renderer::utils::{CommitCounter, OpaqueRegions};
-use smithay::backend::renderer::DebugFlags;
 use smithay::utils::user_data::UserDataMap;
 use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size};
 
@@ -43,8 +42,6 @@ pub struct ShaderProgram(Rc<ShaderProgramInner>);
 #[derive(Debug)]
 struct ShaderProgramInner {
     normal: ShaderProgramInternal,
-    debug: ShaderProgramInternal,
-    uniform_tint: ffi::types::GLint,
 }
 
 #[derive(Debug)]
@@ -76,9 +73,6 @@ unsafe fn compile_program(
 ) -> Result<ShaderProgram, GlesError> {
     let shader = format!("#version 100\n{src}");
     let program = unsafe { link_program(gl, include_str!("shaders/texture.vert"), &shader)? };
-    let debug_shader = format!("#version 100\n#define DEBUG_FLAGS\n{src}");
-    let debug_program =
-        unsafe { link_program(gl, include_str!("shaders/texture.vert"), &debug_shader)? };
 
     let vert = c"vert";
     let vert_position = c"vert_position";
@@ -87,7 +81,6 @@ unsafe fn compile_program(
     let size = c"niri_size";
     let scale = c"niri_scale";
     let alpha = c"niri_alpha";
-    let tint = c"niri_tint";
 
     Ok(ShaderProgram(Rc::new(ShaderProgramInner {
         normal: ShaderProgramInternal {
@@ -123,40 +116,6 @@ unsafe fn compile_program(
                 })
                 .collect(),
         },
-        debug: ShaderProgramInternal {
-            program: debug_program,
-            uniform_matrix: gl.GetUniformLocation(debug_program, matrix.as_ptr()),
-            uniform_tex_matrix: gl.GetUniformLocation(debug_program, tex_matrix.as_ptr()),
-            uniform_size: gl.GetUniformLocation(debug_program, size.as_ptr()),
-            uniform_scale: gl.GetUniformLocation(debug_program, scale.as_ptr()),
-            uniform_alpha: gl.GetUniformLocation(debug_program, alpha.as_ptr()),
-            attrib_vert: gl.GetAttribLocation(debug_program, vert.as_ptr()),
-            attrib_vert_position: gl.GetAttribLocation(debug_program, vert_position.as_ptr()),
-            additional_uniforms: additional_uniforms
-                .iter()
-                .map(|uniform| {
-                    let name =
-                        CString::new(uniform.name.as_bytes()).expect("Interior null in name");
-                    let location = gl.GetUniformLocation(debug_program, name.as_ptr());
-                    (
-                        uniform.name.clone().into_owned(),
-                        UniformDesc {
-                            location,
-                            type_: uniform.type_,
-                        },
-                    )
-                })
-                .collect(),
-            texture_uniforms: texture_uniforms
-                .iter()
-                .map(|name_| {
-                    let name = CString::new(name_.as_bytes()).expect("Interior null in name");
-                    let location = gl.GetUniformLocation(debug_program, name.as_ptr());
-                    (name_.to_string(), location)
-                })
-                .collect(),
-        },
-        uniform_tint: gl.GetUniformLocation(debug_program, tint.as_ptr()),
     })))
 }
 
@@ -175,7 +134,6 @@ impl ShaderProgram {
     pub fn destroy(self, renderer: &mut GlesRenderer) -> Result<(), GlesError> {
         renderer.with_context(move |gl| unsafe {
             gl.DeleteProgram(self.0.normal.program);
-            gl.DeleteProgram(self.0.debug.program);
         })
     }
 }
@@ -425,17 +383,10 @@ impl RenderElement<GlesRenderer> for ShaderRenderElement {
         //apply output transformation
         matrix = Mat3::from_cols_array(frame.projection()) * matrix;
 
-        let has_debug = !frame.debug_flags().is_empty();
-        let has_tint = frame.debug_flags().contains(DebugFlags::TINT);
-
         // render
         let span_loc = smithay::gpu_span_location!("draw shader");
         frame.with_profiled_context(span_loc, move |gl| -> Result<(), GlesError> {
-            let program = if has_debug {
-                &shader.0.debug
-            } else {
-                &shader.0.normal
-            };
+            let program = &shader.0.normal;
 
             unsafe {
                 for (i, texture) in self.textures.values().enumerate() {
@@ -476,11 +427,6 @@ impl RenderElement<GlesRenderer> for ShaderRenderElement {
                 gl.Uniform2f(program.uniform_size, dest.size.w as f32, dest.size.h as f32);
                 gl.Uniform1f(program.uniform_scale, self.scale);
                 gl.Uniform1f(program.uniform_alpha, self.alpha);
-
-                let tint = if has_tint { 1.0f32 } else { 0.0f32 };
-                if has_debug {
-                    gl.Uniform1f(shader.0.uniform_tint, tint);
-                }
 
                 for uniform in &*self.additional_uniforms {
                     let desc =

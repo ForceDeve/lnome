@@ -125,14 +125,6 @@ impl Backend {
         }
     }
 
-    pub fn toggle_debug_tint(&mut self) {
-        match self {
-            Backend::Tty(tty) => tty.toggle_debug_tint(),
-            Backend::Winit(winit) => winit.toggle_debug_tint(),
-            Backend::Headless(_) => (),
-        }
-    }
-
     pub fn import_dmabuf(&mut self, dmabuf: &Dmabuf) -> bool {
         match self {
             Backend::Tty(tty) => tty.import_dmabuf(dmabuf),
