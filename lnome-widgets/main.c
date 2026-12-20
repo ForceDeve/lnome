@@ -486,6 +486,11 @@ static void surface_drop(LnomeWidget *w) {
 
 static void widget_free(gpointer data) {
 	LnomeWidget *w = data;
+	if (A.dragging && A.pressed == w) { // taken away in the middle of a drag
+		A.dragging = A.grid_dirty = FALSE;
+		surface_clear(&A.grid);
+		surface_clear(&A.ghost);
+	}
 	if (w->self)
 		w->class->destroy(w->self);
 	surface_drop(w);

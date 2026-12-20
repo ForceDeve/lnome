@@ -119,6 +119,7 @@ if [ -n "${SUDO_USER:-}" ] && [ ! -e "$PICTURES/$SUDO_UID.rgba" ]; then
 fi
 
 install -m644 "$REPO/resources/greeter/greetd.toml" /etc/greetd/lnome.toml
+install -m644 "$REPO/resources/greeter/lnome-textlogin.service" /etc/systemd/system/
 install -d -m755 /etc/systemd/system/greetd.service.d
 install -m644 "$REPO/resources/greeter/lnome.conf" /etc/systemd/system/greetd.service.d/lnome.conf
 

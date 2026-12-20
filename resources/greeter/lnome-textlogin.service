@@ -1,0 +1,21 @@
+# The last way in: if greetd itself can't run and there's no GDM, a text login comes to the front.
+[Unit]
+Description=Text login, because the login screen can't start
+ConditionPathExists=!/usr/sbin/gdm3
+After=systemd-user-sessions.service
+
+[Service]
+Type=idle
+# (-: without chvt it's still there, behind Ctrl+Alt+F8.)
+ExecStartPre=-/bin/chvt 8
+ExecStart=-/sbin/agetty --noclear tty8 linux
+Restart=always
+RestartSec=0
+UtmpIdentifier=tty8
+TTYPath=/dev/tty8
+TTYReset=yes
+TTYVHangup=yes
+StandardInput=tty
+StandardOutput=tty
+IgnoreSIGPIPE=no
+SendSIGHUP=yes

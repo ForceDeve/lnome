@@ -220,6 +220,8 @@ pub struct Niri {
 
     /// Whether niri was run with `--session`
     pub is_session_instance: bool,
+    /// lnome: when the next lock screen is started after one died, and how many were.
+    lock_revival: Option<(Instant, u32)>,
 
     /// Name of the Wayland socket.
     ///
@@ -2832,6 +2834,7 @@ impl Niri {
                 Timer::from_duration(Duration::from_secs(1)),
                 |_, _, state| {
                     state.niri.send_frame_callbacks_on_fallback_timer();
+                    state.niri.revive_lock();
                     TimeoutAction::ToDuration(Duration::from_secs(1))
                 },
             )
@@ -2903,6 +2906,7 @@ impl Niri {
             login_backgrounds: None,
             socket_name,
             display_handle,
+            lock_revival: None,
             is_session_instance,
             start_time: Instant::now(),
             is_at_startup: true,
@@ -6811,6 +6815,39 @@ impl Niri {
                 deadline_token,
             };
         }
+    }
+
+    /// lnome: the lock screen died while the session is locked. It stays locked, but nobody could
+    /// type a password any more: start another one, the plain one if that keeps happening.
+    fn revive_lock(&mut self) {
+        let dead = matches!(&self.lock_state, LockState::Locked(lock) if !lock.is_alive());
+        if !dead || !self.is_session_instance {
+            // (A new one that dies soon counts as the same trouble.)
+            if self.lock_revival.is_some_and(|(next, _)| {
+                next.elapsed() > Duration::from_secs(60) || !self.is_locked()
+            }) {
+                self.lock_revival = None;
+            }
+            return;
+        }
+
+        let now = Instant::now();
+        let tries = match self.lock_revival {
+            Some((next, _)) if now < next => return,
+            Some((_, tries)) => tries,
+            None => 0,
+        };
+        // Time to start and lock; less and less often if it's no use.
+        let pause = Duration::from_secs(5 << tries.min(3));
+        self.lock_revival = Some((now + pause, tries + 1));
+
+        let plain = if tries < 2 { "0" } else { "1" };
+        warn!(
+            "the lock screen died; starting another one (try {}, plain {plain})",
+            tries + 1
+        );
+        let plain = format!("LNOME_LOCK_PLAIN={plain}");
+        crate::utils::spawning::spawn(vec!["env".to_owned(), plain, "lnome-lock".to_owned()], None);
     }
 
     pub fn maybe_continue_to_locking(&mut self) {

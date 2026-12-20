@@ -97,6 +97,7 @@ struct Locker {
     mods: Modifiers,
     password: String,
     status: Status,
+    checking_since: Instant,
     failures: u32,
     auth: std::sync::mpsc::Sender<Vec<u8>>,
     wallpaper: Option<Pixmap>,
@@ -121,6 +122,9 @@ struct Locker {
     exit: bool,
 }
 
+/// A password check never takes this long (a wrong one: ~2 s; a fingerprint reader: ~30 s).
+const CHECK_AT_MOST: Duration = Duration::from_secs(60);
+
 /// Overwrites a String's bytes before freeing it.
 fn wipe(s: &mut String) {
     // SAFETY: zero bytes are valid UTF-8.
@@ -141,7 +145,7 @@ pub fn run(daemonize: bool) -> anyhow::Result<()> {
     // Password checks run on a worker thread (pam_unix sleeps ~2 s after a wrong password).
     let (auth, requests) = std::sync::mpsc::channel::<Vec<u8>>();
     let (done_tx, done_rx) = channel::channel::<Result<(), String>>();
-    std::thread::Builder::new().name("pam".into()).spawn(move || {
+    let checker = std::thread::Builder::new().name("pam".into()).spawn(move || {
         while let Ok(pw) = requests.recv() {
             if done_tx.send(pam::authenticate(pw)).is_err() {
                 break;
@@ -176,6 +180,7 @@ pub fn run(daemonize: bool) -> anyhow::Result<()> {
         mods: Modifiers::default(),
         password: String::new(),
         status: Status::Idle,
+        checking_since: Instant::now(),
         failures: 0,
         auth,
         wallpaper: None,
@@ -248,6 +253,12 @@ pub fn run(daemonize: bool) -> anyhow::Result<()> {
 
     while !l.exit {
         event_loop.dispatch(Duration::from_millis(500), &mut l)?;
+        // Without the thread that checks passwords, or with one that's stuck, no password would ever
+        // do. The session stays locked when this ends like that, and niri starts a new lock screen.
+        let stuck = l.status == Status::Checking && l.checking_since.elapsed() > CHECK_AT_MOST;
+        if !l.exit && (stuck || checker.is_finished()) {
+            anyhow::bail!("the password checker {}", if stuck { "is stuck" } else { "died" });
+        }
         // A failure message goes away after a few seconds.
         if let Status::Failed(at) = l.status {
             if at.elapsed() > Duration::from_secs(4) {
@@ -588,6 +599,7 @@ impl Locker {
                 }
                 let pw = std::mem::take(&mut self.password).into_bytes();
                 self.status = Status::Checking;
+                self.checking_since = Instant::now();
                 if self.auth.send(pw).is_err() {
                     self.status = Status::Failed(Instant::now());
                 }
