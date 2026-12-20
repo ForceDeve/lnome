@@ -2298,17 +2298,18 @@ impl State {
             Action::MinimizeWindow => {
                 if let Some(mapped) = self.niri.layout.focus() {
                     let window = mapped.window.clone();
-                    self.niri.layout.minimize_window(&window);
-                    self.niri.queue_redraw_all();
+                    self.minimize_window(&window);
                 }
             }
             Action::MinimizeWindowById(id) => {
                 let window = self.niri.layout.windows().find(|(_, m)| m.id().get() == id);
                 let window = window.map(|(_, m)| m.window.clone());
                 if let Some(window) = window {
-                    self.niri.layout.minimize_window(&window);
-                    self.niri.queue_redraw_all();
+                    self.minimize_window(&window);
                 }
+            }
+            Action::SetWindowIcons(places) => {
+                self.niri.window_icons = crate::utils::parse_window_icons(&places);
             }
             Action::SetTilingMode(enabled) => {
                 crate::window::set_tiling_mode(enabled);
@@ -3229,7 +3230,7 @@ impl State {
             return;
         }
         match part {
-            FramePart::Minimize => self.niri.layout.minimize_window(&window),
+            FramePart::Minimize => self.minimize_window(&window),
             FramePart::Maximize => {
                 self.niri.layout.activate_window(&window);
                 self.niri.layout.toggle_maximized(&window);

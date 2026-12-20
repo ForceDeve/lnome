@@ -1,5 +1,7 @@
 use smithay::delegate_layer_shell;
-use smithay::desktop::{layer_map_for_output, LayerSurface, PopupKind, WindowSurfaceType};
+use smithay::desktop::{
+    layer_map_for_output, KeepDismissedPopups, LayerSurface, PopupKind, WindowSurfaceType,
+};
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::{add_pre_commit_hook, get_parent, with_states, HookId};
@@ -39,6 +41,13 @@ impl WlrLayerShellHandler for State {
         let wl_surface = surface.wl_surface().clone();
         let is_new = self.niri.unmapped_layer_surfaces.insert(wl_surface);
         assert!(is_new);
+
+        // lnome: the shell's menus shrink back into their pill after a click beside them.
+        if namespace.starts_with("lnome-") {
+            with_states(surface.wl_surface(), |states| {
+                states.data_map.insert_if_missing(|| KeepDismissedPopups);
+            });
+        }
 
         let mut map = layer_map_for_output(&output);
         map.map_layer(&LayerSurface::new(surface, namespace))
@@ -116,7 +125,9 @@ impl State {
             let was_unmapped = self.niri.unmapped_layer_surfaces.remove(surface);
             if was_unmapped && self.niri.startup_curtain.is_some() {
                 // After this commit is in: lift it then, if that was the last one missing.
-                self.niri.event_loop.insert_idle(|state| state.lift_curtain(false));
+                self.niri
+                    .event_loop
+                    .insert_idle(|state| state.lift_curtain(false));
             }
 
             // Resolve rules for newly mapped layer surfaces.

@@ -95,6 +95,7 @@ static int by_text(gconstpointer a, gconstpointer b) {
 }
 
 void pages_load(void) {
+	extras_load();
 	if (!packages)
 		packages = g_ptr_array_new();
 	for (guint i = 0; i < packages->len; i++)

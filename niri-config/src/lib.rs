@@ -1614,6 +1614,18 @@ mod tests {
                     },
                     custom_shader: None,
                 },
+                window_minimize: WindowMinimizeAnim {
+                    anim: Animation {
+                        off: false,
+                        kind: Easing(
+                            EasingParams {
+                                duration_ms: 220,
+                                curve: EaseOutCubic,
+                            },
+                        ),
+                    },
+                    custom_shader: None,
+                },
                 horizontal_view_movement: HorizontalViewMovementAnim(
                     Animation {
                         off: false,

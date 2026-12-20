@@ -1,4 +1,5 @@
 use std::cmp::{max, min};
+use std::collections::HashMap;
 use std::ffi::{CString, OsStr};
 use std::fmt::Display;
 use std::io::Write;
@@ -154,7 +155,11 @@ pub fn is_cef(client: &std::os::unix::net::UnixStream) -> bool {
     use std::io::BufRead;
     use std::os::fd::AsRawFd;
 
-    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     // SAFETY: `cred` and `len` are valid for what SO_PEERCRED writes.
     let ret = unsafe {
@@ -200,6 +205,21 @@ pub fn version() -> String {
 pub fn get_monotonic_time() -> Duration {
     let ts = clock_gettime(ClockId::Monotonic);
     Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
+}
+
+/// lnome: `id:x,y,w,h;…` (niri_ipc's `SetWindowIcons`); what doesn't parse is left out.
+pub fn parse_window_icons(places: &str) -> HashMap<u64, Rectangle<i32, Logical>> {
+    let parse = |place: &str| {
+        let (id, rect) = place.split_once(':')?;
+        let mut n = rect.split(',').map(|v| v.parse::<i32>().ok());
+        let (x, y, w, h) = (n.next()??, n.next()??, n.next()??, n.next()??);
+        let ok = w > 0 && h > 0 && [x, y, w, h].iter().all(|v| v.abs() < 1 << 20);
+        ok.then_some((
+            id.parse().ok()?,
+            Rectangle::new(Point::from((x, y)), Size::from((w, h))),
+        ))
+    };
+    places.split(';').filter_map(parse).collect()
 }
 
 pub fn center(rect: Rectangle<i32, Logical>) -> Point<i32, Logical> {

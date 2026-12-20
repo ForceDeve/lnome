@@ -1300,11 +1300,17 @@ impl Panel {
         (w.max(pill_w).ceil() as i32, h.ceil() as i32)
     }
 
-    pub fn begin(&mut self, popup: Popup, pill_w: f32) {
+    /// How far open it is.
+    pub fn progress(&self) -> f32 {
+        self.p
+    }
+
+    /// `from`: how far open it starts (opened again while it was closing).
+    pub fn begin(&mut self, popup: Popup, pill_w: f32, from: f32) {
         self.epoch += 1;
         self.open =
             Some(PanelOpen { popup, configured: false, frame_pending: false, dirty: false, pill_w, still: None, moving: Moving::default() });
-        (self.p, self.target) = (0., 1.);
+        (self.p, self.target) = (if crate::motion::get().menus { from } else { 1. }, 1.);
         self.last_tick = None;
         self.hover = None;
         self.pressed = None;
@@ -1337,7 +1343,7 @@ impl Panel {
         let now = Instant::now();
         let dt = self.last_tick.map_or(1. / 60., |t| (now - t).as_secs_f32()).clamp(0.001, 0.05);
         self.last_tick = Some(now);
-        let step = dt / OPEN_SECS;
+        let step = crate::motion::menu_step(dt, OPEN_SECS);
         self.p = if self.p < self.target { (self.p + step).min(self.target) } else { (self.p - step).max(self.target) };
         if !self.animating() {
             self.last_tick = None;

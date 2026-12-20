@@ -338,6 +338,9 @@ pub struct Niri {
     pub ext_data_control_state: ExtDataControlState,
     pub popups: PopupManager,
     pub popup_grab: Option<PopupGrabState>,
+
+    /// lnome: where the dock has each window's icon, on its surface (`SetWindowIcons`).
+    pub window_icons: HashMap<u64, Rectangle<i32, Logical>>,
     pub presentation_state: PresentationState,
     pub security_context_state: SecurityContextState,
     pub gamma_control_manager_state: GammaControlManagerState,
@@ -1877,6 +1880,16 @@ impl State {
             shaders_changed = true;
         }
 
+        if config.animations.window_minimize.custom_shader
+            != old_config.animations.window_minimize.custom_shader
+        {
+            let src = config.animations.window_minimize.custom_shader.as_deref();
+            self.backend.with_primary_renderer(|renderer| {
+                shaders::set_custom_minimize_program(renderer, src);
+            });
+            shaders_changed = true;
+        }
+
         if config.cursor.hide_after_inactive_ms != old_config.cursor.hide_after_inactive_ms {
             cursor_inactivity_timeout_changed = true;
         }
@@ -2486,6 +2499,66 @@ impl State {
         });
     }
 
+    /// lnome: hides a window, shrinking it into its icon in the dock (`animations.window-minimize`).
+    pub fn minimize_window(&mut self, window: &Window) {
+        if let Some(target) = self.minimize_target(window) {
+            let output = self.niri.layout.output_of(window).cloned();
+            for window in self.niri.layout.minimize_family(window) {
+                self.store_unmap_snapshot(&window, output.as_ref());
+                self.backend.with_primary_renderer(|renderer| {
+                    self.niri
+                        .layout
+                        .start_minimize_animation(renderer, &window, target);
+                });
+            }
+        }
+        self.niri.layout.minimize_window(window);
+        self.niri.queue_redraw_all();
+    }
+
+    /// Where on its output a window goes when minimized. `None`: it just disappears.
+    fn minimize_target(&self, window: &Window) -> Option<Rectangle<f64, Logical>> {
+        {
+            let config = self.niri.config.borrow();
+            let anim = &config.animations;
+            if anim.off || anim.window_minimize.anim.off {
+                return None;
+            }
+        }
+        let layout = &self.niri.layout;
+        if layout.is_overview_open() || layout.is_window_minimized(window) {
+            return None;
+        }
+        let output = layout.output_of(window)?;
+        // Not one on a workspace that isn't shown.
+        let ws = layout.monitor_for_output(output)?.active_workspace_ref();
+        if !ws.has_window(window) {
+            return None;
+        }
+        let (_, mapped) = layout.windows().find(|(_, m)| m.window == *window)?;
+
+        let map = layer_map_for_output(output);
+        let dock = map
+            .layers()
+            .find(|l| l.namespace() == "lnome-dock")
+            .and_then(|l| map.layer_geometry(l));
+        let rect = match (dock, self.niri.window_icons.get(&mapped.id().get())) {
+            (Some(dock), Some(icon)) => Rectangle::new(dock.loc + icon.loc, icon.size),
+            (at, _) => {
+                let size = Size::from((48, 48));
+                let centre = match at {
+                    Some(dock) => center(dock),
+                    None => {
+                        let size = output_size(output).to_i32_round();
+                        Point::from((size.w / 2, size.h))
+                    }
+                };
+                Rectangle::new(centre - Point::from((size.w / 2, size.h / 2)), size)
+            }
+        };
+        Some(rect.to_f64())
+    }
+
     #[cfg(not(feature = "xdp-gnome-screencast"))]
     pub fn set_dynamic_cast_target(&mut self, _target: CastTarget) {}
 
@@ -2975,6 +3048,7 @@ impl Niri {
             ext_data_control_state,
             popups: PopupManager::default(),
             popup_grab: None,
+            window_icons: HashMap::new(),
             suppressed_keys: HashSet::new(),
             suppressed_buttons: HashSet::new(),
             bind_cooldown_timers: HashMap::new(),

@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use anyhow::Context as _;
 use glam::{Mat3, Vec2};
@@ -11,6 +10,7 @@ use smithay::backend::renderer::gles::{GlesRenderer, Uniform};
 use smithay::backend::renderer::Texture;
 use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
 
+use super::closing_window::{minimized_at, target_uniform};
 use crate::animation::Animation;
 use crate::niri_render_elements;
 use crate::render_helpers::offscreen::{OffscreenBuffer, OffscreenData, OffscreenRenderElement};
@@ -22,6 +22,8 @@ pub struct OpenAnimation {
     anim: Animation,
     random_seed: f32,
     buffer: OffscreenBuffer,
+    /// lnome: restoring a minimized window: the icon it comes out of.
+    restore_from: Option<Rectangle<f64, Logical>>,
 }
 
 niri_render_elements! {
@@ -37,7 +39,13 @@ impl OpenAnimation {
             anim,
             random_seed: fastrand::f32(),
             buffer: OffscreenBuffer::default(),
+            restore_from: None,
         }
+    }
+
+    pub fn restoring_from(mut self, icon: Rectangle<f64, Logical>) -> Self {
+        self.restore_from = Some(icon);
+        self
     }
 
     pub fn is_done(&self) -> bool {
@@ -55,15 +63,22 @@ impl OpenAnimation {
         scale: Scale<f64>,
         alpha: f32,
     ) -> anyhow::Result<(OpeningWindowRenderElement, OffscreenData)> {
-        let progress = self.anim.value();
-        let clamped_progress = self.anim.clamped_value().clamp(0., 1.);
+        let mut progress = self.anim.value();
+        let mut clamped_progress = self.anim.clamped_value().clamp(0., 1.);
+        let mut program = ProgramType::Open;
+        if self.restore_from.is_some() {
+            // Minimizing, backwards.
+            progress = 1. - progress;
+            clamped_progress = 1. - clamped_progress;
+            program = ProgramType::Minimize;
+        }
 
         let (elem, _sync_point, mut data) = self
             .buffer
             .render(renderer, scale, elements)
             .context("error rendering to offscreen buffer")?;
 
-        if Shaders::get(renderer).program(ProgramType::Open).is_some() {
+        if Shaders::get(renderer).program(program).is_some() {
             // OffscreenBuffer renders with Transform::Normal and the scale that we passed, so we
             // can assume that below.
             let offset = elem.offset();
@@ -80,11 +95,19 @@ impl OpenAnimation {
             let diff = diff.to_physical_precise_round(scale).to_logical(scale);
             area.loc -= diff;
             area.size += diff.upscale(2.).to_size();
+            if let Some(icon) = self.restore_from {
+                area = area.merge(icon);
+                let loc = area.loc.to_physical_precise_round::<_, i32>(scale);
+                area.loc = loc.to_f64().to_logical(scale);
+            }
 
             let area_loc = Vec2::new(area.loc.x as f32, area.loc.y as f32);
             let area_size = Vec2::new(area.size.w as f32, area.size.h as f32);
 
             let geo_loc = Vec2::new(location.x as f32, location.y as f32);
+            let target = self
+                .restore_from
+                .map(|icon| target_uniform(icon, location, geo_size));
             let geo_size = Vec2::new(geo_size.w as f32, geo_size.h as f32);
 
             let input_to_geo = Mat3::from_scale(area_size / geo_size)
@@ -97,20 +120,23 @@ impl OpenAnimation {
             let geo_to_tex =
                 Mat3::from_translation(-tex_loc / tex_size) * Mat3::from_scale(geo_size / tex_size);
 
+            let mut uniforms = vec![
+                mat3_uniform("niri_input_to_geo", input_to_geo),
+                Uniform::new("niri_geo_size", geo_size.to_array()),
+                mat3_uniform("niri_geo_to_tex", geo_to_tex),
+                Uniform::new("niri_progress", progress as f32),
+                Uniform::new("niri_clamped_progress", clamped_progress as f32),
+                Uniform::new("niri_random_seed", self.random_seed),
+            ];
+            uniforms.extend(target);
+
             let elem = ShaderRenderElement::new(
-                ProgramType::Open,
+                program,
                 area.size,
                 None,
                 scale.x as f32,
                 alpha,
-                Rc::new([
-                    mat3_uniform("niri_input_to_geo", input_to_geo),
-                    Uniform::new("niri_geo_size", geo_size.to_array()),
-                    mat3_uniform("niri_geo_to_tex", geo_to_tex),
-                    Uniform::new("niri_progress", progress as f32),
-                    Uniform::new("niri_clamped_progress", clamped_progress as f32),
-                    Uniform::new("niri_random_seed", self.random_seed),
-                ]),
+                uniforms.into(),
                 HashMap::from([(String::from("niri_tex"), texture.clone())]),
                 Kind::Unspecified,
             )
@@ -119,6 +145,18 @@ impl OpenAnimation {
             // We're drawing the shader, not the offscreen itself.
             data.id = elem.id().clone();
 
+            return Ok((elem.into(), data));
+        }
+
+        if let Some(icon) = self.restore_from {
+            let at = minimized_at(location, geo_size, icon, clamped_progress);
+            let elem = elem.with_alpha(at.alpha * alpha);
+            let elem = RescaleRenderElement::from_element(elem, Point::from((0, 0)), at.scale);
+            let elem = RelocateRenderElement::from_element(
+                elem,
+                at.loc.to_physical_precise_round(scale),
+                Relocate::Relative,
+            );
             return Ok((elem.into(), data));
         }
 

@@ -500,8 +500,7 @@ impl XdgShellHandler for State {
             .find_window_and_output(toplevel.wl_surface())
         {
             let window = mapped.window.clone();
-            self.niri.layout.minimize_window(&window);
-            self.niri.queue_redraw_all();
+            self.minimize_window(&window);
         }
     }
 

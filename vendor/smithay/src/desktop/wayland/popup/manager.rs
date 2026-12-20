@@ -188,7 +188,8 @@ impl PopupManager {
             let tree = states.data_map.get::<PopupTree>();
 
             if let Some(tree) = tree {
-                tree.dismiss_popup(popup);
+                let keep = states.data_map.get::<KeepDismissedPopups>().is_some();
+                tree.dismiss_popup(popup, keep);
             }
         });
         Ok(())
@@ -211,6 +212,11 @@ impl PopupManager {
         self.unmapped_popups.retain(|surf| surf.alive());
     }
 }
+
+/// lnome: in a root surface's data map: its popups, once dismissed, stay on screen until the client
+/// destroys them, so it can play a closing animation.
+#[derive(Debug)]
+pub struct KeepDismissedPopups;
 
 /// Finds the toplevel wl_surface this popup belongs to.
 ///
@@ -315,8 +321,16 @@ impl PopupTree {
         tree.children.push(PopupNode::new(popup));
     }
 
-    fn dismiss_popup(&self, popup: &PopupKind) {
+    fn dismiss_popup(&self, popup: &PopupKind, keep: bool) {
         let mut tree = self.0.lock().unwrap();
+
+        if keep {
+            // Only told; `cleanup` forgets it when the client has destroyed it.
+            if let Some(child) = tree.children.iter().find(|c| c.surface.wl_surface() == popup.wl_surface()) {
+                child.send_done();
+                return;
+            }
+        }
 
         let mut i = 0;
         while i < tree.children.len() {

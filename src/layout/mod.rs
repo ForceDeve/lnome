@@ -3258,6 +3258,32 @@ impl<W: LayoutElement> Layout<W> {
         }
     }
 
+    /// lnome: the window and what's minimized with it.
+    pub fn minimize_family(&self, window: &W::Id) -> Vec<W::Id> {
+        let found = self.workspaces().find(|(_, _, ws)| ws.has_window(window));
+        found.map_or(Vec::new(), |(_, _, ws)| ws.minimize_family(window))
+    }
+
+    /// lnome: the output whose monitor has the window.
+    pub fn output_of(&self, window: &W::Id) -> Option<&Output> {
+        self.windows()
+            .find(|(_, w)| w.id() == window)
+            .and_then(|(mon, _)| mon)
+            .map(|mon| mon.output())
+    }
+
+    /// lnome: before `minimize_window`: the window's unmap snapshot shrinks into `target`.
+    pub fn start_minimize_animation(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        window: &W::Id,
+        target: Rectangle<f64, Logical>,
+    ) {
+        if let Some(ws) = self.workspaces_mut().find(|ws| ws.has_window(window)) {
+            ws.start_minimize_animation(renderer, window, target);
+        }
+    }
+
     pub fn is_window_minimized(&self, window: &W::Id) -> bool {
         self.workspaces()
             .any(|(_, _, ws)| ws.is_window_minimized(window))

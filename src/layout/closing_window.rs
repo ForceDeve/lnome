@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use anyhow::Context as _;
 use glam::{Mat3, Vec2};
@@ -61,6 +60,9 @@ pub struct ClosingWindow {
 
     /// Random seed for the shader.
     random_seed: f32,
+
+    /// lnome: minimizing rather than closing: the icon it shrinks into.
+    minimize_to: Option<Rectangle<f64, Logical>>,
 }
 
 niri_render_elements! {
@@ -91,6 +93,55 @@ impl AnimationState {
             Self::Animating(anim)
         }
     }
+}
+
+/// Where a window is on its way into its icon.
+pub struct MinimizedAt {
+    pub loc: Point<f64, Logical>,
+    pub scale: f64,
+    pub alpha: f32,
+}
+
+/// `p`: 0 = where it was, 1 = in `target`, as small as the icon.
+pub fn minimized_at(
+    pos: Point<f64, Logical>,
+    size: Size<f64, Logical>,
+    target: Rectangle<f64, Logical>,
+    p: f64,
+) -> MinimizedAt {
+    let small = f64::min(
+        target.size.w / size.w.max(1.),
+        target.size.h / size.h.max(1.),
+    )
+    .min(1.);
+    let scale = 1. + (small - 1.) * p;
+    let from = pos + size.to_point().downscale(2.);
+    let to = target.loc + target.size.to_point().downscale(2.);
+    let centre = from + (to - from).upscale(p);
+    MinimizedAt {
+        loc: centre - size.to_point().upscale(scale / 2.),
+        scale,
+        // Solid most of the way.
+        alpha: (1. - ((p - 0.5) / 0.5).max(0.)) as f32,
+    }
+}
+
+/// `niri_target`: the icon, where 0..1 is the window.
+pub fn target_uniform(
+    target: Rectangle<f64, Logical>,
+    pos: Point<f64, Logical>,
+    size: Size<f64, Logical>,
+) -> Uniform<'static> {
+    let (w, h) = (size.w.max(1.), size.h.max(1.));
+    Uniform::new(
+        "niri_target",
+        [
+            ((target.loc.x - pos.x) / w) as f32,
+            ((target.loc.y - pos.y) / h) as f32,
+            (target.size.w / w) as f32,
+            (target.size.h / h) as f32,
+        ],
+    )
 }
 
 impl ClosingWindow {
@@ -154,7 +205,13 @@ impl ClosingWindow {
             blocked_out_buffer_offset,
             anim_state: AnimationState::new(blocker, anim),
             random_seed: fastrand::f32(),
+            minimize_to: None,
         })
+    }
+
+    pub fn minimizing_to(mut self, target: Rectangle<f64, Logical>) -> Self {
+        self.minimize_to = Some(target);
+        self
     }
 
     pub fn advance_animations(&mut self) {
@@ -223,10 +280,11 @@ impl ClosingWindow {
         let progress = anim.value();
         let clamped_progress = anim.clamped_value().clamp(0., 1.);
 
-        if Shaders::get(ctx.renderer)
-            .program(ProgramType::Close)
-            .is_some()
-        {
+        let program = match self.minimize_to {
+            Some(_) => ProgramType::Minimize,
+            None => ProgramType::Close,
+        };
+        if Shaders::get(ctx.renderer).program(program).is_some() {
             let area_loc = Vec2::new(view_rect.loc.x as f32, view_rect.loc.y as f32);
             let area_size = Vec2::new(view_rect.size.w as f32, view_rect.size.h as f32);
 
@@ -250,24 +308,51 @@ impl ClosingWindow {
             let geo_to_tex =
                 Mat3::from_translation(-tex_loc / tex_size) * Mat3::from_scale(geo_size / tex_size);
 
+            let mut uniforms = vec![
+                mat3_uniform("niri_input_to_geo", input_to_geo),
+                Uniform::new("niri_geo_size", geo_size.to_array()),
+                mat3_uniform("niri_geo_to_tex", geo_to_tex),
+                Uniform::new("niri_progress", progress as f32),
+                Uniform::new("niri_clamped_progress", clamped_progress as f32),
+                Uniform::new("niri_random_seed", self.random_seed),
+            ];
+            if let Some(target) = self.minimize_to {
+                uniforms.push(target_uniform(target, pos, self.geo_size));
+            }
+
             return ShaderRenderElement::new(
-                ProgramType::Close,
+                program,
                 view_rect.size,
                 None,
                 scale.x as f32,
                 1.,
-                Rc::new([
-                    mat3_uniform("niri_input_to_geo", input_to_geo),
-                    Uniform::new("niri_geo_size", geo_size.to_array()),
-                    mat3_uniform("niri_geo_to_tex", geo_to_tex),
-                    Uniform::new("niri_progress", progress as f32),
-                    Uniform::new("niri_clamped_progress", clamped_progress as f32),
-                    Uniform::new("niri_random_seed", self.random_seed),
-                ]),
+                uniforms.into(),
                 HashMap::from([(String::from("niri_tex"), buffer.texture().clone())]),
                 Kind::Unspecified,
             )
             .with_location(Point::from((0., 0.)))
+            .into();
+        }
+
+        if let Some(target) = self.minimize_to {
+            let at = minimized_at(self.pos, self.geo_size, target, clamped_progress);
+            let elem = TextureRenderElement::from_texture_buffer(
+                buffer.clone(),
+                Point::from((0., 0.)),
+                at.alpha,
+                None,
+                None,
+                Kind::Unspecified,
+            );
+            let elem = PrimaryGpuTextureRenderElement(elem);
+            let elem = RescaleRenderElement::from_element(elem, Point::from((0, 0)), at.scale);
+            let mut location = at.loc + offset.upscale(at.scale);
+            location.x -= view_rect.loc.x;
+            return RelocateRenderElement::from_element(
+                elem,
+                location.to_physical_precise_round(scale),
+                Relocate::Relative,
+            )
             .into();
         }
 

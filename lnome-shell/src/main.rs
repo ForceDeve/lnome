@@ -16,6 +16,7 @@ mod ipc;
 mod lock;
 mod media;
 mod menu;
+mod motion;
 mod monitors;
 mod notify;
 mod osd;
@@ -26,6 +27,7 @@ mod settings;
 mod sources;
 mod status;
 mod style;
+mod stylepack;
 mod text;
 mod theme;
 mod widgets;
@@ -104,6 +106,8 @@ struct Shell {
     keyboard: Option<wl_keyboard::WlKeyboard>,
     /// The app grid while it is open.
     app_grid: Option<AppGrid>,
+    /// What niri knows of the dock's icons.
+    window_places: String,
     /// The app grid's apps, layout, icons and names, prepared on a worker thread so opening is
     /// instant. Refreshed in the background after each use.
     grid_data: Option<Arc<Prepared>>,
@@ -342,6 +346,7 @@ fn main() -> anyhow::Result<()> {
     };
     theme::set(theme::load(&initial.theme));
     style::set(initial.style);
+    motion::set(initial.motion);
     let status = Status::new();
     let (toasts, center, osd) = (notify::Toasts::new(), notify::Center::new(), osd::Osd::new());
     let note_icons = IconCache::new();
@@ -455,6 +460,7 @@ fn main() -> anyhow::Result<()> {
         monitor_timer: None,
         keyboard: None,
         app_grid: None,
+        window_places: String::new(),
         grid_data: None,
         tidying: false,
         grid_worker,
@@ -900,6 +906,7 @@ impl Shell {
         }
         grid.needs_present = false;
         let scale = grid.scale();
+        grid.slide_on();
         let mut pool = grid.pool.take();
         let Some(pm) = grid.frame() else { return };
         let (pw, ph) = (pm.width() as i32, pm.height() as i32);
@@ -1095,6 +1102,7 @@ impl Shell {
         info!("settings changed");
         let preview = new.popups.preview(&self.settings.popups);
         style::set(new.style);
+        motion::set(new.motion);
         self.settings = new.clone();
         self.dock.show_dots = new.dock_running_dots;
         self.quick.set_nightlight(new.nightlight);
@@ -1210,10 +1218,15 @@ impl Shell {
     /// `serial`: of the click that opened it, for the grab that closes it on an outside click.
     /// Without one (opened from the command line) it stays until toggled again.
     fn toggle_quick(&mut self, serial: Option<u32>) {
-        if self.quick.is_open() {
+        if self.quick.is_shown() {
             self.quick.close();
             self.draw_quick();
             return;
+        }
+        // Clicked again on its way back into the pill: out again from there.
+        let from = self.quick.progress();
+        if self.quick.is_open() {
+            self.quick_gone();
         }
         if self.center.is_open() {
             // Gone at once: only one grabbing popup may exist.
@@ -1249,7 +1262,16 @@ impl Shell {
             popup.xdg_popup().grab(&seat, serial);
         }
         popup.wl_surface().commit();
-        self.quick.begin(popup, pill.width());
+        self.quick.begin(popup, pill.width(), from);
+    }
+
+    /// A menu on its way out takes no more clicks or keys.
+    fn let_go(&mut self, popup: &Popup) {
+        if let Ok(region) = Region::new(&self.compositor) {
+            popup.wl_surface().set_input_region(Some(region.wl_region()));
+        }
+        self.status_layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        self.status_layer.commit();
     }
 
     /// The popup is gone (collapsed, or dismissed by the compositor).
@@ -1592,10 +1614,15 @@ impl Shell {
 
     /// Opens the notification list by growing the clock (or bell) pill into it, or closes it.
     fn toggle_center(&mut self, serial: Option<u32>, which: status::Seg) {
-        if self.center.is_open() {
+        if self.center.is_shown() {
             self.center.close();
             self.draw_center();
             return;
+        }
+        let same = self.center.open.as_ref().is_some_and(|o| o.which == which);
+        let from = if same { self.center.progress() } else { 0. };
+        if self.center.is_open() {
+            self.center_gone();
         }
         if self.quick.is_open() {
             // Gone at once: only one grabbing popup may exist.
@@ -1629,7 +1656,7 @@ impl Shell {
             popup.xdg_popup().grab(&seat, serial);
         }
         popup.wl_surface().commit();
-        self.center.begin(popup, pill.width(), which, self.notes.dnd == Some(true), wide);
+        self.center.begin(popup, pill.width(), which, self.notes.dnd == Some(true), wide, from);
         self.run_media_clock();
         // Opened: everything counts as seen, and the pop-ups go into it.
         if self.notes.badge().unread > 0 {
@@ -1665,6 +1692,7 @@ impl Shell {
             return;
         }
         let which = open.which;
+        let shown = self.center.is_shown();
         let header = self.status.render_pill(which, scale);
         let Some((pm, panel)) = self.center.draw(&self.notes, &mut self.note_icons, scale, header, &self.media) else { return };
         let (pw, ph) = (pm.width() as i32, pm.height() as i32);
@@ -1678,7 +1706,9 @@ impl Shell {
         }
         let surface = open.popup.wl_surface().clone();
         if let Ok(region) = Region::new(&self.compositor) {
-            region.add(panel.left() as i32, panel.top() as i32, panel.width().ceil() as i32, panel.height().ceil() as i32);
+            if shown {
+                region.add(panel.left() as i32, panel.top() as i32, panel.width().ceil() as i32, panel.height().ceil() as i32);
+            }
             surface.set_input_region(Some(region.wl_region()));
         }
         surface.set_buffer_scale(scale as i32);
@@ -1694,6 +1724,11 @@ impl Shell {
         });
         let _ = buffer.attach_to(&surface);
         surface.commit();
+        // The pill under it goes as it comes: else it shows through.
+        let first = self.center.open.as_mut().is_some_and(|o| !std::mem::replace(&mut o.drawn, true));
+        if first {
+            self.draw_status();
+        }
     }
 
     fn center_frame(&mut self) {
@@ -1765,6 +1800,7 @@ impl Shell {
         // The pool rounds buffers up (to 64 bytes), so the canvas can be longer than the image.
         canvas[..pm.data().len()].copy_from_slice(pm.data());
         let dragging = self.quick.dragging();
+        let shown = self.quick.is_shown();
         let Some(open) = &mut self.quick.open else { return };
         let surface = open.popup.wl_surface().clone();
         // Clicks outside the visible panel fall through (and close it, through the grab).
@@ -1772,7 +1808,7 @@ impl Shell {
             if dragging {
                 // Dragging a slider: keep the pointer even when it overshoots the panel.
                 region.add(0, 0, (pw as u32).div_ceil(scale) as i32, (ph as u32).div_ceil(scale) as i32);
-            } else {
+            } else if shown {
                 region.add(panel.left() as i32, panel.top() as i32, panel.width().ceil() as i32, panel.height().ceil() as i32);
             }
             surface.set_input_region(Some(region.wl_region()));
@@ -1792,6 +1828,11 @@ impl Shell {
         });
         let _ = buffer.attach_to(&surface);
         surface.commit();
+        // The pill under it goes as it comes: else it shows through.
+        let first = self.quick.open.as_mut().is_some_and(|o| !std::mem::replace(&mut o.drawn, true));
+        if first {
+            self.draw_status();
+        }
     }
 
     /// One display frame after a draw: advance the animations, draw again if needed.
@@ -1845,6 +1886,8 @@ impl Shell {
         let Some(mut pm) = Pixmap::new(w * s, h * s) else { return };
         self.status.media = self.media.pill().cloned();
         self.status.media_open = self.media.panel.open.as_ref().is_some_and(|o| o.frame_pending || o.still.is_some());
+        self.status.centre_open = self.center.open.as_ref().filter(|o| o.drawn).map(|o| o.which);
+        self.status.right_open = self.quick.open.as_ref().is_some_and(|o| o.drawn);
         self.status.draw(&mut pm, s, w);
         // Sliding up out of view (`update_bar`): the strip moves up by whole pixels.
         if self.bar_shown < 1. {
@@ -2083,11 +2126,13 @@ impl Shell {
     }
 
     fn toggle_player(&mut self, serial: Option<u32>) {
-        if self.media.panel.open.is_some() {
+        if self.media.panel.is_shown() {
             self.media.panel.close();
             self.draw_player();
             return;
         }
+        let from = self.media.panel.progress();
+        self.player_gone();
         if self.quick.is_open() {
             self.quick.close();
             self.quick_gone();
@@ -2120,7 +2165,7 @@ impl Shell {
             popup.xdg_popup().grab(&seat, serial);
         }
         popup.wl_surface().commit();
-        self.media.panel.begin(popup, pill.width());
+        self.media.panel.begin(popup, pill.width(), from);
         self.media.slide_again();
         self.media.want_level();
         self.run_media_clock();
@@ -2155,6 +2200,7 @@ impl Shell {
             return;
         }
         let scale = self.scale;
+        let shown = self.media.panel.is_shown();
         let pill = self.status.render_media(scale);
         let Some((pm, panel)) = self.media.draw_open(&mut self.note_icons, scale, pill) else { return };
         let (pw, ph) = (pm.width() as i32, pm.height() as i32);
@@ -2169,7 +2215,9 @@ impl Shell {
         let Some(open) = &mut self.media.panel.open else { return };
         let surface = open.popup.wl_surface().clone();
         if let Ok(region) = Region::new(&self.compositor) {
-            region.add(0, 0, panel.width().ceil() as i32, panel.height().ceil() as i32);
+            if shown {
+                region.add(0, 0, panel.width().ceil() as i32, panel.height().ceil() as i32);
+            }
             surface.set_input_region(Some(region.wl_region()));
         }
         surface.set_buffer_scale(scale as i32);
@@ -2233,7 +2281,20 @@ impl Shell {
         }
     }
 
+    /// The icons moved, or other windows have one: niri shrinks minimized windows into them.
+    fn tell_places(&mut self) {
+        if !self.configured || self.height == 0 {
+            return;
+        }
+        let places = self.dock.window_places((self.width, self.height));
+        if places != self.window_places {
+            self.window_places = places.clone();
+            ipc::action(niri_ipc::Action::SetWindowIcons { places });
+        }
+    }
+
     fn redraw_if_visible(&mut self) {
+        self.tell_places();
         if self.shown > 0. && !self.frame_pending {
             self.draw();
         }
@@ -2332,7 +2393,7 @@ impl CompositorHandler for Shell {
         if let Some(grid) = &mut self.app_grid {
             if grid.layer.wl_surface() == surface {
                 grid.frame_pending = false;
-                if grid.needs_present {
+                if grid.needs_present || grid.sliding() {
                     self.present_app_grid();
                 }
                 return;
@@ -2420,6 +2481,7 @@ impl LayerShellHandler for Shell {
             self.input_is_panel = None;
         }
         self.configured = true;
+        self.tell_places();
         self.draw();
     }
 }
@@ -2860,15 +2922,34 @@ impl PopupHandler for Shell {
 
     fn done(&mut self, _: &Connection, _: &QueueHandle<Self>, popup: &Popup) {
         if self.media.panel.open.as_ref().is_some_and(|o| o.popup.wl_surface() == popup.wl_surface()) {
-            self.player_gone();
+            if motion::get().menus && self.media.panel.open.as_ref().is_some_and(|o| o.configured) {
+                // Back into the pill; niri keeps it on screen until it's gone (KeepDismissedPopups).
+                self.media.panel.close();
+                self.let_go(popup);
+                self.draw_player();
+            } else {
+                self.player_gone();
+            }
             return;
         }
         if self.center.open.as_ref().is_some_and(|o| o.popup.wl_surface() == popup.wl_surface()) {
-            self.center_gone();
+            if motion::get().menus && self.center.open.as_ref().is_some_and(|o| o.configured) {
+                self.center.close();
+                self.let_go(popup);
+                self.draw_center();
+            } else {
+                self.center_gone();
+            }
             return;
         }
         if self.quick.open.as_ref().is_some_and(|o| o.popup.wl_surface() == popup.wl_surface()) {
-            self.quick_gone();
+            if motion::get().menus && self.quick.open.as_ref().is_some_and(|o| o.configured) {
+                self.quick.close();
+                self.let_go(popup);
+                self.draw_quick();
+            } else {
+                self.quick_gone();
+            }
             return;
         }
         if self.menu.as_ref().is_some_and(|m| m.popup.wl_surface() == popup.wl_surface()) {

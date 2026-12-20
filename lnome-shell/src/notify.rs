@@ -1051,6 +1051,8 @@ pub struct CenterOpen {
     pub wide: bool,
     pub moving: media::Moving,
     pub still: Option<Pixmap>,
+    /// It's on screen, in the pill's place.
+    pub drawn: bool,
 }
 
 pub struct Center {
@@ -1107,7 +1109,13 @@ impl Center {
         (w.max(pill_w).ceil() as i32, h.ceil() as i32)
     }
 
-    pub fn begin(&mut self, popup: Popup, pill_w: f32, which: Seg, dnd: bool, wide: bool) {
+    /// How far open it is.
+    pub fn progress(&self) -> f32 {
+        self.open_p
+    }
+
+    /// `from`: how far open it starts (opened again while it was closing).
+    pub fn begin(&mut self, popup: Popup, pill_w: f32, which: Seg, dnd: bool, wide: bool, from: f32) {
         self.epoch += 1;
         self.open = Some(CenterOpen {
             popup,
@@ -1119,8 +1127,9 @@ impl Center {
             wide,
             moving: media::Moving::default(),
             still: None,
+            drawn: false,
         });
-        self.open_p = 0.;
+        self.open_p = if crate::motion::get().menus { from } else { 1. };
         self.open_target = 1.;
         self.scroll = 0.;
         self.hover = None;
@@ -1157,7 +1166,7 @@ impl Center {
             .map_or(1. / 60., |t| (now - t).as_secs_f32())
             .clamp(0.001, 0.05);
         self.last_tick = Some(now);
-        self.open_p = approach(self.open_p, self.open_target, dt / OPEN_SECS);
+        self.open_p = approach(self.open_p, self.open_target, crate::motion::menu_step(dt, OPEN_SECS));
         self.dnd_shown = approach(self.dnd_shown, if dnd { 1. } else { 0. }, dt / 0.15);
         let hover = self.hover;
         if let Some(h) = hover {

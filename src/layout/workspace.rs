@@ -1832,6 +1832,37 @@ impl<W: LayoutElement> Workspace<W> {
         self.windows().any(|win| win.is_urgent())
     }
 
+    /// lnome: the window and its dialogs, which are minimized with it.
+    pub fn minimize_family(&self, id: &W::Id) -> Vec<W::Id> {
+        if self.floating.has_window(id) {
+            self.floating.minimize_family(id)
+        } else {
+            vec![id.clone()]
+        }
+    }
+
+    /// lnome: a window about to be minimized shrinks into `target`. Its unmap snapshot is the picture.
+    pub fn start_minimize_animation(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        id: &W::Id,
+        target: Rectangle<f64, Logical>,
+    ) {
+        let found = self
+            .tiles_with_render_positions_mut(false)
+            .find(|(tile, _)| tile.window().id() == id);
+        let Some((tile, tile_pos)) = found else {
+            return;
+        };
+        let Some(snapshot) = tile.take_unmap_snapshot() else {
+            return;
+        };
+        tile.minimized_to = Some(target);
+        let size = tile.animated_tile_size();
+        self.floating
+            .start_minimize_animation(renderer, snapshot, size, tile_pos, target);
+    }
+
     /// lnome: minimize a window. A tiled window moves to the floating layout first and goes
     /// back to tiling when restored.
     pub fn minimize_window(&mut self, id: &W::Id) -> bool {

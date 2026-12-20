@@ -65,6 +65,9 @@ pub struct Tile<W: LayoutElement> {
     /// lnome: minimized (hidden, unfocused). Only used in the floating layout.
     pub(super) minimized: bool,
 
+    /// lnome: the icon it was minimized into, to come out of it again.
+    pub(super) minimized_to: Option<Rectangle<f64, Logical>>,
+
     /// lnome: the window was tiled before being minimized; put it back on restore.
     pub(super) unminimize_to_tiling: bool,
 
@@ -203,6 +206,7 @@ impl<W: LayoutElement> Tile<W> {
             fullscreen_backdrop: SolidColorBuffer::new((0., 0.), [0., 0., 0., 1.]),
             restore_to_floating: false,
             minimized: false,
+            minimized_to: None,
             unminimize_to_tiling: false,
             floating_window_size: None,
             floating_pos: None,
@@ -574,6 +578,20 @@ impl<W: LayoutElement> Tile<W> {
             0.,
             self.options.animations.window_open.anim,
         )));
+    }
+
+    /// lnome: back from being minimized, out of its icon if it went into one.
+    pub(super) fn restore(&mut self) {
+        self.minimized = false;
+        let Some(icon) = self.minimized_to.take() else {
+            return;
+        };
+        let config = self.options.animations.window_minimize.anim;
+        if config.off || self.options.animations.off {
+            return;
+        }
+        let anim = Animation::new(self.clock.clone(), 0., 1., 0., config);
+        self.open_animation = Some(OpenAnimation::new(anim).restoring_from(icon));
     }
 
     pub fn resize_animation(&self) -> Option<&Animation> {

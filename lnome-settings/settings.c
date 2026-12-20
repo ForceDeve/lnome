@@ -41,6 +41,16 @@ static const Option OPTIONS[] = {
 	{"animations", "enabled", OPT_BOOL, "true", 0, 0, 0, "Animations", NULL, NULL, "Animations", NULL},
 	{"animations", "slowdown", OPT_DOUBLE, "1.0", 0.25, 3.0, 0.05, "Duration",
 	 "1 = normal; lower is faster, higher is slower", "×", "Animations", "animations.enabled"},
+	{"animations", "effect", OPT_CHOICE, "none", 0, 0, 0, "Effect",
+	 "How windows open, close and minimise. Packages add more to this list", NULL, "Windows", "animations.enabled",
+	 "none=lnome's own"},
+	{"animations", "minimize", OPT_BOOL, "true", 0, 0, 0, "Minimise into the dock",
+	 "Off: a minimised window just disappears", NULL, "Windows", "animations.enabled"},
+	// The shell's own (lnome-shell: motion.rs).
+	{"animations", "menus", OPT_BOOL, "true", 0, 0, 0, "Top bar menus",
+	 "They grow out of their pill and shrink back into it", NULL, "Top bar and apps", "animations.enabled"},
+	{"animations", "app-pages", OPT_BOOL, "true", 0, 0, 0, "Pages of Show Apps", "They slide from one to the next", NULL,
+	 "Top bar and apps", "animations.enabled"},
 
 	{"hotkeys", "at-login", OPT_BOOL, "false", 0, 0, 0, "Show the important ones after logging in",
 	 "Super+Shift+/ shows them any time", NULL, "At login", NULL},
@@ -603,7 +613,8 @@ void settings_fill(GKeyFile *kf) {
 }
 
 void settings_choices(const Option *o, char ***ids, char ***labels) {
-	g_auto(GStrv) items = g_strsplit(o->choices ? o->choices : "", "|", -1);
+	g_autofree char *all = extras_choices(o);
+	g_auto(GStrv) items = g_strsplit(all ? all : o->choices ? o->choices : "", "|", -1);
 	guint n = g_strv_length(items);
 	*ids = g_new0(char *, n + 1);
 	*labels = g_new0(char *, n + 1);
@@ -981,8 +992,10 @@ char *settings_generate_kdl(GKeyFile *kf) {
 	}
 
 	g_ascii_formatd(num, sizeof num, "%.2f", settings_get_double(kf, "animations", "slowdown"));
-	g_string_append_printf(s, "animations {\n    %s\n    slowdown %s\n}\n",
+	g_string_append_printf(s, "animations {\n    %s\n    slowdown %s\n",
 		settings_get_bool(kf, "animations", "enabled") ? "on" : "off", num);
+	extras_effect_kdl(kf, s);
+	g_string_append(s, "}\n");
 
 	g_string_append(s, "\ninput {\n");
 	gen_pointer(s, kf, "mouse");

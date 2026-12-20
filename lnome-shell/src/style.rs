@@ -19,6 +19,7 @@ use tiny_skia::{
 };
 
 use crate::dock::rounded_rect;
+use crate::stylepack::{self, MaterialDef, Pack, ShapeDef};
 use crate::theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -36,6 +37,8 @@ pub enum Shape {
     Fade,
     /// A brush stroke: a blunt start, wobbling edges, a split tapering tail (see `Brush`).
     Brush,
+    /// From a package (stylepack.rs).
+    Pack(Pack<ShapeDef>),
 }
 
 /// How the Brush shape's stroke is laid down.
@@ -80,6 +83,8 @@ pub enum Material {
     Metal,
     Neon,
     Carbon,
+    /// From a package (stylepack.rs).
+    Pack(Pack<MaterialDef>),
 }
 
 impl Shape {
@@ -90,7 +95,8 @@ impl Shape {
             "square" => Self::Square,
             "fade" => Self::Fade,
             "brush" => Self::Brush,
-            _ => Self::Pill,
+            "" | "pill" => Self::Pill,
+            id => stylepack::shape(id).map_or(Self::Pill, Self::Pack),
         }
     }
 }
@@ -128,7 +134,8 @@ impl Material {
             "metal" => Self::Metal,
             "neon" => Self::Neon,
             "carbon" => Self::Carbon,
-            _ => Self::Flat,
+            "" | "flat" => Self::Flat,
+            id => stylepack::material(id).map_or(Self::Flat, Self::Pack),
         }
     }
 }
@@ -194,7 +201,7 @@ pub fn follows_pointer() -> bool {
 
 /// Materials with a light layer (drawn on every redraw, over the cached rest; see `draw_cached`).
 fn has_light(m: Material) -> bool {
-    matches!(m, Material::Holo | Material::Glass | Material::Gold | Material::Dots)
+    matches!(m, Material::Holo | Material::Glass | Material::Gold | Material::Dots) || matches!(m, Material::Pack(p) if p.light.is_some())
 }
 
 /// Text and icons on the pills: dark on the light metals, the theme's otherwise.
@@ -204,6 +211,7 @@ pub fn ink() -> [u8; 4] {
         Material::Gold => [52, 34, 4, 255],
         Material::Metal => [26, 28, 32, 255],
         Material::Holo if st.holo == Holo::Cd => [26, 28, 32, 255],
+        Material::Pack(p) if p.text.is_some() => packed_ink(p, 0.),
         _ => theme::text(),
     }
 }
@@ -215,8 +223,16 @@ fn dark_ink() -> Option<[u8; 3]> {
         Material::Gold => Some([52, 34, 4]),
         Material::Metal => Some([26, 28, 32]),
         Material::Holo if st.holo == Holo::Cd => Some([26, 28, 32]),
+        Material::Pack(p) => p.text,
         _ => None,
     }
+}
+
+/// A packaged material's text colour, `faint` of the way to what's under it.
+fn packed_ink(p: Pack<MaterialDef>, faint: f32) -> [u8; 4] {
+    let middle = p.fill[p.fill.len() / 2].1.rgb();
+    let c = theme::mix(p.text.unwrap_or(theme::get().fg), middle, faint);
+    [c[0], c[1], c[2], 255]
 }
 
 /// Faint text (hints, times) on the surfaces and their pop-ups.
@@ -224,6 +240,7 @@ pub fn ink_dim() -> [u8; 4] {
     match get().material {
         Material::Gold => [120, 92, 36, 255],
         Material::Metal | Material::Holo if dark_ink().is_some() => [92, 94, 100, 255],
+        Material::Pack(p) if p.text.is_some() => packed_ink(p, 0.35),
         _ => theme::text_dim(),
     }
 }
@@ -243,6 +260,7 @@ pub fn ink_soft() -> [u8; 4] {
         Material::Gold => [96, 68, 18, 255],
         Material::Metal => [62, 64, 70, 255],
         Material::Holo if st.holo == Holo::Cd => [62, 64, 70, 255],
+        Material::Pack(p) if p.text.is_some() => packed_ink(p, 0.18),
         _ => theme::text_soft(),
     }
 }
@@ -460,6 +478,7 @@ fn popup_path(r: Rect, shape: Shape, radius: f32) -> Path {
             poly(&[(l + k, top + 1.), (rt, top), (rt - k, b), (l, b - 0.5)])
         }
         Shape::Brush => brush_box(r),
+        Shape::Pack(p) => p.menu(r),
     }
 }
 
@@ -705,6 +724,10 @@ fn shape_path(r: Rect, shape: Shape, kind: Kind) -> Path {
         },
         Shape::Square => rounded_rect(r, 4.),
         Shape::Brush => brush_path(r, kind),
+        Shape::Pack(p) => match kind {
+            Kind::Dock => p.dock(r).unwrap_or_else(|| rounded_rect(r, crate::dock::RADIUS)),
+            _ => p.pill(r).unwrap_or_else(|| rounded_rect(r, r.height() / 2.)),
+        },
         Shape::Chamfer => {
             let c = (short * 0.3).min(10.);
             poly(&[(l + c, top), (rt, top), (rt, b - c), (rt - c, b), (l, b), (l, top + c)])
@@ -1063,6 +1086,14 @@ fn material(
             fill_masked(pm, t, r, &solid(theme::panel(a.max(215))), mask);
             // (The glowing tube along the edge is the rim.)
         }
+        Material::Pack(p) => {
+            if base {
+                packed(pm, t, r, mask, p, popup, rng.0);
+            } else if let Some((ink, size)) = &p.light {
+                let c = ink.rgba(1.);
+                glow(pm, t, r, mask, light, *size, [c[0], c[1], c[2]], c[3] as f32);
+            }
+        }
         Material::Carbon => {
             if !base {
                 return;
@@ -1093,6 +1124,56 @@ fn material(
     }
 }
 
+/// A packaged material's fill, texture, sheen and grain.
+fn packed(pm: &mut Pixmap, t: Transform, r: Rect, mask: &Mask, m: Pack<MaterialDef>, popup: bool, seed: u64) {
+    if popup {
+        // Text sits on it over windows: never more see-through than lnome's own menus.
+        let c = m.fill[m.fill.len() / 2].1.rgb();
+        let least = if m.fill.iter().all(|(_, i)| i.rgba(1.)[3] > 235) { 0 } else { 215 };
+        fill_masked(pm, t, r, &solid(Color::from_rgba8(c[0], c[1], c[2], least)), mask);
+    }
+    let a = m.angle.to_radians();
+    let (dx, dy) = (a.sin(), a.cos());
+    let (cx, cy) = (r.left() + r.width() / 2., r.top() + r.height() / 2.);
+    let half = (r.width() * dx.abs() + r.height() * dy.abs()) / 2.;
+    let stops: Vec<(f32, [u8; 4])> = m.fill.iter().map(|(at, ink)| (*at, ink.rgba(1.))).collect();
+    let (from, to) = (Point::from_xy(cx - dx * half, cy - dy * half), Point::from_xy(cx + dx * half, cy + dy * half));
+    match linear(from, to, &stops).filter(|_| stops.len() > 1) {
+        Some(sh) => fill_masked(pm, t, r, &with_shader(sh), mask),
+        None => {
+            let c = stops[0].1;
+            fill_masked(pm, t, r, &solid(Color::from_rgba8(c[0], c[1], c[2], c[3])), mask);
+        }
+    }
+    let (left, top, h) = (r.left(), r.top(), r.height());
+    if let Some(tex) = &m.texture {
+        let (tw, th) = (tex.width() as i32, tex.height() as i32);
+        let (data, strength) = (tex.data(), m.texture_strength);
+        each_pixel(pm, t, r, mask, |lx, ly, px, cov| {
+            let (x, y) = (((lx - left) as i32).rem_euclid(tw), ((ly - top) as i32).rem_euclid(th));
+            let i = ((y * tw + x) * 4) as usize;
+            let a = data[i + 3];
+            if a > 0 {
+                let un = |v: u8| (v as u32 * 255 / a as u32).min(255) as u8;
+                over(px, [un(data[i]), un(data[i + 1]), un(data[i + 2])], a as f32 / 255. * strength * cov);
+            }
+        });
+    }
+    if m.sheen > 0. || m.grain > 0. {
+        each_pixel(pm, t, r, mask, |lx, ly, px, cov| {
+            let up = 1. - ((ly - top) / (h * 0.6)).max(0.);
+            if up > 0. && m.sheen > 0. {
+                over(px, [255, 255, 255], up * m.sheen * 0.5 * cov);
+            }
+            if m.grain > 0. {
+                let v = hash01((lx * 2.) as i32, (ly * 2.) as i32, seed) - 0.5;
+                let c = if v > 0. { [255; 3] } else { [0; 3] };
+                over(px, c, v.abs() * m.grain * 0.5 * cov);
+            }
+        });
+    }
+}
+
 /// A material's outline, over it: glass's rim light, the metals' edges, the neon tube. Not on the
 /// Fade band or a dry brush stroke.
 fn rim(pm: &mut Pixmap, t: Transform, r: Rect, path: &Path, m: Material) {
@@ -1117,6 +1198,12 @@ fn rim(pm: &mut Pixmap, t: Transform, r: Rect, path: &Path, m: Material) {
             }
             let core = theme::mix(theme::get().accent, [255, 255, 255], 0.45);
             stroke(pm, t, path, &solid(Color::from_rgba8(core[0], core[1], core[2], 255)), 1.4);
+        }
+        Material::Pack(p) => {
+            for (ink, width) in &p.rim {
+                let c = ink.rgba(1.);
+                stroke(pm, t, path, &solid(Color::from_rgba8(c[0], c[1], c[2], c[3])), *width);
+            }
         }
         _ => {}
     }

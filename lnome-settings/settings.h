@@ -108,6 +108,12 @@ void pages_load(void); // finds the packages' pages; before settings_load
 // What each has for niri's config: a file of its own, that settings.kdl includes.
 void pages_kdl(GKeyFile *kf, void (*each)(const char *name, const char *kdl, gpointer data), gpointer data);
 
+// ---- extras.c ----
+// What packages add to lists of lnome's own (extras.h), and a scene's own settings.
+void extras_load(void);                       // before settings_load
+char *extras_choices(const Option *o);        // all the choices, or NULL: no such list
+void extras_effect_kdl(GKeyFile *kf, GString *out); // into niri's animations section
+
 // ---- idle.c ----
 // [idle] and [power] → swayidle's argv (NULL-terminated, g_strfreev it).
 char **idle_argv(GKeyFile *kf);

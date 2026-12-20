@@ -377,6 +377,8 @@ pub enum Action {
     MinimizeWindow,
     #[knuffel(skip)]
     MinimizeWindowById(u64),
+    #[knuffel(skip)]
+    SetWindowIcons(String),
     SetTilingMode(#[knuffel(argument)] bool),
     #[knuffel(skip)]
     LoadConfigFile(#[knuffel(argument)] Option<String>),
@@ -711,6 +713,7 @@ impl From<niri_ipc::Action> for Action {
             niri_ipc::Action::UnsetWindowUrgent { id } => Self::UnsetWindowUrgent(id),
             niri_ipc::Action::MinimizeWindow { id: None } => Self::MinimizeWindow,
             niri_ipc::Action::MinimizeWindow { id: Some(id) } => Self::MinimizeWindowById(id),
+            niri_ipc::Action::SetWindowIcons { places } => Self::SetWindowIcons(places),
             niri_ipc::Action::SetTilingMode { enabled } => Self::SetTilingMode(enabled),
             niri_ipc::Action::LoadConfigFile { path } => Self::LoadConfigFile(path),
         }

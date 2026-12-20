@@ -289,6 +289,8 @@ pub struct Open {
     pub dirty: bool,
     /// The status pill's width (the header).
     pill_w: f32,
+    /// It's on screen, in the pill's place.
+    pub drawn: bool,
 }
 
 pub struct Quick {
@@ -397,10 +399,16 @@ impl Quick {
         self.epoch
     }
 
-    pub fn begin(&mut self, popup: Popup, pill_w: f32) {
+    /// How far open it is.
+    pub fn progress(&self) -> f32 {
+        self.open_p
+    }
+
+    /// `from`: how far open it starts (opened again while it was closing).
+    pub fn begin(&mut self, popup: Popup, pill_w: f32, from: f32) {
         self.epoch += 1;
-        self.open = Some(Open { popup, configured: false, frame_pending: false, dirty: false, pill_w });
-        self.open_p = 0.;
+        self.open = Some(Open { popup, configured: false, frame_pending: false, dirty: false, pill_w, drawn: false });
+        self.open_p = if crate::motion::get().menus { from } else { 1. };
         self.open_target = 1.;
         self.sub = None;
         self.sub_shown = None;
@@ -559,7 +567,7 @@ impl Quick {
         let dt = self.last_tick.map_or(1. / 60., |t| (now - t).as_secs_f32()).clamp(0.001, 0.05);
         self.last_tick = Some(now);
 
-        self.open_p = approach(self.open_p, self.open_target, dt / OPEN_SECS);
+        self.open_p = approach(self.open_p, self.open_target, crate::motion::menu_step(dt, OPEN_SECS));
         let target_h = self.sub_target_h();
         self.sub_h = smooth(self.sub_h, target_h, dt, 0.045);
         if self.sub.is_none() && self.sub_h < 0.5 {

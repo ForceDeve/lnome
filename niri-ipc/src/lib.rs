@@ -949,6 +949,13 @@ pub enum Action {
         #[cfg_attr(feature = "clap", arg(long))]
         id: Option<u64>,
     },
+    /// Where the dock shows each window's icon: windows shrink into it when minimized.
+    SetWindowIcons {
+        /// `id:x,y,width,height`, separated by `;`, in the dock's surface coordinates. Windows that
+        /// aren't listed have no icon.
+        #[cfg_attr(feature = "clap", arg(long))]
+        places: String,
+    },
     /// Switch the lnome tiling mode: when on, the catch-all `open-floating true` window rule is
     /// ignored and all windows move into the tiling layout; when off, they float again.
     SetTilingMode {

@@ -118,6 +118,9 @@ pub struct Status {
     pub media_moving: crate::media::Moving,
     /// Its panel is open, in its place: the pill isn't drawn under it.
     pub media_open: bool,
+    /// So are the clock's or the bell's, and the status pill's.
+    pub centre_open: Option<Seg>,
+    pub right_open: bool,
 }
 
 impl Status {
@@ -146,6 +149,8 @@ impl Status {
             media: None,
             media_moving: Default::default(),
             media_open: false,
+            centre_open: None,
+            right_open: false,
         }
     }
 
@@ -601,15 +606,19 @@ impl Status {
         }
         if let Some(w) = clock_w {
             let rect = Rect::from_xywh(x, PILL_Y, w, PILL_H).unwrap();
-            self.pill(pm, t, rect, self.hover == Some(Seg::Clock));
-            self.draw_clock(pm, s, x, PILL_Y);
+            if self.centre_open != Some(Seg::Clock) {
+                self.pill(pm, t, rect, self.hover == Some(Seg::Clock));
+                self.draw_clock(pm, s, x, PILL_Y);
+            }
             self.segs.push((rect, Seg::Clock));
             x += w + 8.;
         }
         if let Some(w) = bell_w {
             let rect = Rect::from_xywh(x, PILL_Y, w, PILL_H).unwrap();
-            self.pill(pm, t, rect, self.hover == Some(Seg::Notify));
-            self.draw_bell(pm, s, x, PILL_Y);
+            if self.centre_open != Some(Seg::Notify) {
+                self.pill(pm, t, rect, self.hover == Some(Seg::Notify));
+                self.draw_bell(pm, s, x, PILL_Y);
+            }
             self.segs.push((rect, Seg::Notify));
         }
 
@@ -622,6 +631,13 @@ impl Status {
         let x0 = width as f32 - MARGIN_R - total;
         let pill = Rect::from_xywh(x0, PILL_Y, total, PILL_H).unwrap();
         self.pill_rect = Some(pill);
+        if self.right_open {
+            // Its menu is in its place: only where the parts are.
+            let Some(mut unseen) = Pixmap::new((total * s).ceil() as u32, (PILL_H * s).ceil() as u32) else { return };
+            let placed = self.draw_segments(&mut unseen, s, &segs, 0., 0., None);
+            self.segs.extend(placed.into_iter().filter_map(|(r, seg)| Some((Rect::from_xywh(r.left() + x0, r.top() + PILL_Y, r.width(), r.height())?, seg))));
+            return;
+        }
         self.pill(pm, t, pill, false);
         let hover = self.hover;
         let placed = self.draw_segments(pm, s, &segs, x0, PILL_Y, hover);

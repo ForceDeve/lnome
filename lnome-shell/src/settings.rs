@@ -48,6 +48,8 @@ pub struct Settings {
     pub theme: String,
     /// `[style]`: the pills' and the dock's shape and material.
     pub style: crate::style::Style,
+    /// `[animations]`: the shell's own.
+    pub motion: crate::motion::Motion,
 }
 
 /// `topbar.date-format` ids (lnome-settings' table) → strftime.
@@ -142,6 +144,14 @@ impl Settings {
                     kv.get("style.tint-with").map_or("", |v| v.as_str()),
                     kv.get("style.tint-color").map_or("", |v| v.as_str()),
                 ),
+            },
+            motion: {
+                let on = b("animations.enabled", true);
+                crate::motion::Motion {
+                    menus: on && b("animations.menus", true),
+                    pages: on && b("animations.app-pages", true),
+                    slowdown: kv.get("animations.slowdown").and_then(|v| v.parse().ok()).filter(|v| (0.1..=10.).contains(v)).unwrap_or(1.),
+                }
             },
             lock_notes: kv.get("notifications.lock-screen").cloned().unwrap_or_else(|| "apps".to_owned()),
             popups: crate::osd::Config::parse(&kv),

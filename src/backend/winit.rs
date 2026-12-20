@@ -169,6 +169,9 @@ impl Winit {
         if let Some(src) = config.animations.window_open.custom_shader.as_deref() {
             shaders::set_custom_open_program(renderer, Some(src));
         }
+        if let Some(src) = config.animations.window_minimize.custom_shader.as_deref() {
+            shaders::set_custom_minimize_program(renderer, Some(src));
+        }
         drop(config);
 
         niri.update_shaders();

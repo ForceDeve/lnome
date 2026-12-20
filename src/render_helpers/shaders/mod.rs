@@ -25,6 +25,7 @@ pub struct Shaders {
     pub custom_resize: RefCell<Option<ShaderProgram>>,
     pub custom_close: RefCell<Option<ShaderProgram>>,
     pub custom_open: RefCell<Option<ShaderProgram>>,
+    pub custom_minimize: RefCell<Option<ShaderProgram>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -34,6 +35,7 @@ pub enum ProgramType {
     Resize,
     Close,
     Open,
+    Minimize,
 }
 
 impl Shaders {
@@ -165,6 +167,7 @@ impl Shaders {
             custom_resize: RefCell::new(None),
             custom_close: RefCell::new(None),
             custom_open: RefCell::new(None),
+            custom_minimize: RefCell::new(None),
         }
     }
 
@@ -213,6 +216,7 @@ impl Shaders {
                 .or_else(|| self.resize.clone()),
             ProgramType::Close => self.custom_close.borrow().clone(),
             ProgramType::Open => self.custom_open.borrow().clone(),
+            ProgramType::Minimize => self.custom_minimize.borrow().clone(),
         }
     }
 }
@@ -429,6 +433,51 @@ pub fn set_custom_open_program(renderer: &mut GlesRenderer, src: Option<&str>) {
     if let Some(prev) = Shaders::get(renderer).replace_custom_open_program(program) {
         if let Err(err) = prev.destroy(renderer) {
             warn!("error destroying previous custom open shader: {err:?}");
+        }
+    }
+}
+
+/// Minimizing, and (with the progress going back down) restoring: `minimize_color`, like
+/// `close_color`, plus where the icon is (`niri_target`: x, y, width, height, 0..1 = the window).
+fn compile_minimize_program(
+    renderer: &mut GlesRenderer,
+    src: &str,
+) -> Result<ShaderProgram, GlesError> {
+    let mut program = include_str!("close_prelude.frag").to_string();
+    program.push_str("\nuniform vec4 niri_target;\n");
+    program.push_str(src);
+    program.push_str(&include_str!("close_epilogue.frag").replace("close_color", "minimize_color"));
+
+    ShaderProgram::compile(
+        renderer,
+        &program,
+        &[
+            UniformName::new("niri_input_to_geo", UniformType::Matrix3x3),
+            UniformName::new("niri_geo_size", UniformType::_2f),
+            UniformName::new("niri_geo_to_tex", UniformType::Matrix3x3),
+            UniformName::new("niri_progress", UniformType::_1f),
+            UniformName::new("niri_clamped_progress", UniformType::_1f),
+            UniformName::new("niri_random_seed", UniformType::_1f),
+            UniformName::new("niri_target", UniformType::_4f),
+        ],
+        &["niri_tex"],
+    )
+}
+
+pub fn set_custom_minimize_program(renderer: &mut GlesRenderer, src: Option<&str>) {
+    let program = match src.map(|src| compile_minimize_program(renderer, src)) {
+        Some(Ok(program)) => Some(program),
+        Some(Err(err)) => {
+            warn!("error compiling custom minimize shader: {err:?}");
+            return;
+        }
+        None => None,
+    };
+
+    let prev = Shaders::get(renderer).custom_minimize.replace(program);
+    if let Some(prev) = prev {
+        if let Err(err) = prev.destroy(renderer) {
+            warn!("error destroying previous custom minimize shader: {err:?}");
         }
     }
 }

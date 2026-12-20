@@ -36,6 +36,8 @@ const FOLDER_ROWS: usize = 3;
 const ICON: f32 = 96.;
 const LABEL_SIZE: f32 = 13.;
 const LABEL_CHARS: usize = 20;
+/// How long one page takes to slide into the next.
+const SLIDE_SECS: f32 = 0.28;
 const SEARCH_W: f32 = 440.;
 const SEARCH_H: f32 = 40.;
 const SEARCH_Y: f32 = 56.;
@@ -429,6 +431,7 @@ pub struct AppGrid {
     damage: Vec<IntRect>,
     scroll_acc: f64,
     last_flip: Instant,
+    slide: Option<Slide>,
     /// Rendered search text, placeholder and folder titles.
     texts: HashMap<String, Option<Line>>,
 }
@@ -480,6 +483,7 @@ impl AppGrid {
             damage: Vec::new(),
             scroll_acc: 0.,
             last_flip: Instant::now() - Duration::from_secs(1),
+            slide: None,
             texts: HashMap::new(),
         }
     }
@@ -490,7 +494,25 @@ impl AppGrid {
 
     /// The finished frame (premultiplied RGBA = wl_shm ABGR8888).
     pub fn frame(&self) -> Option<&Pixmap> {
-        self.frame.as_ref()
+        self.slide.as_ref().map(|s| &s.out).or(self.frame.as_ref())
+    }
+
+    pub fn sliding(&self) -> bool {
+        self.slide.is_some()
+    }
+
+    /// The next step of the pages' slide, if one is on.
+    pub fn slide_on(&mut self) {
+        let (Some(slide), Some(to)) = (&mut self.slide, &self.frame) else { return };
+        let secs = SLIDE_SECS * crate::motion::get().slowdown;
+        let p = (slide.start.elapsed().as_secs_f32() / secs).min(1.);
+        self.damage.push(slide.area);
+        if p >= 1. {
+            self.slide = None; // `frame` is what's there now
+            return;
+        }
+        let gone = ((1. - (1. - p).powi(3)) * slide.area.width() as f32).round() as usize;
+        slide.draw(to, gone);
     }
 
     /// What changed (buffer pixels) since the last call.
@@ -732,13 +754,36 @@ impl AppGrid {
     }
 
     fn set_page(&mut self, page: usize) -> Outcome {
+        // What's on screen now, also in the middle of a slide.
+        let from = crate::motion::get().pages.then(|| self.frame().cloned()).flatten();
+        let forward = page > self.folder.map_or(self.page, |(_, p)| p);
         match &mut self.folder {
             Some((_, p)) => *p = page,
             None => self.page = page,
         }
         self.selected = 0;
         self.hover = None;
-        self.full()
+        let out = self.full();
+        if let (Some(from), Some(to), Some(area)) = (from, &self.frame, self.page_area()) {
+            if from.width() == to.width() && from.height() == to.height() {
+                let mut slide = Slide { from, out: to.clone(), area, forward, start: Instant::now() };
+                slide.draw(to, 0);
+                self.slide = Some(slide);
+            }
+        }
+        out
+    }
+
+    /// Where the icons of a page are (buffer pixels): what slides.
+    fn page_area(&self) -> Option<IntRect> {
+        let s = self.scale() as f32;
+        let (x, y, w, b) = match self.panel {
+            Some(p) if self.folder.is_some() => (p.left() + 1., p.top() + 56., p.width() - 2., p.bottom() - 42.),
+            _ => (0., SEARCH_Y + SEARCH_H + 6., self.width as f32, self.height as f32 - DOTS_FROM_BOTTOM - 16.),
+        };
+        let r = IntRect::from_xywh((x * s) as i32, (y * s) as i32, (w * s) as u32, ((b - y).max(0.) * s) as u32)?;
+        let whole = IntRect::from_xywh(0, 0, self.frame.as_ref()?.width(), self.frame.as_ref()?.height())?;
+        whole.contains(&r).then_some(r)
     }
 
     fn hit(&self, x: f64, y: f64) -> Option<usize> {
@@ -749,6 +794,7 @@ impl AppGrid {
 
     /// Redraws everything (on open, and when the view changes).
     pub fn full(&mut self) -> Outcome {
+        self.slide = None;
         let t0 = Instant::now();
         if self.width == 0 || self.height == 0 {
             return Outcome::Nothing;
@@ -926,6 +972,37 @@ impl AppGrid {
             } else if let Some(clip) = IntRect::from_xywh(0, 0, max_w, l.pixmap.height()).and_then(|r| l.pixmap.clone_rect(r))
             {
                 blit(pm, &clip, lx, y, s);
+            }
+        }
+    }
+}
+
+/// One page moving out of `area` and the next one in, side by side.
+pub struct Slide {
+    from: Pixmap,
+    /// The new page with `area` as it is now.
+    out: Pixmap,
+    area: IntRect,
+    forward: bool,
+    start: Instant,
+}
+
+impl Slide {
+    /// `gone`: how many pixels of the old page have left.
+    fn draw(&mut self, to: &Pixmap, gone: usize) {
+        let stride = to.width() as usize * 4;
+        let (x, w) = (self.area.x() as usize * 4, self.area.width() as usize * 4);
+        let gone = (gone * 4).min(w);
+        let (old, new, out) = (self.from.data(), to.data(), self.out.data_mut());
+        for y in self.area.y() as usize..(self.area.y() as usize + self.area.height() as usize) {
+            let row = y * stride + x;
+            let (old, new, out) = (&old[row..row + w], &new[row..row + w], &mut out[row..row + w]);
+            if self.forward {
+                out[..w - gone].copy_from_slice(&old[gone..]);
+                out[w - gone..].copy_from_slice(&new[..gone]);
+            } else {
+                out[gone..].copy_from_slice(&old[..w - gone]);
+                out[..gone].copy_from_slice(&new[w - gone..]);
             }
         }
     }

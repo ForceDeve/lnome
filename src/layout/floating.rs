@@ -467,6 +467,39 @@ impl<W: LayoutElement> FloatingSpace<W> {
         true
     }
 
+    /// lnome: the window and what `minimize` would hide with it.
+    pub fn minimize_family(&self, id: &W::Id) -> Vec<W::Id> {
+        let Some(idx) = self.idx_of(id) else {
+            return Vec::new();
+        };
+        let family = self.family_of(idx).into_iter().map(|i| &self.tiles[i]);
+        family
+            .filter(|tile| !tile.minimized)
+            .map(|tile| tile.window().id().clone())
+            .collect()
+    }
+
+    /// lnome: a picture of a window (its snapshot) shrinks into `target`, its icon.
+    pub fn start_minimize_animation(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        snapshot: TileRenderSnapshot,
+        tile_size: Size<f64, Logical>,
+        tile_pos: Point<f64, Logical>,
+        target: Rectangle<f64, Logical>,
+    ) {
+        let config = self.options.animations.window_minimize.anim;
+        let anim = Animation::new(self.clock.clone(), 0., 1., 0., config);
+        let scale = Scale::from(self.scale);
+        let blocker = TransactionBlocker::completed();
+        match ClosingWindow::new(
+            renderer, snapshot, scale, tile_size, tile_pos, blocker, anim,
+        ) {
+            Ok(closing) => self.closing_windows.push(closing.minimizing_to(target)),
+            Err(err) => warn!("error creating a minimizing window animation: {err:?}"),
+        }
+    }
+
     /// lnome: un-hide a minimized window and its family. Returns `None` if it wasn't minimized,
     /// otherwise the windows that were tiled before being minimized.
     pub fn take_minimized(&mut self, id: &W::Id) -> Option<Vec<W::Id>> {
@@ -477,7 +510,7 @@ impl<W: LayoutElement> FloatingSpace<W> {
         let mut to_tiling = Vec::new();
         for i in self.family_of(idx) {
             let tile = &mut self.tiles[i];
-            tile.minimized = false;
+            tile.restore();
             if std::mem::take(&mut tile.unminimize_to_tiling) {
                 to_tiling.push(tile.window().id().clone());
             }
@@ -680,7 +713,9 @@ impl<W: LayoutElement> FloatingSpace<W> {
         let Some(idx) = self.idx_of(id) else {
             return false;
         };
-        self.tiles[idx].minimized = false;
+        if self.tiles[idx].minimized {
+            self.tiles[idx].restore();
+        }
 
         self.raise_window(idx, 0);
         self.active_window_id = Some(id.clone());

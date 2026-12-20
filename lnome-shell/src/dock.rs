@@ -436,6 +436,17 @@ impl Dock {
         self.side.place(size, Rect::from_xywh(l.panel.left(), y, l.panel.width(), l.cell).unwrap())
     }
 
+    /// Where each window's icon is, for niri to shrink it into when minimized (`SetWindowIcons`).
+    pub fn window_places(&self, size: (u32, u32)) -> String {
+        let mut out = Vec::new();
+        for (i, item) in self.items.iter().enumerate() {
+            let r = self.cell_rect(size, i);
+            let place = format!("{},{},{},{}", r.left().round(), r.top().round(), r.width().round(), r.height().round());
+            out.extend(item.windows.iter().map(|id| format!("{id}:{place}")));
+        }
+        out.join(";")
+    }
+
     /// Where the pointer counts as on the dock (while it's out), or brings it out: from the very
     /// edge, so the gap doesn't count as leaving.
     pub fn input_rect(&self, size: (u32, u32), out: bool, trigger: f32) -> Rect {
