@@ -1,5 +1,5 @@
 use std::array;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use glam::{Mat3, Vec2};
@@ -28,6 +28,11 @@ pub struct Xray {
     pub backdrop: [Rc<RefCell<EffectBuffer>>; RenderTarget::COUNT],
     pub backdrop_color: Color32F,
     pub workspaces: Vec<(Rectangle<f64, Logical>, Color32F)>,
+    /// lnome: for how many more frames the background's elements are gathered. Nothing using them
+    /// for that long means nobody does. See [`Xray::is_wanted`].
+    wanted_for: Cell<u8>,
+    /// Something wanted them, and they weren't there.
+    missed: Cell<bool>,
 }
 
 /// Position for drawing xray background.
@@ -90,7 +95,28 @@ impl Xray {
             backdrop: array::from_fn(|_| Rc::new(RefCell::new(EffectBuffer::new()))),
             backdrop_color: Color32F::TRANSPARENT,
             workspaces: Vec::new(),
+            wanted_for: Cell::new(0),
+            missed: Cell::new(false),
         }
+    }
+
+    /// Whether to gather the background's elements for this frame: only with something on screen
+    /// that shows them. The first such frame doesn't have them, and asks for another one
+    /// ([`Xray::take_missed`]).
+    pub fn is_wanted(&self) -> bool {
+        let left = self.wanted_for.get();
+        self.wanted_for.set(left.saturating_sub(1));
+        left > 0
+    }
+
+    /// Have them gathered for the next frames, used or not.
+    pub fn want(&self) {
+        self.wanted_for.set(60);
+    }
+
+    /// Whether a frame went without the background it needed, since the last call.
+    pub fn take_missed(&self) -> bool {
+        self.missed.take()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -104,6 +130,11 @@ impl Xray {
         saturation: f32,
         push: &mut dyn FnMut(XrayElement),
     ) {
+        if self.wanted_for.get() == 0 {
+            self.missed.set(true);
+        }
+        self.want();
+
         let program = Shaders::get(ctx.renderer).postprocess_and_clip.clone();
 
         let zoom = xray_pos.zoom;

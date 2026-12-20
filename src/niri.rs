@@ -2443,6 +2443,8 @@ impl State {
                     xray: None,
                 };
 
+                // Once for each of the two below: the window may be the first thing to use them.
+                self.niri.output_state[output].xray.want();
                 self.niri.fill_xray_elements(ctx.r(), output);
 
                 // If any background layer has block_out_from, also fill the Screencast xray
@@ -5256,6 +5258,9 @@ impl Niri {
 
         let state = self.output_state.get(output).unwrap();
         let xray = &state.xray;
+        if !xray.is_wanted() {
+            return;
+        }
         let layer_map = layer_map_for_output(output);
 
         // FIXME: it would be cool to call this code on-demand. It's even relatively simple to do:
@@ -5518,6 +5523,11 @@ impl Niri {
 
         if res != RenderResult::Skipped {
             self.schedule_wallpaper(output);
+        }
+        // lnome: the first frame with a blurred or see-through-to-the-wallpaper background went
+        // without it.
+        if self.output_state[output].xray.take_missed() {
+            self.queue_redraw(output);
         }
 
         self.refresh_on_demand_vrr(backend, output);
