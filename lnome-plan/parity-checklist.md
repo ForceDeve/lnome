@@ -20,7 +20,7 @@ See section D for the items marked `[x]` that cannot simply be kept once mutter 
 What's built in, what's a package and what's dropped: `packages.md`.
 
 *Status 2026-12-10:* pages grouped in the sidebar (Aesthetics, Desktop, System) with a search over pages and rows
-(`lnome-settings/sidebar.c`). GNOME Settings' panels move in one at a time; what's left is linked from "More Settings".
+(`lnome-settings/sidebar.c`). GNOME Settings' panels move in one at a time; what's left is a list of packages to make (`packages.md`).
 The text never compares itself with GNOME.
 
 *Status 2026-12-08:* **lnome Settings** v1 = `lnome-settings/` (C23 + GTK4, no Rust/Python). Source of truth

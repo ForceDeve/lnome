@@ -1860,46 +1860,6 @@ static GtkWidget *appearance_page(void) {
 	return scroll;
 }
 
-// ---- More Settings: GNOME Settings' panels -------------------------------------------------------------------
-
-static void on_open_panel(GtkButton *b, gpointer panel) {
-	(void)b;
-	const char *argv[] = {"gnome-control-center", panel, NULL};
-	spawn_detached(argv);
-}
-
-static GtkWidget *more_page(void) {
-	static const char *const panels[][3] = {
-		{"Connections", "network", "VPN"},
-		{"Devices", "printers", "Printers"},
-		{"Devices", "color", "Colour profiles"},
-		{"System", "sharing", "Sharing"},
-		{"System", "online-accounts", "Online accounts"},
-	};
-	GtkWidget *column;
-	GtkWidget *scroll = new_page(&column);
-	GtkWidget *note = gtk_label_new("These open in a window of their own.");
-	gtk_label_set_wrap(GTK_LABEL(note), TRUE);
-	gtk_label_set_xalign(GTK_LABEL(note), 0);
-	gtk_widget_add_css_class(note, "dim-label");
-	gtk_box_append(GTK_BOX(column), note);
-	const char *section = NULL;
-	GtkWidget *list = NULL;
-	for (size_t i = 0; i < G_N_ELEMENTS(panels); i++) {
-		if (!section || strcmp(section, panels[i][0])) {
-			section = panels[i][0];
-			add_heading(column, section);
-			list = new_list();
-			gtk_box_append(GTK_BOX(column), list);
-		}
-		GtkWidget *open = gtk_button_new_from_icon_name("adw-external-link-symbolic");
-		gtk_widget_set_tooltip_text(open, "Open");
-		g_signal_connect(open, "clicked", G_CALLBACK(on_open_panel), (gpointer)panels[i][1]);
-		gtk_list_box_append(GTK_LIST_BOX(list), make_row(panels[i][2], NULL, open));
-	}
-	return scroll;
-}
-
 // ---- window ---------------------------------------------------------------------------------
 
 static const char CSS[] =
@@ -1965,7 +1925,6 @@ static const SidebarPage SIDEBAR[] = { // "System/Time & Language": a group in a
 	{"System/Time & Language", "datetime", "x-office-calendar-symbolic", "clock time zone automatic"},
 	{"System/Time & Language", "region", "preferences-desktop-locale-symbolic", "language locale formats currency"},
 	{"System", "about", "help-about-symbolic", "hostname computer name version hardware memory processor disk storage space"},
-	{"System", "more", "preferences-system-symbolic", "vpn printers colour sharing"},
 };
 
 // --service: started at login, without a window: GTK and the theme are ready, so opening lnome
@@ -2120,7 +2079,6 @@ static void build_window(GtkApplication *gapp, const char *page) {
 	page_later(region_page, "region", "Region & Language");
 	page_later(datetime_page, "datetime", "Date & Time");
 	page_later(about_page, "about", "About");
-	page_later(more_page, "more", "More Settings");
 	if (page)
 		show_page(page); // now, so only that one is made
 

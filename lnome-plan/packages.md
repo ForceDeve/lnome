@@ -25,18 +25,21 @@ wallpaper, multitasking, notifications, apps and their permissions, default apps
 apps, users, region and language, date and time, accessibility, privacy, wired network and proxy, About with storage.
 What could be better: `settings-review.md`.
 
-## Packages
+## Packages: the to-do list
 
-| Package | State |
-|---|---|
-| `lnome-tablet`: drawing tablets | done: screen, on/off, left-handed, try the pen. Pen buttons and pressure need work in lnome's niri |
-| Printers | to do; built in or package, not decided |
-| VPN | to do |
-| Colour profiles | to do |
-| Thunderbolt | to do |
-| Fingerprint | to do |
-| Mobile broadband | to do |
-| Sharing (SSH, remote desktop, media) | to do |
+lnome Settings has no "More Settings" page any more (removed 2026-12-20; it only opened GNOME's own Settings). What it led
+to is here, and becomes a page when its package is installed.
+
+- [x] `lnome-tablet`: drawing tablets (screen, on/off, left-handed, try the pen). Pen buttons and pressure need work in lnome's niri.
+- [x] `lnome-widget-clock`, `lnome-widget-nowplaying`: desktop widgets
+- [ ] VPN (was in More Settings)
+- [ ] Printers (was in More Settings); built in or package, not decided
+- [ ] Colour profiles (was in More Settings)
+- [ ] Sharing: SSH, remote desktop, media (was in More Settings)
+- [ ] Thunderbolt
+- [ ] Fingerprint
+- [ ] Mobile broadband
+- [ ] A click on the top bar's processor, memory or disk opens `gnome-system-monitor`: depend on it, or pick another
 
 ## Dropped (proposed)
 

@@ -821,7 +821,7 @@ impl Quick {
                     Sub::Bluetooth => "lnome-settings --page bluetooth",
                     Sub::Profile => "lnome-settings --page power",
                     Sub::Caffeine => "lnome-settings --page idle",
-                    Sub::Power => "gnome-control-center",
+                    Sub::Power => "lnome-settings --page power",
                 }
                 .into(),
             ),

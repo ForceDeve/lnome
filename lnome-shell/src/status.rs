@@ -510,7 +510,7 @@ impl Status {
             }),
             (Seg::Volume, _) => crate::sources::set_sound("mute toggle"),
             (Seg::Network, _) => spawn(match self.net {
-                Net::Wired => "gnome-control-center network",
+                Net::Wired => "lnome-settings --page network",
                 _ => "lnome-settings --page wifi",
             }),
             (Seg::Battery, _) => spawn("lnome-settings --page power"),
