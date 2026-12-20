@@ -393,6 +393,16 @@ impl EGLContext {
     #[instrument(level = "trace", skip_all, parent = &self.span, err)]
     #[profiling::function]
     pub unsafe fn make_current(&self) -> Result<(), MakeCurrentError> {
+        // lnome: asking is a look at thread-local data, switching goes through the driver. With a
+        // surface bound (the window backend) it isn't the same state.
+        if self.is_current()
+            && unsafe {
+                ffi::egl::GetCurrentSurface(ffi::egl::DRAW as _) == ffi::egl::NO_SURFACE
+                    && ffi::egl::GetCurrentSurface(ffi::egl::READ as _) == ffi::egl::NO_SURFACE
+            }
+        {
+            return Ok(());
+        }
         wrap_egl_call_bool(|| unsafe {
             ffi::egl::MakeCurrent(
                 **self.display.get_display_handle(),
