@@ -1630,10 +1630,8 @@ where
                 return Ok(sync);
             }
 
-            render
-                .renderer_mut()
-                .cleanup_texture_cache()
-                .map_err(Error::Render)?;
+            // lnome: nothing was copied to another GPU, so there's nothing new to clean up since
+            // `frame.finish()` did.
             return Ok(sync);
         }
 
