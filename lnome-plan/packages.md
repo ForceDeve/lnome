@@ -82,3 +82,13 @@ What differs:
 - **Flatpak apps** (not on this machine): need read access to `~/.local/share/themes` and `~/.config/gtk-4.0`
   (`flatpak override --user --filesystem=xdg-data/themes:ro --filesystem=xdg-config/gtk-4.0:ro`); the distro
   could set that globally.
+
+## lnome itself, as a package (Debian 12)
+
+`packaging/debian12/build-deb.sh` builds `lnome_<version>_amd64.deb` (everything `scripts/install-local.sh` and
+`scripts/install-greeter.sh` put in place, under `/usr`) plus the packages above, into `target/deb12/out/`.
+`sudo apt install ./target/deb12/out/*.deb` installs it and makes lnome's login screen the one the computer starts
+with; `sudo lnome-login-screen gdm` goes back. Each user's first lnome login does the per-user part
+(`/usr/lib/lnome/lnome-first-login`) and moves a home install's units aside as `*.home-install`. Needs
+bookworm-backports (libdisplay-info2). Tested 2026-12-21 in a Debian 12 container: install, first login,
+remove, purge.

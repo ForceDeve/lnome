@@ -1,0 +1,4 @@
+#!/bin/sh
+# lnome (Debian 12 workaround, lnome-plan/debian12-workarounds.md #5, #6): Debian 12 has no
+# xwayland-satellite, and its Xwayland (22.1) is too old for it; lnome brings both.
+PATH="/usr/lib/lnome/xwayland:$PATH" exec /usr/lib/lnome/xwayland/xwayland-satellite "$@"

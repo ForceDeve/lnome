@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+if [ "$1" = purge ]; then
+    rm -rf /var/cache/lnome-greeter /var/lib/lnome-greeter
+    rm -f /usr/lib/lnome-greeter/preload
+fi
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+    rm -f /usr/lib/lnome-greeter/preload
+    [ -d /run/systemd/system ] && systemctl daemon-reload || true
+fi

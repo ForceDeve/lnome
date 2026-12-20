@@ -1,0 +1,7 @@
+#!/bin/sh
+# lnome's package, being removed: back to GDM's login screen if lnome's was the one in use.
+set -e
+[ "$1" = remove ] || exit 0
+if [ "$(readlink /etc/systemd/system/display-manager.service)" = /lib/systemd/system/greetd.service ]; then
+    lnome-login-screen gdm || echo "lnome: GDM isn't installed; greetd stays, with its own text login."
+fi

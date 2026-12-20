@@ -12,6 +12,9 @@ XDG_SESSION_TYPE=wayland
 __GL_SHADER_DISK_CACHE_PATH=$CACHE
 # lnome-login, for `lnome-shell --greet`.
 LNOME_GREET_LOGIN=$DIR/lnome-login
+# What it reads ahead while the password is typed (written when it's installed).
+LNOME_GREET_PRELOAD=$DIR/preload
+export LNOME_GREET_PRELOAD
 # Who logged in, for handing the last picture over to their desktop (src/handover.rs).
 LNOME_HANDOVER_FILE=$CACHE/handover
 export LNOME_HANDOVER_FILE

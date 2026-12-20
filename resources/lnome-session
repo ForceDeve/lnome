@@ -3,9 +3,11 @@
 # Based on niri's resources/niri-session; runs the compositor as the systemd user service
 # lnome.service so graphical-session.target, portals and xdg-autostart work.
 #
-# Installed to ~/.local/lnome/bin by scripts/install-local.sh.
+# Installed to /usr/bin by lnome's package (packaging/debian12), or to ~/.local/lnome/bin by
+# scripts/install-local.sh: the programs it starts are beside it.
 
-LNOME_BIN="$HOME/.local/lnome/bin"
+LNOME_BIN=$(dirname "$(readlink -f "$0")")
+LNOME_PREFIX=$(dirname "$LNOME_BIN")
 
 # Started by systemd as the service itself: run the compositor directly.
 if [ -n "${MANAGERPID:-}" ] && [ "${SYSTEMD_EXEC_PID:-}" = "$$" ]; then
@@ -22,8 +24,16 @@ if [ -n "$SHELL" ] && grep -q "$SHELL" /etc/shells && ! (echo "$SHELL" | grep -q
 fi
 
 # lnome's programs (niri, lnome-shell, lnome-wallpaper, xwayland-satellite) for the whole session.
-PATH="$LNOME_BIN:$PATH"
+case ":$PATH:" in
+*:"$LNOME_BIN":*) [ "$LNOME_BIN" = /usr/bin ] || PATH="$LNOME_BIN:$PATH" ;;
+*) PATH="$LNOME_BIN:$PATH" ;;
+esac
 export PATH
+
+# Installed as a package: what each user needs once (autostart, file types, the settings).
+if [ -x "$LNOME_PREFIX/lib/lnome/lnome-first-login" ]; then
+    "$LNOME_PREFIX/lib/lnome/lnome-first-login"
+fi
 
 # Every systemctl call takes a while at login, when systemd is busy starting things: one for both.
 {
@@ -78,9 +88,13 @@ if command -v lnome-askpass >/dev/null 2>&1; then
     export SSH_ASKPASS=lnome-askpass
 fi
 # Desktop portals: lnome's own list of who does what (resources/portals), for this session only.
-if [ -d "$HOME/.local/lnome/share/xdg-desktop-portal/portals" ]; then
-    export XDG_DESKTOP_PORTAL_DIR="$HOME/.local/lnome/share/xdg-desktop-portal/portals"
-fi
+# (Debian 12 workaround, xdg-desktop-portal 1.16: it reads only the folder it's given.)
+for d in "$LNOME_PREFIX/share/lnome/portals" "$LNOME_PREFIX/share/xdg-desktop-portal/portals"; do
+    if [ -d "$d" ]; then
+        export XDG_DESKTOP_PORTAL_DIR="$d"
+        break
+    fi
+done
 # The last session's document portal can hang while stopping (systemd kills it after 90 s). Until
 # then it keeps its bus name without answering, and everything that asks a portal waits 50 s.
 if [ "$documents" = deactivating ]; then
