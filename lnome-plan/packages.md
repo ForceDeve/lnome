@@ -92,3 +92,8 @@ with; `sudo lnome-login-screen gdm` goes back. Each user's first lnome login doe
 (`/usr/lib/lnome/lnome-first-login`) and moves a home install's units aside as `*.home-install`. Needs
 bookworm-backports (libdisplay-info2). Tested 2026-12-21 in a Debian 12 container: install, first login,
 remove, purge.
+
+## Debian 13
+
+`packaging/debian13/` (see its README): the same package without the Debian 12 parts. Built on Debian 13 and
+install-tested 2026-12-21. Needed two `#include <utime.h>` for GCC 14.

@@ -1,0 +1,50 @@
+#!/bin/sh
+# lnome's package: turns on lnome's login screen (greetd), from the next start of the computer.
+set -e
+[ "$1" = configure ] || exit 0
+
+LIB=/usr/lib/lnome-greeter
+getent passwd _greetd >/dev/null || { echo "lnome: greetd made no _greetd user" >&2; exit 1; }
+install -d -m700 -o _greetd -g _greetd /var/cache/lnome-greeter
+install -d -m755 /var/lib/lnome-greeter
+# Everyone leaves a still of their own wallpaper here for the login screen.
+install -d -m1777 /var/lib/lnome-greeter/backgrounds
+
+# What scripts/install-greeter.sh put in /etc would win over this package's files: kept, aside.
+for f in /etc/systemd/system/greetd.service.d/lnome.conf /etc/systemd/system/lnome-textlogin.service \
+    /etc/greetd/lnome.toml; do
+    if [ -e "$f" ]; then
+        install -d -m700 /var/backups/lnome
+        mv -f "$f" "/var/backups/lnome/$(basename "$f")"
+    fi
+done
+
+# Programs' files that every session reads first: the login screen gets them into memory while
+# the password is typed (lnome-shell, greet.rs: preload). Paths only.
+preload_list() {
+    for f in niri lnome-shell lnome-wallpaper lnome-nightlight; do
+        echo "/usr/bin/$f"
+        runuser -u nobody -- ldd "/usr/bin/$f" 2>/dev/null | sed -n 's/.*=> \(\/[^ ]*\) .*/\1/p'
+    done
+    for f in bash zsh sed grep pgrep id systemctl dbus-update-activation-environment; do
+        command -v "$f" || true
+    done
+    echo /usr/bin/lnome-session
+    echo /usr/bin/lnome-shell-run
+    ldconfig -p | sed -n 's/.*=> \(.*\/\(libnvidia-\(eglcore\|glcore\|glsi\|tls\|gpucomp\|egl-[a-z]*\|allocator\)\|libEGL_\|libGLESv2_\|libgallium\).*\)/\1/p'
+    ls /usr/share/glib-2.0/schemas/gschemas.compiled /usr/share/icons/Adwaita/icon-theme.cache \
+        /usr/share/icons/hicolor/icon-theme.cache /usr/lib/locale/locale-archive \
+        /usr/lib/*/gdk-pixbuf-2.0/*/loaders.cache /usr/share/mime/mime.cache 2>/dev/null || true
+    command -v fc-match >/dev/null 2>&1 && fc-match -s sans -f '%{file}\n' | head -n 3 || true
+}
+preload_list | while read -r f; do readlink -f "$f" || true; done | sort -u >"$LIB/preload.new"
+chmod 644 "$LIB/preload.new"
+mv -f "$LIB/preload.new" "$LIB/preload"
+
+# The login screen: chosen when lnome is first installed, kept as it is on upgrades
+# (sudo lnome-login-screen gdm|lnome changes it).
+if [ -z "$2" ]; then
+    lnome-login-screen lnome
+else
+    [ -d /run/systemd/system ] && systemctl daemon-reload || true
+fi

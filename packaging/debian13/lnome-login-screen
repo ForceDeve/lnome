@@ -1,0 +1,30 @@
+#!/bin/sh
+# lnome-login-screen: which login screen starts with the computer.
+#
+#   sudo lnome-login-screen lnome     lnome's (greetd); what installing lnome chooses
+#   sudo lnome-login-screen gdm       GNOME's, if it's installed
+#
+# Used from the next start; nothing that's running is stopped.
+set -eu
+LINK=/etc/systemd/system/display-manager.service
+[ "$(id -u)" = 0 ] || { echo "Run it with sudo: sudo $0 $*" >&2; exit 1; }
+case "${1:-}" in
+lnome)
+    ln -sfn /lib/systemd/system/greetd.service "$LINK"
+    echo /usr/sbin/greetd >/etc/X11/default-display-manager
+    ;;
+gdm)
+    for u in /lib/systemd/system/gdm3.service /lib/systemd/system/gdm.service; do
+        [ -e "$u" ] && break
+    done
+    [ -e "$u" ] || { echo "GDM isn't installed." >&2; exit 1; }
+    ln -sfn "$u" "$LINK"
+    echo /usr/sbin/gdm3 >/etc/X11/default-display-manager
+    ;;
+*)
+    echo "Usage: sudo $0 lnome|gdm" >&2
+    exit 2
+    ;;
+esac
+[ -d /run/systemd/system ] && systemctl daemon-reload || true
+echo "From the next start of the computer: $1's login screen."

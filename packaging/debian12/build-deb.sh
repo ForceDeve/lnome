@@ -118,7 +118,8 @@ fi
 for f in "$ROOT/usr/lib/lnome-greeter"/* "$ROOT/usr/lib/systemd"/*/* "$ROOT/usr/lib/systemd"/*/*/* \
     "$ROOT/usr/share/wayland-sessions"/* "$ROOT/usr/share/dbus-1/services"/*; do
     [ -f "$f" ] || continue
-    for p in $(grep -o '/usr/[a-z]*bin/[A-Za-z0-9_.-]*\|/usr/lib/lnome[a-z-]*/[A-Za-z0-9_.-]*' "$f" | sort -u); do
+    # (Not Condition…= lines: those may name what must be missing.)
+    for p in $(grep -v '^Condition' "$f" | grep -o '/usr/[a-z]*bin/[A-Za-z0-9_.-]*\|/usr/lib/lnome[a-z-]*/[A-Za-z0-9_.-]*' | sort -u); do
         [ -e "$ROOT$p" ] || [ -e "$p" ] || { echo "!! $f names $p, which doesn't exist" >&2; exit 1; }
     done
 done

@@ -23,6 +23,7 @@
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <utime.h>
 #include <wayland-client.h>
 
 #include "viewporter-client-protocol.h"

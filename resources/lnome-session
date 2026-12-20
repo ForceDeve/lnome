@@ -88,9 +88,10 @@ if command -v lnome-askpass >/dev/null 2>&1; then
     export SSH_ASKPASS=lnome-askpass
 fi
 # Desktop portals: lnome's own list of who does what (resources/portals), for this session only.
-# (Debian 12 workaround, xdg-desktop-portal 1.16: it reads only the folder it's given.)
+# (Debian 12 workaround, xdg-desktop-portal 1.16: it reads only the folder it's given. From 1.18 on
+# lnome-portals.conf does it, and a package puts nothing in /usr/share/lnome/portals.)
 for d in "$LNOME_PREFIX/share/lnome/portals" "$LNOME_PREFIX/share/xdg-desktop-portal/portals"; do
-    if [ -d "$d" ]; then
+    if [ -d "$d" ] && [ "$d" != /usr/share/xdg-desktop-portal/portals ]; then
         export XDG_DESKTOP_PORTAL_DIR="$d"
         break
     fi
