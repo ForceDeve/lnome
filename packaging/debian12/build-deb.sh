@@ -95,7 +95,8 @@ done
 # The login screen: its programs from /usr/bin (root's, like everything there), the rest in
 # /usr/lib/lnome-greeter instead of /usr/local/lib/lnome-greeter.
 greeter() {
-    sed -e 's|/usr/local/lib/lnome-greeter/\(niri\|lnome-shell\|lnome-hold\)|/usr/bin/\1|g' \
+    # (# as the separator: the pattern's \| would end an s|…|…| expression.)
+    sed -e 's#/usr/local/lib/lnome-greeter/\(niri\|lnome-shell\|lnome-hold\)#/usr/bin/\1#g' \
         -e 's|"\$DIR/niri"|/usr/bin/niri|g' \
         -e 's|/usr/local/lib/lnome-greeter|/usr/lib/lnome-greeter|g' \
         -e 's|/etc/greetd/lnome.toml|/usr/lib/lnome-greeter/greetd.toml|g' "$1" >"$2"
@@ -113,6 +114,14 @@ if grep -rn '/usr/local\|\.local/lnome\|@HOME@' "$ROOT/usr/lib/lnome-greeter" "$
     echo "!! a home or /usr/local path is left (above)" >&2
     exit 1
 fi
+# Every program these files name must be in the package or on this system.
+for f in "$ROOT/usr/lib/lnome-greeter"/* "$ROOT/usr/lib/systemd"/*/* "$ROOT/usr/lib/systemd"/*/*/* \
+    "$ROOT/usr/share/wayland-sessions"/* "$ROOT/usr/share/dbus-1/services"/*; do
+    [ -f "$f" ] || continue
+    for p in $(grep -o '/usr/[a-z]*bin/[A-Za-z0-9_.-]*\|/usr/lib/lnome[a-z-]*/[A-Za-z0-9_.-]*' "$f" | sort -u); do
+        [ -e "$ROOT$p" ] || [ -e "$p" ] || { echo "!! $f names $p, which doesn't exist" >&2; exit 1; }
+    done
+done
 "$ROOT/usr/bin/niri" validate -c "$ROOT/usr/lib/lnome-greeter/config.kdl" >/dev/null
 "$ROOT/usr/bin/lnome-shell" --greet --check
 
