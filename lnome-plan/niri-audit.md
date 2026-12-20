@@ -1,8 +1,23 @@
 # niri audit: findings to choose from
 
-Read-only research; nothing here is fixed yet. Once the research is done, we pick what to fix.
+Findings of the read-only research, and what was built from them.
 Sizes are estimates, not measurements. Line numbers are from commit f89eb0125. "Checked" = confirmed in the real code.
 Cost of a round (2 Sonnet readers + checking): about 5 % of a 5-hour limit, as reported by the owner.
+
+## Built on branch `lnome-experiment` (2026-12-20)
+
+One commit each: 4.1 (own copy of wayland-backend in `vendor/`), 2.1, 2.4, 2.5, 1.3, 3.1, 1.2, 4.6 + 4.8, 4.7.
+Nothing else from the lists is built. Recheck 1.3, 2.1 and 2.5 on the two-GPU laptop.
+
+| Test | Old | New |
+|---|---|---|
+| Hidden session, one app drawing 11x/s: full refreshes per frame | 2.13 | 1.11 |
+| same, main thread CPU (statistics on, one run each) | 61 ms/s | 54 ms/s |
+| VM with a real screen output, two such apps: refreshes per frame | 1.86 | 1.05 |
+| same, CPU per redraw (the VM's graphics driver makes fences far dearer than NVIDIA's) | 6.0 ms | 1.8 ms |
+
+210 niri tests pass. 11 of 11 pictures identical, old against new: rings, see-through windows, blur with and without xray switched
+on and off live, overview, resize. VM: login, overview, no errors logged. Not tested yet: the real NVIDIA card, sleep/wake, screen sharing, two GPUs.
 
 ## Round 1 (2026-12-20): refresh/redraw, and sending a frame to the screen
 
