@@ -51,6 +51,27 @@ so the number of draws per real frame must be counted before promising a gain.
 | 3.6 | Text wallpaper: helper texture made anew instead of updated; layout parsed again per frame in some modes | `src/render_helpers/gen_cells.rs:406`, `scaled_surface.rs:46` | per wallpaper commit/frame | update in place; cache | tiny | low | reader only |
 | 3.7 | Per-window output tracking, title-bar settings, size bounds, window list, workspace list and bar data recomputed after app messages | smithay `desktop/space/wayland/window.rs:68`, `src/niri.rs:4680`, `src/layout/scrolling.rs:3700`, `src/protocols/*`, `src/ipc/server.rs:605` | every refresh | "something changed" flags | **measured: about 0.05 ms per frame for all together, ~2 %** | medium-high: stale windows/bar if a flag is missed | partly checked; advice: leave |
 
+## Round 4 (2026-12-20): receiving app messages, and memory/threads
+
+| # | Finding | Where | How often | Fix | Gain | Risk | Status |
+|---|---|---|---|---|---|---|---|
+| 4.1 | **niri wakes itself for nothing after answering an app's frame request.** The "done" answer queues an (empty) clean-up step; on flush the Wayland library sets a 1 ms timer so that step gets run. The wake-up then costs a whole loop turn with a full refresh | crate wayland-backend 0.3.15 `sys/server_impl/mod.rs:1312` (timer), 1684 (queue); niri's side `src/niri.rs:2856, 954` | about once per answered app frame | run the pending clean-up in the same turn, before/after the flush, so no timer is needed (own copy of the crate, or dispatch before flushing) | **estimated 7-10 % of niri's CPU, half of all refreshes** | low-medium: clean-ups must still run when nothing else happens | checked in code; fits live counts (22 refreshes/s for 11 app frames/s); not yet proven by a before/after |
+| 4.2 | Any app message forces the full refresh, even a plain new picture in a window that didn't change size | `src/niri.rs:2856`, `needs_refresh` 4236 | per app frame | sort messages into "plain picture" and "could change something" | up to another 5-7 %, after 4.1 | medium-high: anything missed leaves stale state for up to 1 s | idea checked; advice: only after 4.1 |
+| 4.3 | The event loop makes 5 system calls per turn where 1-2 would do | crate polling, `vendor/calloop` | every turn | newer wait call, timer passed along | small | medium | reader only |
+| 4.4 | A new transaction, list copies and locks per commit | smithay `wayland/compositor/` | per commit | shortcut for the simple case | tiny | medium | reader only |
+| 4.5 | 8 D-Bus connections of our own, each with a thread and a socket (plus AccessKit's) | `src/dbus/mod.rs:71-149` | always there, nearly no wake-ups | one connection for the session services, one for the system ones | guess: 0.5-1.5 MB, 6 threads fewer, slightly quicker start; no CPU | low for login1/locale1, medium for the rest | count confirmed live; size is a guess |
+| 4.6 | **Leak:** remembered process ids of apps are only forgotten while the frame statistics are on | `src/frame_stats.rs:230` (returns before 294) | one small entry per app ever started | forget them when the app leaves | tiny (bytes per app) | low | checked |
+| 4.7 | **Leak:** finished screen-share sessions are never removed from the list | `src/dbus/mutter_screen_cast.rs:132` | one per screen share | remove on stop | tiny | low | checked |
+| 4.8 | Frame statistics read the CPU clock even while switched off | `src/frame_stats.rs` | about 16-20 system calls per redraw | skip when off | under 1 % | low | reader only |
+| 4.9 | Fallback timer wakes niri every second to walk all windows | `src/niri.rs:2814` | 1/s | only while something needs it | tiny | medium | checked (timer) |
+| 4.10 | Config watcher rebuilds its watches after every unrelated file change in the home folder | `src/utils/watcher.rs:83-103` | per such change, own thread | only when the includes change | tiny | low | reader only |
+| 4.11 | Screen-reader key handling runs per key though nothing listens | `src/dbus/freedesktop_a11y.rs:216` | per key press | check for listeners first | tiny | low | reader only |
+| 4.12 | Unverified: `get_global_handler` in wayland-backend frees data still in use | `sys/server_impl/mod.rs:833` | not found to be called by niri, smithay or wayland-server in a quick search | none needed unless called | - | - | not a problem today, as far as seen |
+
+Live: with timers off niri used 2.8 % of a core over 20 s and slept/woke 37 times per second at about 12 redraws/s; with the
+statistics on 3.2 %. So the statistics themselves are part of the "unexplained" 0.45 ms. Process memory of its own: 27 MB, 14 threads.
+The shader store (f89eb0125) works live: the 32 MB of driver leftovers are gone.
+
 ## Live numbers (2026-12-20, niri's own timers, 5 s, balanced, FHI at 11 pictures/s, 17.6 redraws/s)
 
 niri's main thread: 40.7 ms per second = 4.1 % of a core = 2.31 ms per redraw. Per redraw: draw 0.73, screen commit 0.30,
@@ -70,5 +91,5 @@ Sizes of the earlier findings against this (share of niri's CPU; upper limits wh
 | 1.2, 1.3, 2.5, 3.1-3.6 | not timed separately | |
 
 ## Not read yet
-Rest of `niri.rs` and `tty.rs`, most of layout, input, animations and the larger wallpaper shader, screencasting, UI, config, D-Bus,
-utils, the rest of protocols, and the rest of smithay. All of it runs less often than what was read, except input while the mouse moves.
+Rest of `niri.rs` and `tty.rs`, most of layout, input, animations and the larger wallpaper shader, screencasting, UI, config,
+the rest of D-Bus, utils and protocols, and the rest of smithay. All of it runs less often than what was read, except input while the mouse moves.
