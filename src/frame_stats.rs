@@ -5,7 +5,7 @@
 //! kernel) rather than working. Time on the main thread outside redraws is the rest of niri's
 //! work: client requests (commits, buffer uploads), input, timers.
 //!
-//! Counting costs two clock reads per stage, always. A report is written only while someone asks
+//! Counting costs two clock reads per stage, and only happens while a report is wanted. A report is written only while someone asks
 //! for it: `LNOME_FRAME_STATS=1` in niri's environment (and the log, every 5 seconds), or a file
 //! `$XDG_RUNTIME_DIR/lnome-frame-stats.want` touched in the last 10 seconds (Settings' "What it
 //! costs"). The report goes to `$XDG_RUNTIME_DIR/lnome-frame-stats`.
@@ -15,6 +15,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -96,8 +97,18 @@ thread_local! {
     static PIDS: RefCell<HashMap<ClientId, i32>> = RefCell::new(HashMap::new());
 }
 
+/// Whether somebody reads the statistics. Off, nothing is measured or remembered.
+static ON: AtomicBool = AtomicBool::new(false);
+
+fn is_on() -> bool {
+    ON.load(Ordering::Relaxed)
+}
+
 /// A surface commit: counts it for its program.
 pub fn commit(surface: &WlSurface) {
+    if !is_on() {
+        return;
+    }
     let Some(handle) = surface.handle().upgrade() else {
         return;
     };
@@ -116,6 +127,9 @@ pub fn commit(surface: &WlSurface) {
 
 /// A commit's damage rectangles, as sent and after merging.
 pub fn damage_rects(before: usize, after: usize) {
+    if !is_on() {
+        return;
+    }
     ACC.with_borrow_mut(|acc| {
         acc.rects_in += before as u64;
         acc.rects_out += after as u64;
@@ -139,18 +153,33 @@ pub fn thread_cpu() -> Duration {
     Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
 }
 
-/// Times its stage until dropped.
-pub struct Timer {
+/// Times its stage until dropped. Nothing in it: the statistics are off.
+pub struct Timer(Option<Running>);
+
+struct Running {
     stage: Option<Stage>,
     wall: Instant,
     cpu: Duration,
 }
 
+impl Timer {
+    fn start(stage: Option<Stage>) -> Self {
+        Self(is_on().then(|| Running {
+            stage,
+            wall: Instant::now(),
+            cpu: thread_cpu(),
+        }))
+    }
+}
+
 impl Drop for Timer {
     fn drop(&mut self) {
-        let wall = self.wall.elapsed();
-        let cpu = thread_cpu().saturating_sub(self.cpu);
-        ACC.with_borrow_mut(|acc| match self.stage {
+        let Some(this) = self.0.take() else {
+            return;
+        };
+        let wall = this.wall.elapsed();
+        let cpu = thread_cpu().saturating_sub(this.cpu);
+        ACC.with_borrow_mut(|acc| match this.stage {
             Some(stage) => {
                 acc.wall[stage as usize] += wall;
                 acc.cpu[stage as usize] += cpu;
@@ -164,23 +193,18 @@ impl Drop for Timer {
 }
 
 pub fn stage(stage: Stage) -> Timer {
-    Timer {
-        stage: Some(stage),
-        wall: Instant::now(),
-        cpu: thread_cpu(),
-    }
+    Timer::start(Some(stage))
 }
 
 /// Times a whole redraw (all its stages, and what's between them).
 pub fn redraw() -> Timer {
-    Timer {
-        stage: None,
-        wall: Instant::now(),
-        cpu: thread_cpu(),
-    }
+    Timer::start(None)
 }
 
 pub fn outcome(outcome: Outcome) {
+    if !is_on() {
+        return;
+    }
     ACC.with_borrow_mut(|acc| match outcome {
         Outcome::Submitted => acc.submitted += 1,
         Outcome::NoDamage => acc.no_damage += 1,
@@ -227,7 +251,13 @@ pub fn maybe_report() {
     let env = by_env();
     let on = env || wanted();
     smithay::lnome_prof::set_on(on);
+    let was_on = ON.swap(on, Ordering::Relaxed);
     if !on {
+        PIDS.with_borrow_mut(HashMap::clear);
+        return;
+    }
+    // Just switched on: nothing was measured until now, the next period is the first.
+    if !was_on {
         return;
     }
 
