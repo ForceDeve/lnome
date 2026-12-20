@@ -17,7 +17,24 @@ Nothing else from the lists is built. Recheck 1.3, 2.1 and 2.5 on the two-GPU la
 | same, CPU per redraw (the VM's graphics driver makes fences far dearer than NVIDIA's) | 6.0 ms | 1.8 ms |
 
 210 niri tests pass. 11 of 11 pictures identical, old against new: rings, see-through windows, blur with and without xray switched
-on and off live, overview, resize. VM: login, overview, no errors logged. Not tested yet: the real NVIDIA card, sleep/wake, screen sharing, two GPUs.
+on and off live, overview, resize. VM: login, overview, no errors logged. Not tested yet: screen sharing, two GPUs.
+
+Live on the GTX 1650 the same evening (balanced, other apps minimised, FHI drawing ~10x/s, statistics on; old = one 5 s sample,
+new = mean of four):
+
+| Per redraw | Old | New |
+|---|---|---|
+| Full refreshes | 1.79 | 0.92 |
+| Event loop turns | 2.94 | 2.09 |
+| Drawing the elements (7 of them) | 0.50 ms | 0.34 ms |
+| Finishing the frame | 0.12 ms | 0.18 ms |
+| Draw stage in all | 0.83 ms | 0.73 ms |
+| niri's main thread in all | 2.49 ms | 2.21 ms (11 % less) |
+
+Less than the 15-20 % guessed: part of what the fences cost only moved to the end of the frame. Earlier samples of the old niri
+gave 2.3-2.6 ms, so the gain is real but not exact. Lid closed, locked, woken and unlocked fine. With a 60 fps video: 1.2 refreshes
+per frame, one per picture sent. The same session had Helium at ~205 % of a core: AV1 video decoded on the CPU (dav1d), which the
+GTX 1650 can't decode in hardware.
 
 ## Round 1 (2026-12-20): refresh/redraw, and sending a frame to the screen
 
