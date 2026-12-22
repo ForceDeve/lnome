@@ -362,6 +362,44 @@ static inline char *lnome_theme_gtk_css(const LnomeTheme *t) {
 		w, f, w, f, f, w, f, f, w, f, f, f, f, f, b1, rad, f, f, a, f,
 		b1, f, f, rad, b2, b3, f, f, a, af, r,
 		b1, f, f, rad, a, b3, a, af, b3, a, b1, f, a, af, a, a, a);
+	// Unfocused windows (GTK's :backdrop state): Adwaita has its own, more specific :backdrop rules,
+	// which won over the rules above as soon as a window lost focus, so apps flipped back to
+	// Adwaita's colours. The same theme colours here, text and buttons a little dimmer (as GNOME
+	// does) so the focused window still stands out.
+	g_string_append_printf(s,
+		"window:backdrop, window.background:backdrop { background-color: %s; color: alpha(%s, 0.8); }\n"
+		"headerbar:backdrop { background: %s; color: alpha(%s, 0.7); box-shadow: none; border-color: alpha(%s, 0.12); }\n"
+		"label:backdrop { color: inherit; }\n"
+		"label.dim-label:backdrop, .dim-label:backdrop { color: alpha(%s, 0.5); }\n"
+		"list:backdrop, listview:backdrop, .view:backdrop, textview > text:backdrop, scrolledwindow > viewport:backdrop,"
+		" stack:backdrop { background-color: transparent; color: alpha(%s, 0.8); }\n"
+		"list.boxed-list:backdrop, .boxed-list:backdrop, frame > list:backdrop, list.content:backdrop"
+		" { background-color: %s; border-color: alpha(%s, 0.06); }\n"
+		"list > row:selected:backdrop, listview > row:selected:backdrop, .navigation-sidebar > row:selected:backdrop"
+		" { background-color: alpha(%s, 0.18); color: alpha(%s, 0.8); }\n"
+		"button:backdrop { background: %s; background-image: none; color: alpha(%s, 0.7); border-color: alpha(%s, 0.1);"
+		" box-shadow: none; text-shadow: none; }\n"
+		"button:active:backdrop, button:checked:backdrop { background: %s; }\n"
+		"button:disabled:backdrop { color: alpha(%s, 0.3); }\n"
+		"button.flat:backdrop { background: transparent; border-color: transparent; }\n"
+		"button.suggested-action:backdrop { background: %s; color: %s; }\n"
+		"button.destructive-action:backdrop { background: %s; color: #ffffff; }\n"
+		"entry:backdrop, spinbutton:backdrop, dropdown > button:backdrop, combobox > box > button:backdrop"
+		" { background: %s; color: alpha(%s, 0.8); border-color: alpha(%s, 0.1); box-shadow: none; }\n"
+		"switch:backdrop { background-color: %s; background-image: none; border-color: transparent; }\n"
+		"switch:checked:backdrop { background-color: %s; color: %s; }\n"
+		"switch slider:backdrop { background-color: #ffffff; background-image: none; }\n"
+		"scale trough:backdrop { background-color: %s; background-image: none; }\n"
+		"scale highlight:backdrop, progressbar progress:backdrop { background-color: %s; background-image: none; }\n"
+		"check:backdrop, radio:backdrop { background-color: %s; background-image: none; border-color: alpha(%s, 0.25); }\n"
+		"check:checked:backdrop, radio:checked:backdrop { background-color: %s; color: %s; border-color: %s; }\n"
+		"selection:backdrop, text selection:backdrop, label selection:backdrop { background-color: alpha(%s, 0.3); }\n"
+		"stacksidebar:backdrop, stacksidebar list:backdrop, .navigation-sidebar:backdrop, .sidebar:backdrop"
+		" { background-color: %s; color: alpha(%s, 0.8); }\n",
+		w, f, w, f, f, f, f, b1, f, a, f,
+		b1, f, f, b3, f, a, af, r,
+		b1, f, f, b3, a, af, b3, a, b1, f, a, af, a, a,
+		p, f);
 	// Sidebars (lnome Settings' page list): the theme's panel colour, not GTK's fixed grey.
 	g_string_append_printf(s,
 		"stacksidebar, stacksidebar list, .navigation-sidebar, .sidebar { background-color: %s; color: %s; }\n",
