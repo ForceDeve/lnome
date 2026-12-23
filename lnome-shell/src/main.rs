@@ -204,6 +204,7 @@ struct OsdSeen {
     undimmed: Option<f32>,
     keyboard_light: Option<f32>,
     net: Option<String>,
+    power_mode: Option<String>,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -543,7 +544,8 @@ fn main() -> anyhow::Result<()> {
     let (utx, urx) = channel::channel();
     sources::spawn_sound_watcher(utx.clone());
     sources::spawn_network_watcher(utx.clone());
-    sources::spawn_light_watcher(utx);
+    sources::spawn_light_watcher(utx.clone());
+    sources::spawn_power_watcher(utx);
     shell
         .handle
         .insert_source(urx, |event, _, shell: &mut Shell| {
@@ -1614,6 +1616,12 @@ impl Shell {
                 .replace(*level)
                 .filter(|w| w != level)
                 .map(|_| Msg::level(Kind::KeyboardLight, "keyboard-brightness-symbolic", *level)),
+            // Fn+Q on Legions, or power-profiles-daemon (quick settings show that one themselves).
+            Update::PowerMode(mode) => seen
+                .power_mode
+                .replace(mode.clone())
+                .filter(|was| was != mode && !seen_there)
+                .map(|_| osd::power_mode(mode)),
             Update::Net(net) => {
                 let (icon, text) = match net {
                     Net::Unknown => return,

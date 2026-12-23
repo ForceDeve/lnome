@@ -26,6 +26,8 @@ pub enum Kind {
     Output,
     Brightness,
     KeyboardLight,
+    /// The power mode (Fn+Q on Legions).
+    PowerMode,
     CapsLock,
     NumLock,
     Layout,
@@ -45,6 +47,7 @@ const KINDS: &[(Kind, &str, bool)] = &[
     (Kind::Output, "output", true),
     (Kind::Brightness, "brightness", true),
     (Kind::KeyboardLight, "keyboard-light", true),
+    (Kind::PowerMode, "power-mode", true),
     (Kind::CapsLock, "caps-lock", true),
     (Kind::NumLock, "num-lock", true),
     (Kind::Layout, "layout", true),
@@ -66,7 +69,7 @@ impl Kind {
     /// The answer to a key press; the rest are news, which Do Not Disturb keeps away.
     fn is_feedback(self) -> bool {
         use Kind::*;
-        matches!(self, Volume | Microphone | Brightness | KeyboardLight | CapsLock | NumLock | Layout | Usb | Custom)
+        matches!(self, Volume | Microphone | Brightness | KeyboardLight | PowerMode | CapsLock | NumLock | Layout | Usb | Custom)
     }
 
     /// What it looks like, for the preview when it's turned on in lnome Settings.
@@ -77,6 +80,7 @@ impl Kind {
             Kind::Output => Msg::text(self, "audio-headphones-symbolic", "Headphones"),
             Kind::Brightness => Msg::level(self, "display-brightness-symbolic", 0.7),
             Kind::KeyboardLight => Msg::level(self, "keyboard-brightness-symbolic", 0.5),
+            Kind::PowerMode => power_mode("performance"),
             Kind::CapsLock => caps_lock(true),
             Kind::NumLock => num_lock(true),
             Kind::Layout => Msg::text(self, "input-keyboard-symbolic", "English (US)"),
@@ -96,6 +100,18 @@ pub fn caps_lock(on: bool) -> Msg {
 
 pub fn num_lock(on: bool) -> Msg {
     Msg::text(Kind::NumLock, "lnome-num-lock-symbolic", if on { "Num Lock on" } else { "Num Lock off" })
+}
+
+/// A platform profile, as the kernel names it, the way people know it.
+pub fn power_mode(profile: &str) -> Msg {
+    let (icon, name) = match profile {
+        "low-power" | "quiet" | "cool" => ("power-profile-power-saver-symbolic", "Power Saver"),
+        "performance" => ("power-profile-performance-symbolic", "Performance"),
+        "max-power" => ("power-profile-performance-symbolic", "Extreme Performance"),
+        "custom" => ("power-profile-balanced-symbolic", "Custom Power Mode"),
+        _ => ("power-profile-balanced-symbolic", "Balanced"),
+    };
+    Msg::text(Kind::PowerMode, icon, name)
 }
 
 pub fn volume_icon(percent: u32, muted: bool) -> &'static str {
@@ -665,6 +681,9 @@ mod tests {
         assert!(Msg::parse("nothing x y").is_none());
         assert!(Msg::parse("usb").is_none());
         assert!(Msg::text(Kind::Media, "x", &"é".repeat(200)).text.chars().count() <= 48);
+        assert_eq!(power_mode("low-power").text, "Power Saver");
+        assert_eq!(power_mode("max-power").text, "Extreme Performance");
+        assert_eq!(Kind::from_id("power-mode"), Some(Kind::PowerMode));
     }
 
     /// Every design, position, size, background and message draws without trouble.

@@ -216,7 +216,7 @@ impl Status {
             }
             Update::Net(net) => std::mem::replace(&mut self.net, net.clone()) != net,
             // Only for the pop-ups.
-            Update::Microphone { .. } | Update::Output { .. } | Update::Brightness(_) | Update::KeyboardLight(_) => false,
+            Update::Microphone { .. } | Update::Output { .. } | Update::Brightness(_) | Update::KeyboardLight(_) | Update::PowerMode(_) => false,
         }
     }
 

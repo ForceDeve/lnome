@@ -52,6 +52,9 @@ pub enum Update {
     /// 0 to 1.
     Brightness(f32),
     KeyboardLight(f32),
+    /// The firmware's power mode (the kernel's platform profile: low-power, balanced, performance,
+    /// max-power…), which laptops' own keys change too (Fn+Q on Legions).
+    PowerMode(String),
 }
 
 // ---- clock --------------------------------------------------------------------------------
@@ -309,6 +312,48 @@ pub fn spawn_light_watcher(tx: Sender<Update>) {
             }
             // brightnessctl's several writes at once.
             thread::sleep(Duration::from_millis(20));
+        }
+    });
+}
+
+// ---- power mode ---------------------------------------------------------------------------
+
+/// Watches the platform profile: the kernel tells when it changes, also when the laptop's own key
+/// changed it. Read again every few seconds as well, for drivers that don't tell.
+pub fn spawn_power_watcher(tx: Sender<Update>) {
+    let sys = std::env::var("LNOME_TEST_SYSFS").unwrap_or_else(|_| "/sys".to_owned());
+    let path = std::path::PathBuf::from(format!("{sys}/firmware/acpi/platform_profile"));
+    if !path.exists() {
+        return;
+    }
+    let _ = thread::Builder::new().name("power-watch".to_owned()).spawn(move || {
+        // SAFETY: plain syscalls; the fd is owned by the File.
+        let mut events = unsafe {
+            use std::os::fd::FromRawFd;
+            use std::os::unix::ffi::OsStrExt;
+            let fd = libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK);
+            if fd < 0 {
+                return;
+            }
+            if let Ok(p) = CString::new(path.as_os_str().as_bytes()) {
+                libc::inotify_add_watch(fd, p.as_ptr(), libc::IN_MODIFY);
+            }
+            fs::File::from_raw_fd(fd)
+        };
+        let mut was = String::new();
+        loop {
+            let now = fs::read_to_string(&path).map(|s| s.trim().to_owned()).unwrap_or_default();
+            if !now.is_empty() && now != was {
+                if tx.send(Update::PowerMode(now.clone())).is_err() {
+                    return;
+                }
+                was = now;
+            }
+            let mut pfd = libc::pollfd { fd: events.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            // SAFETY: one valid pollfd.
+            unsafe { libc::poll(&mut pfd, 1, 3000) };
+            let mut buf = [0u8; 1024];
+            while matches!(events.read(&mut buf), Ok(n) if n > 0) {}
         }
     });
 }

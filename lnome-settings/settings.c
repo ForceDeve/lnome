@@ -450,6 +450,7 @@ static const Option OPTIONS[] = {
 	 "Show for", "popups.enabled"},
 	{"popups", "brightness", OPT_BOOL, "true", 0, 0, 0, "Screen brightness", NULL, NULL, "Show for", "popups.enabled"},
 	{"popups", "keyboard-light", OPT_BOOL, "true", 0, 0, 0, "Keyboard backlight", NULL, NULL, "Show for", "popups.enabled"},
+	{"popups", "power-mode", OPT_BOOL, "true", 0, 0, 0, "Power mode", NULL, NULL, "Show for", "popups.enabled"},
 	{"popups", "caps-lock", OPT_BOOL, "true", 0, 0, 0, "Caps Lock", NULL, NULL, "Show for", "popups.enabled"},
 	{"popups", "num-lock", OPT_BOOL, "true", 0, 0, 0, "Num Lock", NULL, NULL, "Show for", "popups.enabled"},
 	{"popups", "layout", OPT_BOOL, "true", 0, 0, 0, "Keyboard layout", NULL, NULL, "Show for", "popups.enabled"},
