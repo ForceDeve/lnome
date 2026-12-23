@@ -19,7 +19,9 @@ OUT="$WORK/out"
 SAT="${LNOME_SATELLITE_SRC:-$HOME/src/xwayland-satellite}"
 export PATH="$HOME/.cargo/bin:$PATH"
 
-VERSION="0.1.0+git$(git -C "$REPO" log -1 --format=%cd --date=format:%Y%m%d).$(git -C "$REPO" rev-parse --short HEAD)"
+# The commit's time to the minute, then its hash: apt compares the number, so builds of the same day
+# still come in order (the hash alone sorts as text: 8596d006c came before cb744ee4c).
+VERSION="0.1.0+git$(TZ=UTC git -C "$REPO" log -1 --format=%cd --date=format-local:%Y%m%d%H%M).$(git -C "$REPO" rev-parse --short HEAD)"
 grep -q '^VERSION_ID="13"' /etc/os-release || echo "!! not Debian 13: the package is made for Debian 13"
 [ -f "$SAT/Cargo.toml" ] || { echo "$SAT has no xwayland-satellite (LNOME_SATELLITE_SRC)" >&2; exit 1; }
 
