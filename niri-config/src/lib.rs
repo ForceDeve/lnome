@@ -2525,11 +2525,6 @@ mod tests {
                 &format!("{default_config:#?}")
             ),
             @r#"
-        -                layout: "",
-        -                variant: "",
-        +                layout: "ro,us,gb",
-        +                variant: ",,pl",
-
         -            natural_scroll: false,
         +            natural_scroll: true,
 

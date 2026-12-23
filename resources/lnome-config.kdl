@@ -24,10 +24,8 @@ input {
             // from org.freedesktop.locale1. You can control these using
             // localectl set-x11-keymap.
 
-            // lnome: the owner's GNOME input sources (ro, us, gb+pl).
-            // lnome Settings (Keyboard, Mouse, Touchpad) starts from this, then replaces it.
-            layout "ro,us,gb"
-            variant ",,pl"
+            // lnome: none here, so it's the system's keyboard (the one chosen when installing,
+            // localectl). lnome Settings → Keyboard adds layouts, in settings.kdl.
         }
 
         // Enable numlock on startup, omitting this setting disables it.
