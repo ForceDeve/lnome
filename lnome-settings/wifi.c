@@ -1,5 +1,5 @@
 // lnome-settings: the Wi-Fi page, over NetworkManager's D-Bus interface. While the page is open it
-// follows the networks and asks for a scan now and then; closed, it listens to nothing.
+// follows the networks and asks for a scan when it opens (and now and then while not connected); closed, it listens to nothing.
 //
 // Passwords go to NetworkManager, which keeps them (readable by root only). No "secret agent" runs
 // in an lnome session, so when one is missing or wrong NetworkManager gives up, and this asks.
@@ -1101,8 +1101,12 @@ static void on_sign_in(GtkButton *b, gpointer _) {
 	spawn_detached(argv);
 }
 
-static gboolean scan(gpointer _) {
-	if (w.dev && gtk_switch_get_active(GTK_SWITCH(w.power)))
+// A scan takes the adapter off its network for seconds (4-7 s seen on Intel cards, every band):
+// downloads stall meanwhile. So: one when the page opens, then again only while not connected
+// (looking for a network); connected, NetworkManager's own list stays current enough.
+#define NM_DEVICE_STATE_ACTIVATED 100
+static gboolean scan(gpointer first) {
+	if (w.dev && gtk_switch_get_active(GTK_SWITCH(w.power)) && (first || w.dev_state != NM_DEVICE_STATE_ACTIVATED))
 		call(w.dev, NM_WIFI, "RequestScan", g_variant_new("(a{sv})", NULL), NULL, NULL);
 	return G_SOURCE_CONTINUE;
 }
@@ -1155,7 +1159,7 @@ static void on_om(GObject *src, GAsyncResult *res, gpointer _) {
 		on_object_added(om, l->data, NULL);
 	g_list_free_full(all, g_object_unref);
 	refresh(NULL);
-	scan(NULL);
+	scan(GINT_TO_POINTER(1));
 	w.scan_id = g_timeout_add_seconds(SCAN_SECONDS, scan, NULL);
 }
 
