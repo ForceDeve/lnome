@@ -143,6 +143,12 @@ printf 'Source: lnome\n\nPackage: lnome\nArchitecture: any\n' >"$WORK/shlibs/deb
 elves=$(find "$ROOT/usr" -type f -perm -u+x -exec sh -c 'head -c4 "$1" | grep -q ELF && echo "$1"' _ {} \;)
 shlibs=$(cd "$WORK/shlibs" && dpkg-shlibdeps -O --ignore-missing-info $(for e in $elves; do printf -- '-e%s ' "$e"; done) 2>/dev/null |
     sed -n 's/^shlibs:Depends=//p')
+# Libraries the programs load while running (dlopen) instead of linking: dpkg-shlibdeps can't see them,
+# so nothing kept them installed. niri: Wayland (libwayland-server0 went with Mesa 26, and an apt
+# autoremove took it: no desktop at all, 2026-12-23), xkbcommon-x11; lnome-shell: PAM, Wayland
+# client; lnome-dialogs: libsecret. Check with: grep -aoE 'lib[a-z][A-Za-z0-9_+-]*\.so\.[0-9]+' on
+# each program, minus what objdump -p lists as NEEDED.
+dlopened="libwayland-server0, libwayland-client0, libwayland-egl1, libxkbcommon-x11-0, libpam0g, libsecret-1-0"
 [ -n "$shlibs" ] || { echo "dpkg-shlibdeps found no libraries" >&2; exit 1; }
 cat >"$ROOT/DEBIAN/control" <<EOF
 Package: lnome
@@ -150,7 +156,7 @@ Version: $VERSION
 Architecture: $(dpkg --print-architecture)
 Maintainer: lnome <noreply@example.invalid>
 Installed-Size: $(du -sk --exclude=DEBIAN "$ROOT" | cut -f1)
-Depends: $shlibs, greetd, dbus-user-session, xdg-desktop-portal (>= 1.18), systemd, xkb-data, xwayland
+Depends: $shlibs, $dlopened, greetd, dbus-user-session, xdg-desktop-portal (>= 1.18), systemd, xkb-data, xwayland
 Recommends: pipewire-pulse, wireplumber, gnome-keyring
 Section: x11
 Priority: optional
