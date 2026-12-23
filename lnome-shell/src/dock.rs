@@ -254,6 +254,12 @@ impl Dock {
     }
 
     /// How far it reaches from the screen's edge.
+    /// Apps were installed or removed: their names and icons read again.
+    pub fn reload_apps(&mut self) {
+        self.apps = AppDb::load();
+        self.rebuild();
+    }
+
     pub fn thickness(&self) -> u32 {
         EDGE_GAP + self.max_cell() + 2 * PANEL_PAD
     }

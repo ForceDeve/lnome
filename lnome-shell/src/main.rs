@@ -684,6 +684,19 @@ fn main() -> anyhow::Result<()> {
         }
     }
 
+    // Apps installed or removed: the dock's names and icons, and the app grid, at once (not at the
+    // next login, or the second opening of the grid).
+    let (apps_tx, apps_rx) = channel::channel::<()>();
+    crate::apps::spawn_watcher(apps_tx);
+    let _ = shell.handle.insert_source(apps_rx, |event, _, shell: &mut Shell| {
+        if let channel::Event::Msg(()) = event {
+            debug!("apps changed: reloading");
+            shell.dock.reload_apps();
+            shell.redraw_if_visible();
+            let _ = shell.grid_worker.send(shell.scale);
+        }
+    });
+
     // Prepare the app grid a little after login, so the first Super+D is instant too.
     let _ = shell.handle.insert_source(Timer::from_duration(Duration::from_secs(3)), |_, _, shell: &mut Shell| {
         let _ = shell.grid_worker.send(shell.scale);

@@ -61,6 +61,62 @@ pub fn data_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// Watches the folders apps' launchers are in, and says when something was installed, removed or
+/// changed there (apt, Flatpak, an app's own installer), a second after the last change of a batch.
+/// Folders that appear later (a first `flatpak --user` install) are picked up within half a minute.
+pub fn spawn_watcher(tx: smithay_client_toolkit::reexports::calloop::channel::Sender<()>) {
+    watch(|| data_dirs().into_iter().map(|d| d.join("applications")).collect(), tx);
+}
+
+fn watch(
+    folders: impl Fn() -> Vec<PathBuf> + Send + 'static,
+    tx: smithay_client_toolkit::reexports::calloop::channel::Sender<()>,
+) {
+    use std::os::fd::FromRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let _ = std::thread::Builder::new().name("apps-watch".to_owned()).spawn(move || {
+        // SAFETY: plain syscalls; the fd is owned by the File.
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+        if fd < 0 {
+            return;
+        }
+        let mut events = unsafe { fs::File::from_raw_fd(fd) };
+        let mask = libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_TO | libc::IN_MOVED_FROM | libc::IN_CLOSE_WRITE;
+        let watch_all = || {
+            for apps in folders() {
+                if let Ok(p) = std::ffi::CString::new(apps.as_os_str().as_bytes()) {
+                    // Adding an existing watch again changes nothing; a missing folder just fails.
+                    unsafe { libc::inotify_add_watch(fd, p.as_ptr(), mask) };
+                }
+            }
+        };
+        watch_all();
+        let mut buf = [0u8; 4096];
+        let poll = |ms: i32| {
+            let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+            // SAFETY: one valid pollfd.
+            unsafe { libc::poll(&mut pfd, 1, ms) > 0 }
+        };
+        loop {
+            if !poll(30_000) {
+                watch_all();
+                continue;
+            }
+            // A batch (apt writes many files, Flatpak swaps links): wait until it's quiet for a second.
+            loop {
+                while matches!(std::io::Read::read(&mut events, &mut buf), Ok(n) if n > 0) {}
+                if !poll(1000) {
+                    break;
+                }
+            }
+            watch_all();
+            if tx.send(()).is_err() {
+                return;
+            }
+        }
+    });
+}
+
 impl AppDb {
     pub fn load() -> Self {
         let mut found: HashMap<String, AppEntry> = HashMap::new();
@@ -266,6 +322,32 @@ pub fn exec_to_shell(exec: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// An app installed: told once for the batch, about a second later. A folder made after the start
+    /// (a first `flatpak --user` install) is the one test left to the 30 s re-check, not run here.
+    #[test]
+    fn watcher_sees_installs() {
+        use smithay_client_toolkit::reexports::calloop::{channel, EventLoop};
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("lnome-apps-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let d = dir.clone();
+        let (tx, rx) = channel::channel();
+        watch(move || vec![d.clone()], tx);
+        let mut ev: EventLoop<u32> = EventLoop::try_new().unwrap();
+        ev.handle().insert_source(rx, |e, _, n: &mut u32| if let channel::Event::Msg(()) = e { *n += 1 }).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        for i in 0..5 {
+            fs::write(dir.join(format!("app{i}.desktop")), "[Desktop Entry]\n").unwrap();
+        }
+        let start = Instant::now();
+        let mut n = 0;
+        while start.elapsed() < Duration::from_secs(4) {
+            ev.dispatch(Duration::from_millis(100), &mut n).unwrap();
+        }
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(n, 1, "one notice for the batch");
+    }
+
     use super::*;
 
     #[test]
