@@ -3147,14 +3147,14 @@ impl Niri {
         } = client;
 
         let config = self.config.borrow();
-        let is_cef = crate::utils::is_cef(&client);
+        let wants_frame = crate::utils::wants_frame(&client);
         let data = Arc::new(ClientState {
             compositor_state: Default::default(),
-            // CEF programs (Spotify) can't draw a decent frame: where nobody else offers to, they
-            // fall back to Chromium's oldest one. Offered, they leave it out, and niri draws a
-            // title bar (ui/title_bar.rs).
-            can_view_decoration_globals: config.prefer_no_csd || is_cef,
-            is_cef,
+            // CEF programs (Spotify) and Qt ones (Prism Launcher) can't draw a decent frame: where
+            // nobody else offers to, they fall back to an unthemed one of their own. Offered, they
+            // leave it out, and niri draws a title bar (ui/title_bar.rs).
+            can_view_decoration_globals: config.prefer_no_csd || wants_frame,
+            wants_frame,
             primary_selection_disabled: config.clipboard.disable_primary,
             restricted,
             credentials_unknown,
@@ -7687,8 +7687,9 @@ pub struct NewClient {
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
     pub can_view_decoration_globals: bool,
-    /// lnome: built on CEF (Spotify); niri draws its title bar.
-    pub is_cef: bool,
+    /// lnome: draws no decent frame of its own (CEF: Spotify; Qt: Prism Launcher); niri draws its
+    /// title bar.
+    pub wants_frame: bool,
     pub primary_selection_disabled: bool,
     /// Whether this client is denied from the restricted protocols such as security-context.
     pub restricted: bool,

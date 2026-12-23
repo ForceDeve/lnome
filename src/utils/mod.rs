@@ -149,9 +149,11 @@ pub fn is_lnome_recorder(pid: i32) -> bool {
         .is_ok_and(|comm| comm.trim_end() == "lnome-recorder")
 }
 
-/// Whether the program at the other end of a Wayland socket is built on CEF (Chromium embedded in
-/// another program): it has loaded its library.
-pub fn is_cef(client: &std::os::unix::net::UnixStream) -> bool {
+/// Whether the program at the other end of a Wayland socket can't draw a decent window frame of its
+/// own, so lnome draws its title bar (ui/title_bar.rs): CEF programs (Chromium embedded in another
+/// program: Spotify), whose fallback is Chromium's oldest frame, and Qt programs (Prism Launcher,
+/// OBS…), whose fallback frame follows no theme. Told by the libraries it has loaded.
+pub fn wants_frame(client: &std::os::unix::net::UnixStream) -> bool {
     use std::io::BufRead;
     use std::os::fd::AsRawFd;
 
@@ -180,7 +182,10 @@ pub fn is_cef(client: &std::os::unix::net::UnixStream) -> bool {
     std::io::BufReader::new(maps)
         .split(b'\n')
         .map_while(Result::ok)
-        .any(|line| line.ends_with(b"/libcef.so"))
+        .any(|line| {
+            line.ends_with(b"/libcef.so")
+                || line.windows(20).any(|w| w == b"libQt6WaylandClient." || w == b"libQt5WaylandClient.")
+        })
 }
 
 pub fn version() -> String {

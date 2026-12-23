@@ -286,13 +286,13 @@ impl Mapped {
     pub fn new(window: Window, rules: ResolvedWindowRules, hook: HookId, config: &Config) -> Self {
         let surface = window.wl_surface().expect("no X11 support");
         let credentials = get_credentials_for_surface(&surface);
-        let is_cef = surface
+        let wants_frame = surface
             .client()
-            .and_then(|client| client.get_data::<ClientState>().map(|data| data.is_cef))
+            .and_then(|client| client.get_data::<ClientState>().map(|data| data.wants_frame))
             .unwrap_or(false);
         let mut rv = Self {
             window,
-            title_bar: is_cef.then(|| TitleBar::new(config.title_bar.clone())),
+            title_bar: wants_frame.then(|| TitleBar::new(config.title_bar.clone())),
             is_activated: false,
             id: MappedId::next(),
             credentials,

@@ -347,8 +347,9 @@ pub fn gnome_layout(apps: &[App], settings: &dyn Settings) -> (Vec<Folder>, Vec<
 }
 
 /// Apps matching `query`: names starting with it (or with a word starting with it) first, then
-/// names containing it, then matches on the desktop ID or command; alphabetical within each.
-fn filter(apps: &[App], query: &str) -> Vec<usize> {
+/// names containing it, then matches on the desktop ID or command, then the apps of folders whose
+/// name matches ("media" finds what's in Media); alphabetical within each.
+fn filter(apps: &[App], folders: &[Folder], query: &str) -> Vec<usize> {
     let q = query.to_lowercase();
     let mut starts = Vec::new();
     let mut contains = Vec::new();
@@ -363,11 +364,24 @@ fn filter(apps: &[App], query: &str) -> Vec<usize> {
             other.push(i);
         }
     }
-    for v in [&mut starts, &mut contains, &mut other] {
+    let mut in_folder = Vec::new();
+    if !q.is_empty() {
+        for f in folders {
+            let name = f.name.to_lowercase();
+            if name.starts_with(&q) || name.split_whitespace().any(|w| w.starts_with(&q)) {
+                in_folder.extend(f.apps.iter().copied());
+            }
+        }
+        in_folder.retain(|i| !starts.contains(i) && !contains.contains(i) && !other.contains(i));
+        in_folder.dedup();
+    }
+    for v in [&mut starts, &mut contains, &mut other, &mut in_folder] {
         v.sort_by_key(|&i| apps[i].name.to_lowercase());
+        v.dedup();
     }
     starts.extend(contains);
     starts.extend(other);
+    starts.extend(in_folder);
     starts
 }
 
@@ -674,7 +688,7 @@ impl AppGrid {
     }
 
     fn refilter(&mut self) {
-        self.results = filter(&self.data.apps, &self.query);
+        self.results = filter(&self.data.apps, &self.data.folders, &self.query);
         self.page = 0;
         self.selected = 0;
         self.hover = None;
@@ -1104,9 +1118,13 @@ mod tests {
             app("firefox-esr", "Firefox ESR", "firefox-esr", &[]),
             app("org.gnome.Terminal", "Terminal", "gnome-terminal", &[]),
         ];
-        assert_eq!(filter(&apps, "term"), [1, 3]);
-        assert_eq!(filter(&apps, "FI"), [0, 2]);
-        assert_eq!(filter(&apps, "nautilus"), [0]);
+        assert_eq!(filter(&apps, &[], "term"), [1, 3]);
+        assert_eq!(filter(&apps, &[], "FI"), [0, 2]);
+        assert_eq!(filter(&apps, &[], "nautilus"), [0]);
+        // A folder's name finds its apps, after apps matching by their own name.
+        let tools = [Folder { id: "Sys".into(), name: "System Tools".into(), apps: vec![0, 3] }];
+        assert_eq!(filter(&apps, &tools, "tool"), [0, 3]);
+        assert_eq!(filter(&apps, &tools, "term"), [1, 3]);
     }
 
     struct Fake(HashMap<(String, String), String>);
