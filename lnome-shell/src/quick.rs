@@ -454,6 +454,16 @@ impl Quick {
         let _ = self.jobs.send(Job::Run { key, args: args.iter().map(|s| s.to_string()).collect(), gen: self.gen, refresh });
     }
 
+    /// The firmware's power mode changed (Fn+Q on Legions): shown at once.
+    pub fn set_kernel_profile(&mut self, kernel: &str) -> bool {
+        let p = from_kernel(kernel).to_owned();
+        if self.state.profile.as_deref() == Some(p.as_str()) {
+            return false;
+        }
+        self.state.profile = Some(p);
+        true
+    }
+
     fn holding(&self) -> bool {
         self.drag.is_some() || Instant::now() < self.hold_until
     }
@@ -881,11 +891,21 @@ impl Quick {
             Sub::Profile => {
                 let Some(p) = self.state.profiles.get(i).cloned() else { return Act::None };
                 self.state.profile = Some(p.clone());
-                self.run(
-                    "profile",
-                    &["busctl", "--system", "set-property", "net.hadess.PowerProfiles", "/net/hadess/PowerProfiles", "net.hadess.PowerProfiles", "ActiveProfile", "s", &p],
-                    true,
-                );
+                // power-profiles-daemon (its CPU tuning too) has the three it knows. The firmware's own
+                // modes beyond them (Extreme) are set on the firmware directly, and so is every mode
+                // where that's allowed: the daemon may not see the firmware leave a mode it doesn't know.
+                if p != "max-power" && p != "custom" {
+                    self.run(
+                        "profile",
+                        &["busctl", "--system", "set-property", "net.hadess.PowerProfiles", "/net/hadess/PowerProfiles", "net.hadess.PowerProfiles", "ActiveProfile", "s", &p],
+                        true,
+                    );
+                }
+                if let Some((_, choices)) = kernel_profile() {
+                    if let Some(k) = to_kernel(&p, &choices) {
+                        write_kernel_profile(&k);
+                    }
+                }
                 Act::Redraw
             }
             Sub::Output => {
@@ -1568,10 +1588,54 @@ fn airplane(s: &QState) -> bool {
     (s.wifi.is_some() || s.bluetooth.is_some()) && s.wifi != Some(true) && s.bluetooth != Some(true)
 }
 
+/// The kernel's platform profile (what the laptop's own key changes) and its choices.
+fn kernel_profile() -> Option<(String, Vec<String>)> {
+    let read = |f: &str| std::fs::read_to_string(format!("/sys/firmware/acpi/{f}")).ok().map(|s| s.trim().to_owned());
+    let now = read("platform_profile").filter(|s| !s.is_empty())?;
+    let choices = read("platform_profile_choices").unwrap_or_default().split_whitespace().map(str::to_owned).collect();
+    Some((now, choices))
+}
+
+/// A platform profile as quick settings names it (power-profiles-daemon's names where it has one).
+fn from_kernel(k: &str) -> &str {
+    match k {
+        "low-power" | "quiet" | "cool" => "power-saver",
+        "balanced" | "balanced-performance" => "balanced",
+        "performance" => "performance",
+        other => other,
+    }
+}
+
+fn to_kernel(p: &str, choices: &[String]) -> Option<String> {
+    let want: &[&str] = match p {
+        "power-saver" => &["low-power", "quiet", "cool"],
+        "balanced" => &["balanced"],
+        "performance" => &["performance"],
+        "max-power" => &["max-power"],
+        "custom" => &["custom"],
+        _ => &[],
+    };
+    want.iter().find(|w| choices.iter().any(|c| c == *w)).map(|w| (*w).to_owned())
+}
+
+/// Sets the platform profile, where the system lets the user (BlackholeOS does). Quietly nothing if not.
+fn write_kernel_profile(k: &str) -> bool {
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir("/sys/class/platform-profile")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path().join("profile"))
+        .collect();
+    files.push("/sys/firmware/acpi/platform_profile".into());
+    files.iter().any(|f| std::fs::write(f, k).is_ok())
+}
+
 fn profile_name(p: &str) -> &'static str {
     match p {
         "power-saver" => "Power Saver",
         "performance" => "Performance",
+        "max-power" => "Extreme",
+        "custom" => "Custom",
         _ => "Balanced",
     }
 }
@@ -1579,7 +1643,7 @@ fn profile_name(p: &str) -> &'static str {
 fn profile_icon(p: &str) -> &'static str {
     match p {
         "power-saver" => "power-profile-power-saver-symbolic",
-        "performance" => "power-profile-performance-symbolic",
+        "performance" | "max-power" => "power-profile-performance-symbolic",
         _ => "power-profile-balanced-symbolic",
     }
 }
@@ -1848,11 +1912,23 @@ fn read_state() -> QState {
         if let Some(v) = lines.next() {
             st.profiles = v["data"].as_array().into_iter().flatten().filter_map(|p| p["Profile"]["data"].as_str().map(str::to_owned)).collect();
         }
-        st.profiles.sort_by_key(|p| ["power-saver", "balanced", "performance"].iter().position(|x| x == p).unwrap_or(9));
         if st.profiles.is_empty() && st.profile.is_some() {
             st.profiles = vec!["power-saver".into(), "balanced".into(), "performance".into()];
         }
     }
+    // The firmware's own mode is the truth (the laptop's key changes it, and the daemon may not follow);
+    // and its Extreme mode, where it has one.
+    if let Some((now, choices)) = kernel_profile() {
+        st.profile = Some(from_kernel(&now).to_owned());
+        if st.profiles.is_empty() {
+            st.profiles = choices.iter().map(|c| from_kernel(c).to_owned()).filter(|p| p != "custom").collect();
+            st.profiles.dedup();
+        }
+        if choices.iter().any(|c| c == "max-power") && !st.profiles.iter().any(|p| p == "max-power") {
+            st.profiles.push("max-power".into());
+        }
+    }
+    st.profiles.sort_by_key(|p| ["power-saver", "balanced", "performance", "max-power"].iter().position(|x| x == p).unwrap_or(9));
 
     if let Ok(out) = run_capture(&["wpctl", "status"]) {
         st.sinks = parse_sinks(&out);
@@ -2005,6 +2081,22 @@ fn wifi_connect(net: WifiNet, password: Option<String>) -> Reply {
                 Reply::WifiDone { ssid, error: Some(format!("Couldn't connect: {}", e.lines().last().unwrap_or(""))), need_password: false }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod power_tests {
+    use super::*;
+
+    #[test]
+    fn kernel_names() {
+        let ch: Vec<String> = ["low-power", "balanced", "performance", "max-power", "custom"].map(String::from).to_vec();
+        assert_eq!(from_kernel("low-power"), "power-saver");
+        assert_eq!(from_kernel("max-power"), "max-power");
+        assert_eq!(to_kernel("power-saver", &ch).as_deref(), Some("low-power"));
+        assert_eq!(to_kernel("max-power", &ch).as_deref(), Some("max-power"));
+        assert_eq!(to_kernel("max-power", &ch[..3]), None);
+        assert_eq!(profile_name("max-power"), "Extreme");
     }
 }
 

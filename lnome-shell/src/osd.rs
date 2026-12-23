@@ -107,7 +107,7 @@ pub fn power_mode(profile: &str) -> Msg {
     let (icon, name) = match profile {
         "low-power" | "quiet" | "cool" => ("power-profile-power-saver-symbolic", "Power Saver"),
         "performance" => ("power-profile-performance-symbolic", "Performance"),
-        "max-power" => ("power-profile-performance-symbolic", "Extreme Performance"),
+        "max-power" => ("power-profile-performance-symbolic", "Extreme"),
         "custom" => ("power-profile-balanced-symbolic", "Custom Power Mode"),
         _ => ("power-profile-balanced-symbolic", "Balanced"),
     };
@@ -682,7 +682,7 @@ mod tests {
         assert!(Msg::parse("usb").is_none());
         assert!(Msg::text(Kind::Media, "x", &"é".repeat(200)).text.chars().count() <= 48);
         assert_eq!(power_mode("low-power").text, "Power Saver");
-        assert_eq!(power_mode("max-power").text, "Extreme Performance");
+        assert_eq!(power_mode("max-power").text, "Extreme");
         assert_eq!(Kind::from_id("power-mode"), Some(Kind::PowerMode));
     }
 

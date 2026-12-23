@@ -551,6 +551,11 @@ fn main() -> anyhow::Result<()> {
         .insert_source(urx, |event, _, shell: &mut Shell| {
             if let channel::Event::Msg(update) = event {
                 shell.osd_update(&update);
+                if let sources::Update::PowerMode(mode) = &update {
+                    if shell.quick.set_kernel_profile(mode) {
+                        shell.draw_quick();
+                    }
+                }
                 if shell.status.on_update(update) {
                     shell.draw_status();
                     shell.quick.set_volume(shell.status.volume());
