@@ -786,6 +786,14 @@ impl AppGrid {
         whole.contains(&r).then_some(r)
     }
 
+    /// The app under the pointer, for its right-click menu: its desktop id, exec line and cell.
+    pub fn app_at(&self, x: f64, y: f64) -> Option<(String, String, Rect)> {
+        let (r, item) = self.cells[self.hit(x, y)?];
+        let Item::App(i) = item else { return None };
+        let app = &self.data.apps[i];
+        Some((app.id.clone(), app.exec.clone(), r))
+    }
+
     fn hit(&self, x: f64, y: f64) -> Option<usize> {
         self.cells.iter().position(|(r, _)| inside(r, x as f32, y as f32))
     }

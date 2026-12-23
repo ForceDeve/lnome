@@ -69,7 +69,7 @@ use tiny_skia::{Pixmap, PixmapMut};
 use tracing::{debug, info, warn};
 
 use crate::appgrid::{AppGrid, Outcome, Prepared};
-use crate::dock::{Dock, Side};
+use crate::dock::{Dock, MenuAction, Side};
 use crate::icons::IconCache;
 use crate::menu::Menu;
 use crate::status::Status;
@@ -889,6 +889,10 @@ impl Shell {
 
     /// Closes the grid and refreshes its data in the background (new apps, changed layout).
     fn close_app_grid(&mut self) {
+        if self.app_grid.is_some() {
+            // Its right-click menu is a child of the grid's surface: gone first.
+            self.menu = None;
+        }
         if self.app_grid.take().is_some() {
             let _ = self.grid_worker.send(self.scale);
         }
@@ -1209,6 +1213,40 @@ impl Shell {
             return;
         };
         self.layer.get_popup(popup.xdg_popup());
+        popup.xdg_popup().grab(&seat, serial);
+        popup.wl_surface().commit();
+        self.menu = Some(Menu::new(popup, rows, w, h));
+    }
+
+    /// Right-click on an app in the app drawer: open it, or pin it to the dock / unpin it, without
+    /// having to start it first. The menu sits next to the app's icon, over the drawer.
+    fn open_grid_menu(&mut self, (id, exec, cell): (String, String, tiny_skia::Rect), serial: u32) {
+        self.menu = None;
+        let Some(grid) = &self.app_grid else { return };
+        let pin = if self.dock.is_pinned(&id) { "Unpin from Dock" } else { "Pin to Dock" };
+        let entries = vec![("Open".to_string(), MenuAction::Launch(exec)), (pin.to_string(), MenuAction::TogglePin(id))];
+        let (Some(seat), Ok(positioner)) = (self.wl_seat.clone(), XdgPositioner::new(&self.xdg_shell)) else {
+            return;
+        };
+        let (rows, w, h) = menu::layout(entries, self.scale);
+        positioner.set_size(w as i32, h as i32);
+        positioner.set_anchor_rect(
+            cell.left() as i32,
+            cell.top() as i32,
+            cell.width().max(1.) as i32,
+            cell.height().max(1.) as i32,
+        );
+        use xdg_positioner::{Anchor as At, ConstraintAdjustment as Fit, Gravity as To};
+        positioner.set_anchor(At::Bottom);
+        positioner.set_gravity(To::Bottom);
+        positioner.set_offset(0, -8);
+        positioner.set_constraint_adjustment(Fit::SlideX | Fit::FlipY | Fit::SlideY);
+        let surface = self.compositor.create_surface(&self.qh);
+        let Ok(popup) = Popup::from_surface(None, &positioner, &self.qh, surface, &self.xdg_shell) else {
+            warn!("could not create the app menu popup");
+            return;
+        };
+        grid.layer.get_popup(popup.xdg_popup());
         popup.xdg_popup().grab(&seat, serial);
         popup.wl_surface().commit();
         self.menu = Some(Menu::new(popup, rows, w, h));
@@ -2592,6 +2630,12 @@ impl PointerHandler for Shell {
                         }
                         PointerEventKind::Motion { .. } => grid.pointer_motion(x, y),
                         PointerEventKind::Press { button: BTN_LEFT, .. } => grid.click(x, y),
+                        PointerEventKind::Press { button: BTN_RIGHT, serial, .. } => {
+                            if let Some(app) = grid.app_at(x, y) {
+                                self.open_grid_menu(app, serial);
+                            }
+                            Outcome::Nothing
+                        }
                         PointerEventKind::Axis { vertical, horizontal, .. } => {
                             // Either direction turns pages; wheels report notches.
                             let (v, h) = (vertical, horizontal);
@@ -2631,6 +2675,9 @@ impl PointerHandler for Shell {
                         PointerEventKind::Release { button: BTN_LEFT | BTN_RIGHT, .. } => {
                             if let Some(action) = menu.hit(x, y).and_then(|row| menu.action(row)) {
                                 self.close_menu();
+                                if matches!(action, MenuAction::Launch(_)) && self.app_grid.is_some() {
+                                    self.close_app_grid();
+                                }
                                 self.dock.perform(action);
                                 self.input_is_panel = None;
                                 self.redraw_if_visible();

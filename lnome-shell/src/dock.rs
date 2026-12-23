@@ -370,6 +370,10 @@ impl Dock {
         ipc::action(Action::SpawnSh { command });
     }
 
+    pub fn is_pinned(&self, key: &str) -> bool {
+        self.pinned.iter().any(|p| p == key)
+    }
+
     /// Pins or unpins a desktop entry (saved to the dock-pinned file).
     fn toggle_pin(&mut self, key: &str) {
         if self.pinned.iter().any(|p| p == key) {
