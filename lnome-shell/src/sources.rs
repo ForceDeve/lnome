@@ -535,6 +535,35 @@ impl Bus {
 
 #[cfg(test)]
 mod tests {
+    /// The power mode watcher: the first value, then each change (here a plain file, which tells).
+    #[test]
+    fn power_watcher() {
+        use smithay_client_toolkit::reexports::calloop::{channel, EventLoop};
+        let dir = std::env::temp_dir().join(format!("lnome-pp-{}", std::process::id()));
+        fs::create_dir_all(dir.join("firmware/acpi")).unwrap();
+        let f = dir.join("firmware/acpi/platform_profile");
+        fs::write(&f, "balanced\n").unwrap();
+        std::env::set_var("LNOME_TEST_SYSFS", &dir);
+        let (tx, rx) = channel::channel();
+        spawn_power_watcher(tx);
+        let mut ev: EventLoop<Vec<String>> = EventLoop::try_new().unwrap();
+        ev.handle().insert_source(rx, |e, _, got: &mut Vec<String>| {
+            if let channel::Event::Msg(Update::PowerMode(m)) = e { got.push(m) }
+        }).unwrap();
+        let mut got = Vec::new();
+        let start = Instant::now();
+        let mut step = 0;
+        while got.len() < 3 && start.elapsed() < Duration::from_secs(10) {
+            ev.dispatch(Duration::from_millis(100), &mut got).unwrap();
+            if got.len() == 1 && step == 0 { fs::write(&f, "low-power\n").unwrap(); step = 1; }
+            if got.len() == 2 && step == 1 { fs::write(&f, "performance\n").unwrap(); step = 2; }
+        }
+        std::env::remove_var("LNOME_TEST_SYSFS");
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(got, ["balanced", "low-power", "performance"]);
+        assert!(start.elapsed() < Duration::from_secs(2), "slow: {:?}", start.elapsed());
+    }
+
     use std::path::Path;
 
     use super::*;
