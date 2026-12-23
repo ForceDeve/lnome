@@ -11,6 +11,12 @@
 //! Keys: type to search, arrows + Enter, Page Up/Down, Esc closes the folder, then the search,
 //! then the grid. Mouse: click to launch / open a folder, wheel or page dots to change page,
 //! click outside to close.
+//!
+//! Arranging (the rules in [`crate::appedit`]): drag an app or folder to move it, against the
+//! screen's left or right edge for the page before or after (past the last: a new page); drop
+//! an app onto another to make a folder, onto a folder to put it in; drag one out of an open
+//! folder to take it out. Click a folder's name to rename it, the space above a page's icons to
+//! name the page; search finds both.
 
 use std::collections::{HashMap, HashSet};
 use std::process::Command;
@@ -22,6 +28,7 @@ use smithay_client_toolkit::shell::wlr_layer::LayerSurface;
 use smithay_client_toolkit::shm::slot::SlotPool;
 use tiny_skia::{Color, FillRule, FilterQuality, IntRect, Pixmap, PixmapPaint, Rect, Transform};
 
+use crate::appedit::{self, From, To};
 use crate::apps::{data_dirs, exec_to_shell, AppDb};
 use crate::dock::{paint, rounded_rect};
 use crate::icons::IconCache;
@@ -44,7 +51,12 @@ const SEARCH_Y: f32 = 56.;
 const DOTS_FROM_BOTTOM: f32 = 46.;
 
 const DIM: [u8; 4] = [0, 0, 0, 110];
+/// While dragging, this close to the screen's left or right edge turns the page.
+const EDGE: f32 = 48.;
+/// The pointer moves this far with the button down before it's a drag (not a click).
+const DRAG_START: f64 = 8.;
 
+#[derive(Clone, Debug)]
 pub struct App {
     pub id: String,
     pub name: String,
@@ -53,11 +65,15 @@ pub struct App {
     pub categories: Vec<String>,
 }
 
+#[derive(Clone, Debug)]
 pub struct Folder {
     pub id: String,
     pub name: String,
-    /// Indices into `Prepared::apps`, alphabetical.
+    /// Indices into `Prepared::apps`: the ones it lists in their order, then the ones its
+    /// categories bring in, alphabetically.
     pub apps: Vec<usize>,
+    /// Menu categories whose apps it takes in by itself (GNOME's Utilities, System).
+    pub categories: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,13 +88,43 @@ pub struct Prepared {
     pub apps: Vec<App>,
     pub folders: Vec<Folder>,
     pub pages: Vec<Vec<Item>>,
-    /// By app ID, `ICON` logical px.
-    icons: HashMap<String, Pixmap>,
+    /// Per page, "" for none (lnome's own: `~/.config/lnome/app-pages`).
+    pub titles: Vec<String>,
+    /// By app ID, `ICON` logical px. Shared with the copies made by arranging.
+    icons: Arc<HashMap<String, Pixmap>>,
     /// `a:<id>:<name>` / `f:<id>:<name>`.
     labels: HashMap<String, Line>,
 }
 
 impl Prepared {
+    pub fn layout(&self) -> crate::appedit::Layout {
+        let mut titles = self.titles.clone();
+        titles.resize(self.pages.len(), String::new());
+        crate::appedit::Layout { folders: self.folders.clone(), pages: self.pages.clone(), titles }
+    }
+
+    /// The same apps arranged as `l` (names of new or renamed folders rendered here).
+    pub fn with_layout(&self, l: crate::appedit::Layout) -> Prepared {
+        let mut labels = self.labels.clone();
+        for f in &l.folders {
+            let key = format!("f:{}:{}", f.id, f.name);
+            if !labels.contains_key(&key) {
+                if let Some(line) = label(&f.name, self.scale) {
+                    labels.insert(key, line);
+                }
+            }
+        }
+        Prepared {
+            scale: self.scale,
+            apps: self.apps.clone(),
+            folders: l.folders,
+            pages: l.pages,
+            titles: l.titles,
+            icons: self.icons.clone(),
+            labels,
+        }
+    }
+
     fn app_label(&self, i: usize) -> Option<&Line> {
         let a = &self.apps[i];
         self.labels.get(&format!("a:{}:{}", a.id, a.name))
@@ -140,12 +186,15 @@ pub fn prepare(scale: u32, prev: Option<&Prepared>, cache: &mut IconCache) -> Pr
             labels.insert(key, l);
         }
     }
+    let mut titles = crate::appedit::load_titles();
+    titles.resize(pages.len(), String::new());
     Prepared {
         scale,
         apps,
         folders,
         pages,
-        icons,
+        titles,
+        icons: Arc::new(icons),
         labels,
     }
 }
@@ -157,7 +206,7 @@ pub trait Settings {
     fn get(&self, schema: &str, key: &str) -> String;
 }
 
-struct GSettings;
+pub struct GSettings;
 
 impl Settings for GSettings {
     fn get(&self, schema: &str, key: &str) -> String {
@@ -172,7 +221,7 @@ impl Settings for GSettings {
 }
 
 /// Every single-quoted string in a GVariant text value (`['a', 'b']`, `'name'`).
-fn quoted(v: &str) -> Vec<String> {
+pub fn quoted(v: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = v;
     while let Some(a) = rest.find('\'') {
@@ -272,6 +321,7 @@ pub fn gnome_layout(apps: &[App], settings: &dyn Settings) -> (Vec<Folder>, Vec<
         let excluded: HashSet<String> = quoted(&get("excluded-apps")).iter().map(|s| strip(s)).collect();
         let categories = quoted(&get("categories"));
         let mut members = Vec::new();
+        let mut by_category = Vec::new();
         for id in quoted(&get("apps")) {
             if let Some(&i) = by_id.get(strip(&id).as_str()) {
                 if !excluded.contains(&apps[i].id) && !members.contains(&i) {
@@ -282,13 +332,14 @@ pub fn gnome_layout(apps: &[App], settings: &dyn Settings) -> (Vec<Folder>, Vec<
         for (i, a) in apps.iter().enumerate() {
             if a.categories.iter().any(|c| categories.contains(c)) && !excluded.contains(&a.id) && !members.contains(&i)
             {
-                members.push(i);
+                by_category.push(i);
             }
         }
+        by_category.sort_by_key(|&i| apps[i].name.to_lowercase());
+        members.extend(by_category);
         if members.is_empty() {
             continue; // GNOME hides empty folders too
         }
-        members.sort_by_key(|&i| apps[i].name.to_lowercase());
         let raw = quoted(&get("name")).into_iter().next().unwrap_or_else(|| fid.clone());
         let name = if get("translate").trim() == "true" && raw.ends_with(".directory") {
             directory_name(&raw).unwrap_or_else(|| raw.trim_end_matches(".directory").to_owned())
@@ -300,6 +351,7 @@ pub fn gnome_layout(apps: &[App], settings: &dyn Settings) -> (Vec<Folder>, Vec<
             id: fid,
             name,
             apps: members,
+            categories,
         });
     }
 
@@ -347,9 +399,10 @@ pub fn gnome_layout(apps: &[App], settings: &dyn Settings) -> (Vec<Folder>, Vec<
 }
 
 /// Apps matching `query`: names starting with it (or with a word starting with it) first, then
-/// names containing it, then matches on the desktop ID or command, then the apps of folders whose
-/// name matches ("media" finds what's in Media); alphabetical within each.
-fn filter(apps: &[App], folders: &[Folder], query: &str) -> Vec<usize> {
+/// names containing it, then matches on the desktop ID or command, then the apps of folders and
+/// titled pages whose name matches ("media" finds what's in Media); alphabetical within each.
+/// `groups`: (name, its apps).
+fn filter(apps: &[App], groups: &[(String, Vec<usize>)], query: &str) -> Vec<usize> {
     let q = query.to_lowercase();
     let mut starts = Vec::new();
     let mut contains = Vec::new();
@@ -366,13 +419,14 @@ fn filter(apps: &[App], folders: &[Folder], query: &str) -> Vec<usize> {
     }
     let mut in_folder = Vec::new();
     if !q.is_empty() {
-        for f in folders {
-            let name = f.name.to_lowercase();
+        for (name, members) in groups {
+            let name = name.to_lowercase();
             if name.starts_with(&q) || name.split_whitespace().any(|w| w.starts_with(&q)) {
-                in_folder.extend(f.apps.iter().copied());
+                in_folder.extend(members.iter().copied());
             }
         }
         in_folder.retain(|i| !starts.contains(i) && !contains.contains(i) && !other.contains(i));
+        in_folder.sort_unstable();
         in_folder.dedup();
     }
     for v in [&mut starts, &mut contains, &mut other, &mut in_folder] {
@@ -396,6 +450,56 @@ pub enum Outcome {
     Launch(String),
 }
 
+/// An app or folder being dragged.
+struct Drag {
+    from: From,
+    item: Item,
+    x: f32,
+    y: f32,
+    /// Where it would go if dropped now.
+    to: Option<To>,
+    /// The frame without the dragged item on it, and where that was last drawn (buffer pixels).
+    under: Option<Pixmap>,
+    drawn: Option<IntRect>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Name {
+    Folder(usize),
+    Page(usize),
+}
+
+/// A folder name or page title being typed.
+struct Editing {
+    what: Name,
+    text: String,
+}
+
+/// Where in a grid the pointer is, for dropping.
+#[derive(Debug, PartialEq, Eq)]
+enum Slot {
+    Before(usize),
+    Onto(usize),
+}
+
+/// `n` items in a grid of `rows`: before which one the pointer is, or onto which (the middle of
+/// a cell, when `onto` can be).
+fn slot(g: &Geom, rows: usize, x: f32, y: f32, n: usize, onto: bool) -> Slot {
+    let cx = (x - g.x) / g.cell_w;
+    let cy = (y - g.y) / g.cell_h;
+    let col = cx.floor().clamp(0., (g.cols - 1) as f32) as usize;
+    let row = cy.floor().clamp(0., (rows - 1) as f32) as usize;
+    let k = row * g.cols + col;
+    if k >= n {
+        return Slot::Before(n);
+    }
+    let (fx, fy) = (cx - col as f32, cy - row as f32);
+    if onto && (0.22..0.78).contains(&fx) && (0.08..0.8).contains(&fy) {
+        return Slot::Onto(k);
+    }
+    Slot::Before(if fx > 0.5 { k + 1 } else { k })
+}
+
 /// Where one grid's cells are.
 #[derive(Clone, Copy)]
 struct Geom {
@@ -417,12 +521,30 @@ impl Geom {
 pub struct AppGrid {
     pub layer: LayerSurface,
     pub configured: bool,
-    pub width: u32,
-    pub height: u32,
     pub frame_pending: bool,
     /// What its frames are sent in; none before the first.
     pub pool: Option<SlotPool>,
     pub needs_present: bool,
+    view: View,
+}
+
+impl std::ops::Deref for AppGrid {
+    type Target = View;
+    fn deref(&self) -> &View {
+        &self.view
+    }
+}
+
+impl std::ops::DerefMut for AppGrid {
+    fn deref_mut(&mut self) -> &mut View {
+        &mut self.view
+    }
+}
+
+/// What the grid shows and how it reacts, apart from its surface (so tests can draw it).
+pub struct View {
+    pub width: u32,
+    pub height: u32,
     data: Arc<Prepared>,
     query: String,
     results: Vec<usize>,
@@ -448,6 +570,16 @@ pub struct AppGrid {
     slide: Option<Slide>,
     /// Rendered search text, placeholder and folder titles.
     texts: HashMap<String, Option<Line>>,
+    /// Left button down here, until it's a click or a drag.
+    press: Option<(f64, f64)>,
+    drag: Option<Drag>,
+    editing: Option<Editing>,
+    /// The pointer is over the page title's place (shows "Name this page").
+    title_hover: bool,
+    /// Arranged since it opened: its data is what to keep.
+    edited: bool,
+    /// Folders named here (new or renamed): their names are saved.
+    named: HashSet<String>,
 }
 
 impl AppGrid {
@@ -473,14 +605,15 @@ impl AppGrid {
     }
 
     fn blank(layer: LayerSurface, data: Arc<Prepared>) -> Self {
+        Self { layer, configured: false, frame_pending: false, pool: None, needs_present: false, view: View::new(data) }
+    }
+}
+
+impl View {
+    pub fn new(data: Arc<Prepared>) -> Self {
         Self {
-            layer,
-            configured: false,
             width: 0,
             height: 0,
-            frame_pending: false,
-            pool: None,
-            needs_present: false,
             data,
             query: String::new(),
             results: Vec::new(),
@@ -499,7 +632,28 @@ impl AppGrid {
             last_flip: Instant::now() - Duration::from_secs(1),
             slide: None,
             texts: HashMap::new(),
+            press: None,
+            drag: None,
+            editing: None,
+            title_hover: false,
+            edited: false,
+            named: HashSet::new(),
         }
+    }
+
+    /// Arranged since it opened (then `data` is what to show next time).
+    pub fn edited(&self) -> bool {
+        self.edited
+    }
+
+    pub fn data(&self) -> Arc<Prepared> {
+        self.data.clone()
+    }
+
+    /// Before it closes: a name being typed is kept, a drag dropped.
+    pub fn finish(&mut self) {
+        self.commit_edit();
+        self.drag = None;
     }
 
     pub fn scale(&self) -> u32 {
@@ -549,9 +703,19 @@ impl AppGrid {
     fn main_pages(&self) -> usize {
         if self.searching() {
             self.results.len().div_ceil(PAGE).max(1)
+        } else if self.drag.is_some() {
+            self.data.pages.len() + 1 // an empty one at the end, to start a new page
         } else {
             self.data.pages.len().max(1)
         }
+    }
+
+    fn page_title_rect(&self) -> Rect {
+        Rect::from_xywh(((self.width as f32 - 360.) / 2.).round(), SEARCH_Y + SEARCH_H + 8., 360., 30.).unwrap()
+    }
+
+    fn folder_title_rect(panel: Rect) -> Rect {
+        Rect::from_xywh(panel.left() + 40., panel.top() + 12., panel.width() - 80., 40.).unwrap()
     }
 
     fn folder_items(&self, f: usize, page: usize) -> Vec<Item> {
@@ -565,7 +729,7 @@ impl AppGrid {
 
     fn main_geom(&self) -> Geom {
         let (w, h) = (self.width as f32, self.height as f32);
-        let top = SEARCH_Y + SEARCH_H + 28.;
+        let top = SEARCH_Y + SEARCH_H + 42.; // below the page's title
         let bottom = h - DOTS_FROM_BOTTOM - 22.;
         let (aw, ah) = ((w - 80.).max(100.), (bottom - top).max(100.));
         // GNOME's grid shapes for 24 items; take the one closest to the screen's shape.
@@ -609,6 +773,34 @@ impl AppGrid {
     // ---- input ----
 
     pub fn key(&mut self, keysym: Keysym, utf8: Option<&str>) -> Outcome {
+        if let Some(e) = &mut self.editing {
+            match keysym {
+                Keysym::Return | Keysym::KP_Enter => {
+                    self.commit_edit();
+                    return self.full();
+                }
+                Keysym::Escape => {
+                    self.editing = None;
+                    return self.full();
+                }
+                Keysym::BackSpace => {
+                    e.text.pop();
+                    return self.full();
+                }
+                _ => {}
+            }
+            let Some(t) = utf8.filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())) else {
+                return Outcome::Nothing;
+            };
+            if e.text.chars().count() < 40 {
+                e.text.push_str(t);
+            }
+            return self.full();
+        }
+        if keysym == Keysym::Escape && self.drag.take().is_some() {
+            self.press = None;
+            return self.full();
+        }
         let n = self.cells.len();
         let cols = match self.folder {
             Some(_) => FOLDER_COLS,
@@ -687,8 +879,28 @@ impl AppGrid {
         self.full()
     }
 
+    /// Folders and titled pages, with their apps, for search.
+    fn groups(&self) -> Vec<(String, Vec<usize>)> {
+        let d = &*self.data;
+        let mut out: Vec<(String, Vec<usize>)> = d.folders.iter().map(|f| (f.name.clone(), f.apps.clone())).collect();
+        for (page, title) in d.pages.iter().zip(&d.titles) {
+            if title.is_empty() {
+                continue;
+            }
+            let mut members = Vec::new();
+            for item in page {
+                match *item {
+                    Item::App(a) => members.push(a),
+                    Item::Folder(f) => members.extend(&d.folders[f].apps),
+                }
+            }
+            out.push((title.clone(), members));
+        }
+        out
+    }
+
     fn refilter(&mut self) {
-        self.results = filter(&self.data.apps, &self.data.folders, &self.query);
+        self.results = filter(&self.data.apps, &self.groups(), &self.query);
         self.page = 0;
         self.selected = 0;
         self.hover = None;
@@ -706,8 +918,45 @@ impl AppGrid {
         }
     }
 
+    pub fn press(&mut self, x: f64, y: f64) -> Outcome {
+        self.press = Some((x, y));
+        Outcome::Nothing
+    }
+
+    /// The left button let go: a click where it went down, or the end of a drag.
+    pub fn release(&mut self, _x: f64, _y: f64) -> Outcome {
+        let press = self.press.take();
+        if self.drag.is_some() {
+            return self.drop_drag();
+        }
+        match press {
+            Some((x, y)) => self.click(x, y),
+            None => Outcome::Nothing,
+        }
+    }
+
     pub fn pointer_motion(&mut self, x: f64, y: f64) -> Outcome {
+        if self.drag.is_some() {
+            return self.drag_to(x as f32, y as f32);
+        }
+        if let Some((px, py)) = self.press {
+            if (x - px).hypot(y - py) > DRAG_START && !self.searching() {
+                if let Some(k) = self.hit(px, py) {
+                    self.press = None;
+                    return self.start_drag(k, x as f32, y as f32);
+                }
+            }
+        }
+        let on_title = self.folder.is_none()
+            && !self.searching()
+            && self.page < self.data.pages.len()
+            && inside(&self.page_title_rect(), x as f32, y as f32);
         let hover = self.hit(x, y);
+        if on_title != self.title_hover {
+            self.title_hover = on_title;
+            self.hover = hover;
+            return self.full();
+        }
         if hover == self.hover {
             return Outcome::Nothing;
         }
@@ -717,11 +966,33 @@ impl AppGrid {
     }
 
     pub fn click(&mut self, x: f64, y: f64) -> Outcome {
+        let (fx, fy) = (x as f32, y as f32);
+        if let Some(e) = &self.editing {
+            // On the name being typed: carry on. Anywhere else: it's done.
+            let field = match (e.what, self.panel) {
+                (Name::Folder(_), Some(p)) => Some(Self::folder_title_rect(p)),
+                (Name::Page(_), _) => Some(self.page_title_rect()),
+                _ => None,
+            };
+            if field.is_some_and(|r| inside(&r, fx, fy)) {
+                return Outcome::Nothing;
+            }
+            self.commit_edit();
+            return self.full();
+        }
+        match (self.folder, self.panel) {
+            (Some((f, _)), Some(p)) if inside(&Self::folder_title_rect(p), fx, fy) => {
+                return self.start_edit(Name::Folder(f));
+            }
+            (None, _) if !self.searching() && self.page < self.data.pages.len() && inside(&self.page_title_rect(), fx, fy) => {
+                return self.start_edit(Name::Page(self.page));
+            }
+            _ => {}
+        }
         if let Some(i) = self.hit(x, y) {
             let item = self.cells[i].1;
             return self.activate(item);
         }
-        let (fx, fy) = (x as f32, y as f32);
         if let Some(&(_, page)) = self.dots.iter().find(|(r, _)| inside(r, fx, fy)) {
             return self.set_page(page);
         }
@@ -769,7 +1040,7 @@ impl AppGrid {
 
     fn set_page(&mut self, page: usize) -> Outcome {
         // What's on screen now, also in the middle of a slide.
-        let from = crate::motion::get().pages.then(|| self.frame().cloned()).flatten();
+        let from = (crate::motion::get().pages && self.drag.is_none()).then(|| self.frame().cloned()).flatten();
         let forward = page > self.folder.map_or(self.page, |(_, p)| p);
         match &mut self.folder {
             Some((_, p)) => *p = page,
@@ -806,6 +1077,236 @@ impl AppGrid {
         let Item::App(i) = item else { return None };
         let app = &self.data.apps[i];
         Some((app.id.clone(), app.exec.clone(), r))
+    }
+
+    // ---- arranging ----
+
+    fn start_drag(&mut self, k: usize, x: f32, y: f32) -> Outcome {
+        self.commit_edit();
+        let Some(&(_, item)) = self.cells.get(k) else { return Outcome::Nothing };
+        let from = match self.folder {
+            Some((f, fpage)) => From::Folder { f, idx: fpage * FOLDER_COLS * FOLDER_ROWS + k },
+            None => From::Main { page: self.page, idx: k },
+        };
+        self.hover = None;
+        self.drag = Some(Drag { from, item, x, y, to: None, under: None, drawn: None });
+        // Where the pointer is already counts (it may be out of the folder by now).
+        let to = self.target(x, y);
+        if let Some(d) = &mut self.drag {
+            d.to = to;
+        }
+        match self.drag_to(x, y) {
+            Outcome::Nothing => self.full(),
+            out => {
+                self.full();
+                out
+            }
+        }
+    }
+
+    fn drag_to(&mut self, x: f32, y: f32) -> Outcome {
+        let Some(drag) = &mut self.drag else { return Outcome::Nothing };
+        drag.x = x;
+        drag.y = y;
+        let from_folder = matches!(drag.from, From::Folder { .. });
+        // Out of the open folder: back on the main grid, still in hand.
+        if let (Some(_), Some(p)) = (self.folder, self.panel) {
+            if from_folder && !inside(&p, x, y) {
+                self.folder = None;
+                self.drag.as_mut().unwrap().to = self.target(x, y);
+                return self.full();
+            }
+        }
+        // Against the left or right edge: the page before or after.
+        if self.folder.is_none() && (x < EDGE || x > self.width as f32 - EDGE) {
+            if self.last_flip.elapsed() > Duration::from_millis(700) {
+                self.drag.as_mut().unwrap().to = None;
+                if let Outcome::Redraw = self.flip(if x < EDGE { -1 } else { 1 }) {
+                    return Outcome::Redraw;
+                }
+            }
+        }
+        let to = self.target(x, y);
+        let drag = self.drag.as_mut().unwrap();
+        if to != drag.to {
+            drag.to = to;
+            return self.full();
+        }
+        self.move_float()
+    }
+
+    /// Where the dragged item would go if dropped at (x, y).
+    fn target(&self, x: f32, y: f32) -> Option<To> {
+        let drag = self.drag.as_ref()?;
+        if let Some((f, fpage)) = self.folder {
+            let (_, g) = self.folder_geom();
+            let n = self.folder_items(f, fpage).len();
+            let (Slot::Before(k) | Slot::Onto(k)) = slot(&g, FOLDER_ROWS, x, y, n, false);
+            return Some(To::InFolder { f, idx: fpage * FOLDER_COLS * FOLDER_ROWS + k });
+        }
+        if y < SEARCH_Y + SEARCH_H {
+            return None; // up at the search field: nowhere
+        }
+        let g = self.main_geom();
+        let n = self.main_items().len();
+        let own = match drag.from {
+            From::Main { page, idx } if page == self.page => Some(idx),
+            _ => None,
+        };
+        Some(match slot(&g, PAGE / g.cols, x, y, n, matches!(drag.item, Item::App(_))) {
+            Slot::Onto(k) if Some(k) != own => To::Onto { page: self.page, idx: k },
+            Slot::Onto(k) | Slot::Before(k) => To::Before { page: self.page, idx: k },
+        })
+    }
+
+    fn drop_drag(&mut self) -> Outcome {
+        let Some(drag) = self.drag.take() else { return Outcome::Nothing };
+        if let Some(to) = drag.to {
+            let mut l = self.data.layout();
+            let before: Vec<(String, Vec<usize>)> = l.folders.iter().map(|f| (f.id.clone(), f.apps.clone())).collect();
+            let pages = l.pages.clone();
+            let made = appedit::move_item(&mut l, &self.data.apps, drag.from, to);
+            let after: Vec<(String, Vec<usize>)> = l.folders.iter().map(|f| (f.id.clone(), f.apps.clone())).collect();
+            if before != after || pages != l.pages {
+                let removed = before.iter().filter(|(id, _)| l.folders.iter().all(|f| &f.id != id)).map(|(id, _)| id.clone()).collect();
+                if let Some(f) = made {
+                    self.named.insert(l.folders[f].id.clone());
+                }
+                self.apply(l, removed);
+                // A new folder opens, its name ready to be typed over.
+                if let Some(f) = made {
+                    self.folder = Some((f, 0));
+                    self.editing = Some(Editing { what: Name::Folder(f), text: self.data.folders[f].name.clone() });
+                }
+            }
+        }
+        if let Some((f, _)) = self.folder {
+            if f >= self.data.folders.len() {
+                self.folder = None;
+            }
+        }
+        self.page = self.page.min(self.main_pages() - 1);
+        self.hover = None;
+        self.full()
+    }
+
+    fn start_edit(&mut self, what: Name) -> Outcome {
+        let text = match what {
+            Name::Folder(f) => self.data.folders[f].name.clone(),
+            Name::Page(p) => self.data.titles.get(p).cloned().unwrap_or_default(),
+        };
+        self.editing = Some(Editing { what, text });
+        self.full()
+    }
+
+    fn commit_edit(&mut self) {
+        let Some(e) = self.editing.take() else { return };
+        let text = appedit::clean(&e.text);
+        let mut l = self.data.layout();
+        match e.what {
+            Name::Folder(f) => {
+                if text.is_empty() || f >= l.folders.len() || l.folders[f].name == text {
+                    return; // a folder keeps a name
+                }
+                l.folders[f].name = text;
+                self.named.insert(l.folders[f].id.clone());
+            }
+            Name::Page(p) => {
+                if p >= l.titles.len() || l.titles[p] == text {
+                    return;
+                }
+                l.titles[p] = text;
+            }
+        }
+        self.apply(l, Vec::new());
+    }
+
+    /// Shows the new arrangement and saves it.
+    fn apply(&mut self, l: appedit::Layout, removed: Vec<String>) {
+        appedit::save(l.clone(), self.data.apps.clone(), self.named.clone(), removed, GSettings);
+        self.data = Arc::new(self.data.with_layout(l));
+        self.edited = true;
+    }
+
+    /// A rectangle in buffer pixels, inside the frame.
+    fn px_rect(&self, r: Rect) -> Option<IntRect> {
+        let s = self.scale() as f32;
+        let (w, h) = ((self.width * self.scale()) as i32, (self.height * self.scale()) as i32);
+        IntRect::from_ltrb(
+            ((r.left() * s).floor() as i32).clamp(0, w),
+            ((r.top() * s).floor() as i32).clamp(0, h),
+            ((r.right() * s).ceil() as i32).clamp(0, w),
+            ((r.bottom() * s).ceil() as i32).clamp(0, h),
+        )
+    }
+
+    /// The dragged item under the pointer.
+    fn draw_float(&mut self, frame: &mut Pixmap) {
+        let Some(d) = &self.drag else { return };
+        let (cw, ch) = match self.folder {
+            Some(_) => {
+                let (_, g) = self.folder_geom();
+                (g.cell_w, g.cell_h)
+            }
+            None => {
+                let g = self.main_geom();
+                (g.cell_w, g.cell_h)
+            }
+        };
+        let Some(r) = Rect::from_xywh(d.x - cw / 2., d.y - ch / 2., cw, ch) else { return };
+        let item = d.item;
+        // Drawn on its own, then see-through: what's under it (the gap, the app it would make a
+        // folder with) still shows.
+        let s = self.scale() as f32;
+        let (pw, ph) = ((cw * s).ceil() as u32, (ch * s).ceil() as u32);
+        if let Some(mut own) = Pixmap::new(pw.max(1), ph.max(1)) {
+            self.draw_item(&mut own, Rect::from_xywh(0., 0., cw, ch).unwrap(), item, false);
+            let paint = PixmapPaint { opacity: 0.8, ..PixmapPaint::default() };
+            frame.draw_pixmap((r.left() * s).round() as i32, (r.top() * s).round() as i32, own.as_ref(), &paint, Transform::identity(), None);
+        }
+        let px = self.px_rect(r);
+        if let Some(px) = px {
+            self.damage.push(px);
+        }
+        self.drag.as_mut().unwrap().drawn = px;
+    }
+
+    /// Moves the dragged item: what was under it back, then it in its new place.
+    fn move_float(&mut self) -> Outcome {
+        let Some(mut frame) = self.frame.take() else { return Outcome::Nothing };
+        if let Some(Drag { under: Some(under), drawn: Some(r), .. }) = &self.drag {
+            copy_rect(under, &mut frame, *r);
+            self.damage.push(*r);
+        }
+        self.draw_float(&mut frame);
+        self.frame = Some(frame);
+        Outcome::Redraw
+    }
+
+    /// A page title or folder name, centred in `r`; while it's typed, in a field with a caret.
+    fn draw_title(&mut self, pm: &mut Pixmap, r: Rect, edit: Option<String>, title: &str, hint: Option<&str>, size: f32) {
+        let s = self.scale() as f32;
+        let t = Transform::from_scale(s, s);
+        if edit.is_some() {
+            pm.fill_path(&rounded_rect(r, r.height() / 2.), &paint(theme::tint(30)), FillRule::Winding, t, None);
+        }
+        let (text_, color) = match (&edit, hint) {
+            (Some(e), _) => (e.clone(), theme::text()),
+            (None, _) if !title.is_empty() => (title.to_owned(), theme::text()),
+            (None, Some(h)) => (h.to_owned(), theme::text_dim()),
+            (None, None) => return,
+        };
+        let line = if text_.is_empty() { None } else { self.text(&text_, size, color, true) };
+        let (lw, lh) = line.as_ref().map_or((0., size * 1.3), |l| (l.width, l.height));
+        let lx = (r.left() + (r.width() - lw) / 2.).round();
+        if let Some(l) = &line {
+            blit(pm, &l.pixmap, lx, r.top() + (r.height() - lh) / 2., s);
+        }
+        if edit.is_some() {
+            if let Some(caret) = Rect::from_xywh(lx + lw + 2., r.top() + 8., 1.5, r.height() - 16.) {
+                pm.fill_rect(caret, &paint(theme::tint(220)), t, None);
+            }
+        }
     }
 
     fn hit(&self, x: f64, y: f64) -> Option<usize> {
@@ -854,6 +1355,19 @@ impl AppGrid {
             }
         }
 
+        // The page's title (it slides with the page).
+        if !self.searching() {
+            let edit = match &self.editing {
+                Some(Editing { what: Name::Page(p), text }) if *p == self.page => Some(text.clone()),
+                _ => None,
+            };
+            let title = self.data.titles.get(self.page).cloned().unwrap_or_default();
+            let hint = (self.page < self.data.pages.len() && (self.title_hover || self.drag.is_some()))
+                .then_some("Name this page");
+            let r = self.page_title_rect();
+            self.draw_title(&mut base, r, edit, &title, hint, 16.);
+        }
+
         let main = self.main_geom();
         let main_items = self.main_items();
         if self.searching() && self.results.is_empty() {
@@ -878,9 +1392,12 @@ impl AppGrid {
                 base.fill_rect(Rect::from_xywh(0., 0., w, h).unwrap(), &paint(rgba(DIM)), t, None);
                 let (panel, g) = self.folder_geom();
                 base.fill_path(&rounded_rect(panel, 28.), &paint(theme::raised(0.03, 250)), FillRule::Winding, t, None);
-                if let Some(l) = self.text(&self.data.folders[f].name.clone(), 18., theme::text(), true) {
-                    blit(&mut base, &l.pixmap, panel.left() + (panel.width() - l.width) / 2., panel.top() + 22., s);
-                }
+                let edit = match &self.editing {
+                    Some(Editing { what: Name::Folder(g), text }) if *g == f => Some(text.clone()),
+                    _ => None,
+                };
+                let name = self.data.folders[f].name.clone();
+                self.draw_title(&mut base, Self::folder_title_rect(panel), edit, &name, None, 18.);
                 let (cx, cy) = (panel.left() + panel.width() / 2., panel.bottom() - 24.);
                 self.dots = dots(&mut base, self.folder_pages(f), fpage, cx, cy, s);
                 self.panel = Some(panel);
@@ -889,10 +1406,54 @@ impl AppGrid {
             }
         }
         frame.data_mut().copy_from_slice(base.data());
+        // While dragging: its own place is empty, and where it would go shows.
+        let per = FOLDER_COLS * FOLDER_ROWS;
+        let (hidden, to) = match &self.drag {
+            Some(d) => (
+                match (d.from, self.folder) {
+                    (From::Main { page, idx }, None) if page == self.page => Some(idx),
+                    (From::Folder { f, idx }, Some((g, fp))) if f == g && idx / per == fp => Some(idx % per),
+                    _ => None,
+                },
+                d.to,
+            ),
+            None => (None, None),
+        };
+        let onto = match (to, self.folder) {
+            (Some(To::Onto { page, idx }), None) if page == self.page => Some(idx),
+            _ => None,
+        };
         for k in 0..self.cells.len() {
             let (rect, item) = self.cells[k];
-            self.draw_item(&mut frame, rect, item, self.lit(k));
+            if hidden == Some(k) {
+                continue;
+            }
+            if onto == Some(k) {
+                if let Some(r) = Rect::from_xywh(rect.left() + 2., rect.top(), rect.width() - 4., rect.height()) {
+                    frame.fill_path(&rounded_rect(r, 22.), &paint(theme::tint(70)), FillRule::Winding, t, None);
+                }
+            }
+            self.draw_item(&mut frame, rect, item, self.lit(k) || onto == Some(k));
         }
+        // A bar in the gap it would go into.
+        let gap = match (to, self.folder) {
+            (Some(To::Before { page, idx }), None) if page == self.page => Some((main, idx, PAGE)),
+            (Some(To::InFolder { f, idx }), Some((g, fp))) if f == g && idx / per == fp => {
+                Some((self.folder_geom().1, idx % per, per))
+            }
+            _ => None,
+        };
+        if let Some((g, idx, cells)) = gap {
+            let x = if idx >= cells { g.cell(cells - 1).right() } else { g.cell(idx).left() };
+            let c = g.cell(idx.min(cells - 1));
+            if let Some(bar) = Rect::from_xywh(x - 2., c.top() + 14., 4., (c.height() - 40.).max(20.)) {
+                frame.fill_path(&rounded_rect(bar, 2.), &paint(theme::tint(220)), FillRule::Winding, t, None);
+            }
+        }
+        if let Some(d) = &mut self.drag {
+            d.under = Some(frame.clone());
+        }
+        self.draw_float(&mut frame);
         self.base = Some(base);
         self.frame = Some(frame);
         self.damage.clear();
@@ -1122,9 +1683,118 @@ mod tests {
         assert_eq!(filter(&apps, &[], "FI"), [0, 2]);
         assert_eq!(filter(&apps, &[], "nautilus"), [0]);
         // A folder's name finds its apps, after apps matching by their own name.
-        let tools = [Folder { id: "Sys".into(), name: "System Tools".into(), apps: vec![0, 3] }];
+        let tools = [("System Tools".to_owned(), vec![3, 0])];
         assert_eq!(filter(&apps, &tools, "tool"), [0, 3]);
         assert_eq!(filter(&apps, &tools, "term"), [1, 3]);
+    }
+
+    /// Drives the grid like a person would and saves each frame as a picture in `$LNOME_SHOTS`:
+    /// `LNOME_SHOTS=/tmp/x cargo test --release arranging_frames -- --ignored`.
+    #[test]
+    #[ignore]
+    fn arranging_frames() {
+        let dir = std::path::PathBuf::from(std::env::var("LNOME_SHOTS").expect("LNOME_SHOTS"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let names = ["Files", "Firefox", "Terminal", "Calculator", "Settings", "Steam", "Prism Launcher", "Spotify", "Text Editor", "Disks"];
+        let colors = [(230, 80, 60), (240, 150, 40), (60, 60, 60), (90, 160, 90), (120, 120, 200), (30, 60, 120), (70, 160, 70), (40, 200, 90), (220, 200, 60), (150, 150, 150)];
+        let mut apps = Vec::new();
+        let mut icons = HashMap::new();
+        let mut labels = HashMap::new();
+        for (i, n) in names.iter().enumerate() {
+            let a = app(&format!("app{i}"), n, "", if i == 5 || i == 6 { &["Game"] } else { &[] });
+            let mut pm = Pixmap::new(96, 96).unwrap();
+            let (r, g, b) = colors[i];
+            let tile = Rect::from_xywh(8., 8., 80., 80.).unwrap();
+            pm.fill_path(&rounded_rect(tile, 20.), &paint(rgba([r, g, b, 255])), FillRule::Winding, Transform::identity(), None);
+            icons.insert(a.id.clone(), pm);
+            if let Some(l) = label(n, 1) {
+                labels.insert(format!("a:{}:{}", a.id, a.name), l);
+            }
+            apps.push(a);
+        }
+        let pages = vec![(0..names.len()).map(Item::App).collect()];
+        let data = Prepared { scale: 1, apps, folders: Vec::new(), pages, titles: vec![String::new()], icons: Arc::new(icons), labels };
+        let mut v = View::new(Arc::new(data));
+        v.width = 1280;
+        v.height = 800;
+        let shot = |v: &View, name: &str| v.frame().unwrap().save_png(dir.join(name)).unwrap();
+        let center = |v: &View, k: usize| {
+            let r = v.cells[k].0;
+            ((r.left() + r.width() / 2.) as f64, (r.top() + r.height() / 2.) as f64)
+        };
+        v.full();
+        shot(&v, "1-grid.png");
+        // Hovering above the icons shows where a title goes; clicking there names the page.
+        let t = v.page_title_rect();
+        let (tx, ty) = ((t.left() + t.width() / 2.) as f64, (t.top() + 10.) as f64);
+        v.pointer_motion(tx, ty);
+        shot(&v, "2-title-hint.png");
+        v.press(tx, ty);
+        v.release(tx, ty);
+        for c in ["G", "a", "m", "e", "s"] {
+            v.key(Keysym::NoSymbol, Some(c));
+        }
+        shot(&v, "3-title-typing.png");
+        v.key(Keysym::Return, None);
+        assert_eq!(v.data.titles[0], "Games");
+        // Steam (5) dragged to between Files and Firefox: a bar shows the gap.
+        let (sx, sy) = center(&v, 5);
+        v.press(sx, sy);
+        let (a, _) = center(&v, 0);
+        let (b, by) = center(&v, 1);
+        v.pointer_motion((a + b) / 2., by);
+        shot(&v, "4-drag-gap.png");
+        // Onto Prism Launcher (6): it lights up, to make a folder.
+        let (px, py) = center(&v, 6);
+        v.pointer_motion(px + 3., py - 10.);
+        shot(&v, "5-drag-onto.png");
+        v.release(px, py);
+        assert!(matches!(v.data.pages[0][5], Item::Folder(0)));
+        assert_eq!(v.data.folders[0].name, "Games");
+        assert_eq!(v.data.folders[0].apps, [6, 5]);
+        shot(&v, "6-new-folder.png");
+        for _ in 0..5 {
+            v.key(Keysym::BackSpace, None);
+        }
+        for c in ["P", "l", "a", "y"] {
+            v.key(Keysym::NoSymbol, Some(c));
+        }
+        v.key(Keysym::Return, None);
+        assert_eq!(v.data.folders[0].name, "Play");
+        shot(&v, "7-folder-named.png");
+        // Steam dragged back out of the folder, to the end of the page.
+        let (sx, sy) = center(&v, 1);
+        v.press(sx, sy);
+        v.pointer_motion(sx, 790.); // below the folder's panel: it closes, Steam still in hand
+        let last = center(&v, v.cells.len() - 1);
+        v.pointer_motion(last.0 + 60., last.1);
+        shot(&v, "8-drag-out.png");
+        v.release(0., 0.);
+        assert_eq!(v.data.folders[0].apps, [6]);
+        assert_eq!(v.data.pages[0].last(), Some(&Item::App(5)));
+        v.key(Keysym::Escape, None);
+        shot(&v, "9-after.png");
+        // Search finds the page by its title and the folder by its name.
+        v.key(Keysym::NoSymbol, Some("p"));
+        v.key(Keysym::NoSymbol, Some("l"));
+        assert!(v.results.contains(&6));
+        shot(&v, "10-search.png");
+    }
+
+    #[test]
+    fn drop_slots() {
+        // 4 columns of 100 × 100 from (0, 0), 2 rows, 6 items.
+        let g = Geom { cols: 4, cell_w: 100., cell_h: 100., x: 0., y: 0. };
+        assert_eq!(slot(&g, 2, 10., 50., 6, true), Slot::Before(0));
+        assert_eq!(slot(&g, 2, 90., 50., 6, true), Slot::Before(1));
+        assert_eq!(slot(&g, 2, 150., 40., 6, true), Slot::Onto(1));
+        assert_eq!(slot(&g, 2, 160., 40., 6, false), Slot::Before(2));
+        assert_eq!(slot(&g, 2, 150., 140., 6, true), Slot::Onto(5));
+        // Past the last item, or off the grid below it: the end.
+        assert_eq!(slot(&g, 2, 350., 150., 6, true), Slot::Before(6));
+        assert_eq!(slot(&g, 2, 350., 900., 6, true), Slot::Before(6));
+        // Left of the grid: the row's first place.
+        assert_eq!(slot(&g, 2, -40., 150., 6, true), Slot::Before(4));
     }
 
     struct Fake(HashMap<(String, String), String>);

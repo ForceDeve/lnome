@@ -4,6 +4,7 @@
 //! rendering, no GTK), talks to the compositor over niri's IPC, and a crash here never takes
 //! the compositor down.
 
+mod appedit;
 mod appgrid;
 mod apps;
 mod caffeine;
@@ -913,8 +914,14 @@ impl Shell {
             // Its right-click menu is a child of the grid's surface: gone first.
             self.menu = None;
         }
-        if self.app_grid.take().is_some() {
-            let _ = self.grid_worker.send(self.scale);
+        if let Some(mut grid) = self.app_grid.take() {
+            grid.finish();
+            if grid.edited() {
+                // Arranged: show it like that next time (it's being saved; a later refresh reads it).
+                self.grid_data = Some(grid.data());
+            } else {
+                let _ = self.grid_worker.send(self.scale);
+            }
         }
     }
 
@@ -2655,7 +2662,8 @@ impl PointerHandler for Shell {
                             grid.pointer_motion(x, y)
                         }
                         PointerEventKind::Motion { .. } => grid.pointer_motion(x, y),
-                        PointerEventKind::Press { button: BTN_LEFT, .. } => grid.click(x, y),
+                        PointerEventKind::Press { button: BTN_LEFT, .. } => grid.press(x, y),
+                        PointerEventKind::Release { button: BTN_LEFT, .. } => grid.release(x, y),
                         PointerEventKind::Press { button: BTN_RIGHT, serial, .. } => {
                             if let Some(app) = grid.app_at(x, y) {
                                 self.open_grid_menu(app, serial);
