@@ -1,0 +1,92 @@
+#!/bin/sh
+# lnome-brightness: the laptop screen's brightness, on the backlight that really lights it.
+#
+#   lnome-brightness up|down       10% brighter or darker (the brightness keys)
+#   lnome-brightness set 45%       (or a raw value, as in sysfs)
+#   lnome-brightness path          the backlight's folder; fails when there is none
+#
+# A laptop with two graphics chips has a backlight for each, and only the chip the panel is wired to
+# does anything (it can change: some have a switch, in the BIOS or by software). brightnessctl
+# takes whichever comes first, so the keys may move the wrong one. This follows the panel.
+SYS=${LNOME_TEST_SYSFS:-/sys}
+# The panel's real top, where the system knows it's below the driver's (/run/backlight-max/NAME, one
+# number): past it some panels go dimmer. That's 100 % then.
+LIMITS=${LNOME_TEST_SYSFS:-}/run/backlight-max
+
+# Whether the backlight in $1 belongs to a lit panel: yes, no or unknown.
+panel() {
+    dev=$(readlink -f "$1/device") || dev=
+    # i915, amdgpu and others: it hangs on the connector itself.
+    if [ -n "$dev" ] && [ -e "$dev/status" ]; then
+        if [ "$(cat "$dev/status")" = connected ]; then echo yes; else echo no; fi
+        return
+    fi
+    # NVIDIA, ACPI: it hangs on the graphics chip. One without any screens says nothing (its driver
+    # may not be there).
+    known=unknown
+    for c in "$dev"/drm/card*/card*-*; do
+        [ -n "$dev" ] && [ -e "$c/status" ] || continue
+        known=no
+        case ${c##*/} in
+        *-eDP-* | *-LVDS-* | *-DSI-*)
+            if [ "$(cat "$c/status")" = connected ]; then
+                echo yes
+                return
+            fi
+            ;;
+        esac
+    done
+    echo "$known"
+}
+
+# The best one: not a dark chip's, then firmware before platform before raw (the kernel's advice:
+# where the firmware has one, the chip's own often does nothing), then a panel that's surely lit.
+find_backlight() {
+    best= most=-1
+    for b in "$SYS"/class/backlight/*; do
+        [ -e "$b/brightness" ] || continue
+        case $(cat "$b/type" 2>/dev/null) in
+        firmware) n=4 ;;
+        platform) n=2 ;;
+        *) n=0 ;;
+        esac
+        case $(panel "$b") in
+        yes) n=$((n + 11)) ;;
+        unknown) n=$((n + 10)) ;;
+        esac
+        [ "$n" -gt "$most" ] && best=$b most=$n
+    done
+    [ -n "$best" ]
+}
+
+find_backlight || { echo "lnome-brightness: no backlight" >&2; exit 1; }
+# Never quite off: 0 is a black screen on many panels.
+top=$(cat "$best/max_brightness")
+limit=$(cat "$LIMITS/${best##*/}" 2>/dev/null) || limit=
+[ "${limit:-0}" -gt 0 ] 2>/dev/null && [ "$limit" -lt "$top" ] && top=$limit
+min=$((top / 100))
+[ "$min" -gt 0 ] || min=1
+light() {
+    n=$1
+    [ "$n" -le "$top" ] || n=$top
+    [ "$n" -ge "$min" ] || n=$min
+    exec brightnessctl -q -c backlight -d "${best##*/}" set "$n"
+}
+now() { cat "$best/brightness"; }
+
+case ${1:-} in
+path) echo "$best" ;;
+up) light $(($(now) + (top + 5) / 10)) ;;
+down) light $(($(now) - (top + 5) / 10)) ;;
+set)
+    case ${2:-} in
+    '' | *[!0-9%]* | %* | *%?*) echo "lnome-brightness: set 45% or a number" >&2; exit 2 ;;
+    *%) light $(((${2%\%} * top + 50) / 100)) ;;
+    *) light "$2" ;;
+    esac
+    ;;
+*)
+    echo "usage: lnome-brightness up|down|set VALUE|path" >&2
+    exit 2
+    ;;
+esac

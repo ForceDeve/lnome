@@ -68,7 +68,7 @@ for p in $C_PARTS; do
     install -m755 -s "$WORK/build/$p/$p" "$ROOT/usr/bin/"
 done
 install -m755 -s "$WORK/build/lnome-hold/lnome-hold" "$ROOT/usr/bin/"
-for f in lnome-session lnome-lock lnome-shell-run; do
+for f in lnome-session lnome-lock lnome-shell-run lnome-brightness; do
     install -m755 "$REPO/resources/$f" "$ROOT/usr/bin/"
 done
 install -m755 "$HERE/lnome-login-screen" "$ROOT/usr/sbin/"
@@ -158,7 +158,7 @@ Version: $VERSION
 Architecture: $(dpkg --print-architecture)
 Maintainer: lnome <noreply@example.invalid>
 Installed-Size: $(du -sk --exclude=DEBIAN "$ROOT" | cut -f1)
-Depends: $shlibs, $dlopened, greetd, dbus-user-session, xdg-desktop-portal (>= 1.18), systemd, xkb-data, xwayland
+Depends: $shlibs, $dlopened, greetd, brightnessctl, dbus-user-session, xdg-desktop-portal (>= 1.18), systemd, xkb-data, xwayland
 Recommends: pipewire-pulse, wireplumber, gnome-keyring
 Section: x11
 Priority: optional

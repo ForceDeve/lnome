@@ -471,11 +471,10 @@ binds {
     XF86AudioPrev        allow-when-locked=true { spawn-sh "playerctl previous"; }
     XF86AudioNext        allow-when-locked=true { spawn-sh "playerctl next"; }
 
-    // Example brightness key mappings for brightnessctl.
-    // You can use regular spawn with multiple arguments too (to avoid going through "sh"),
-    // but you need to manually put each argument in separate "" quotes.
-    XF86MonBrightnessUp allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "+10%"; }
-    XF86MonBrightnessDown allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "10%-"; }
+    // lnome-brightness finds the backlight of the panel that's lit (laptops with two graphics
+    // chips have one for each).
+    XF86MonBrightnessUp allow-when-locked=true { spawn "lnome-brightness" "up"; }
+    XF86MonBrightnessDown allow-when-locked=true { spawn "lnome-brightness" "down"; }
 
     // lnome: lock the screen. Mod+L like GNOME's Super+L (focus-right stays on Mod+Right).
     Mod+L hotkey-overlay-title="Lock the Screen" { spawn "lnome-lock"; }

@@ -261,6 +261,23 @@ fn parse_sound(line: &str) -> Option<Update> {
 
 // ---- brightness ---------------------------------------------------------------------------
 
+/// The backlight of the panel that's lit, a folder in sysfs (resources/lnome-brightness: laptops with
+/// two graphics chips have one for each).
+pub fn backlight() -> Option<std::path::PathBuf> {
+    let out = Command::new("lnome-brightness").arg("path").output().ok()?;
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (out.status.success() && !path.is_empty()).then(|| path.into())
+}
+
+/// What counts as 100 % for it: the panel's real top, where the system knows it's below the driver's
+/// (as in resources/lnome-brightness).
+pub fn backlight_top(dir: &std::path::Path) -> Option<f32> {
+    let num = |p: &std::path::Path| fs::read_to_string(p).ok()?.trim().parse::<f32>().ok().filter(|n| *n > 0.);
+    let max = num(&dir.join("max_brightness"))?;
+    let limit = dir.file_name().and_then(|n| num(&std::path::Path::new("/run/backlight-max").join(n)));
+    Some(limit.map_or(max, |l| l.min(max)))
+}
+
 /// Watches the screen's and the keyboard's lights.
 pub fn spawn_light_watcher(tx: Sender<Update>) {
     let find = |class: &str, name: &str| {
@@ -268,7 +285,7 @@ pub fn spawn_light_watcher(tx: Sender<Update>) {
         dir.flatten().find(|e| e.file_name().to_string_lossy().contains(name)).map(|e| e.path())
     };
     let sys = std::env::var("LNOME_TEST_SYSFS").unwrap_or_else(|_| "/sys".to_owned());
-    let screen = find(&format!("{sys}/class/backlight"), "");
+    let screen = backlight();
     let keys = find(&format!("{sys}/class/leds"), "kbd_backlight");
     if screen.is_none() && keys.is_none() {
         return;
@@ -293,8 +310,9 @@ pub fn spawn_light_watcher(tx: Sender<Update>) {
             fs::File::from_raw_fd(fd)
         };
         let level = |dir: &Option<std::path::PathBuf>| -> Option<f32> {
-            let num = |f: &str| fs::read_to_string(dir.as_ref()?.join(f)).ok()?.trim().parse::<f32>().ok();
-            Some((num("brightness")? / num("max_brightness").filter(|m| *m > 0.)?).clamp(0., 1.))
+            let dir = dir.as_ref()?;
+            let now = fs::read_to_string(dir.join("brightness")).ok()?.trim().parse::<f32>().ok()?;
+            Some((now / backlight_top(dir)?).clamp(0., 1.))
         };
         let mut was = (None, None);
         loop {

@@ -55,6 +55,8 @@ static const struct {
 	{"spawn-sh \"wpctl set-mute @DEFAULT_AUDIO_SINK@", 6, "Sound on or off"}, {"spawn-sh \"wpctl set-mute @DEFAULT_AUDIO_SOURCE@", 6, "Microphone on or off"},
 	{"spawn-sh \"playerctl play-pause", 6, "Play or pause"}, {"spawn-sh \"playerctl stop", 6, "Stop the music"},
 	{"spawn-sh \"playerctl previous", 6, "Previous song"}, {"spawn-sh \"playerctl next", 6, "Next song"},
+	{"spawn \"lnome-brightness\" \"up\"", 6, "Brighter"}, {"spawn \"lnome-brightness\" \"down\"", 6, "Darker"},
+	// What it had before lnome-brightness.
 	{"spawn \"brightnessctl\" \"--class=backlight\" \"set\" \"+10%\"", 6, "Brighter"},
 	{"spawn \"brightnessctl\" \"--class=backlight\" \"set\" \"10%-\"", 6, "Darker"},
 	{"switch-layout \"next\"", 7, "Next keyboard layout"}, {"switch-layout \"prev\"", 7, "Previous keyboard layout"},

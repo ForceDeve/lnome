@@ -30,16 +30,38 @@ static long read_number(const char *path) {
 	return g_file_get_contents(path, &text, NULL, NULL) ? strtol(text, NULL, 10) : -1;
 }
 
-static long backlight(const char *file) {
-	g_autoptr(GDir) dir = g_dir_open("/sys/class/backlight", 0, NULL);
-	const char *name = dir ? g_dir_read_name(dir) : NULL;
-	g_autofree char *path = name ? g_build_filename("/sys/class/backlight", name, file, NULL) : NULL;
-	return path ? read_number(path) : -1;
+// The backlight of the panel that's lit, a folder in sysfs (resources/lnome-brightness); NULL when
+// there's none.
+static char *backlight_dir(void) {
+	const char *argv[] = {"lnome-brightness", "path", NULL};
+	char *out = NULL;
+	int status = 0;
+	if (!g_spawn_sync(NULL, (char **)argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL,
+			&out, NULL, &status, NULL) || status || !*g_strchomp(out))
+		g_clear_pointer(&out, g_free);
+	return out;
+}
+
+// One of its numbers. "max_brightness" is what counts as 100 %: the panel's real top, where the system
+// knows it's below the driver's (as in resources/lnome-brightness). -1 when there's none.
+long backlight(const char *file) {
+	g_autofree char *dir = backlight_dir();
+	if (!dir)
+		return -1;
+	g_autofree char *path = g_build_filename(dir, file, NULL), *name = g_path_get_basename(dir);
+	long n = read_number(path);
+	if (!strcmp(file, "max_brightness")) {
+		g_autofree char *limit = g_build_filename("/run/backlight-max", name, NULL);
+		long top = read_number(limit);
+		if (top > 0 && top < n)
+			return top;
+	}
+	return n;
 }
 
 static void set_backlight(long value) {
 	g_autofree char *n = g_strdup_printf("%ld", value);
-	const char *argv[] = {"brightnessctl", "-q", "-c", "backlight", "set", n, NULL};
+	const char *argv[] = {"lnome-brightness", "set", n, NULL};
 	g_spawn_sync(NULL, (char **)argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL, NULL, NULL);
 }
 

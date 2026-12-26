@@ -66,7 +66,7 @@ for p in $C_PARTS; do
     install -m755 -s "$WORK/build/$p/$p" "$ROOT/usr/bin/"
 done
 install -m755 -s "$WORK/build/lnome-hold/lnome-hold" "$ROOT/usr/bin/"
-for f in lnome-session lnome-lock lnome-shell-run; do
+for f in lnome-session lnome-lock lnome-shell-run lnome-brightness; do
     install -m755 "$REPO/resources/$f" "$ROOT/usr/bin/"
 done
 install -m755 "$HERE/xwayland-satellite" "$ROOT/usr/bin/"
@@ -149,7 +149,7 @@ Version: $VERSION
 Architecture: $(dpkg --print-architecture)
 Maintainer: lnome <noreply@example.invalid>
 Installed-Size: $(du -sk --exclude=DEBIAN "$ROOT" | cut -f1)
-Depends: $shlibs, greetd, dbus-user-session, xdg-desktop-portal, systemd, xkb-data
+Depends: $shlibs, greetd, brightnessctl, dbus-user-session, xdg-desktop-portal, systemd, xkb-data
 Recommends: pipewire-pulse, wireplumber, gnome-keyring
 Section: x11
 Priority: optional

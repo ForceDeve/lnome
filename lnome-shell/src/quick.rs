@@ -772,7 +772,7 @@ impl Quick {
                     self.bright_shown = v;
                 }
                 let arg = format!("{}%", (v * 100.).round() as u32);
-                self.run("brightness", &["brightnessctl", "-q", "set", &arg], false);
+                self.run("brightness", &["lnome-brightness", "set", &arg], false);
             }
         }
     }
@@ -1852,14 +1852,10 @@ fn read_state() -> QState {
     st.caffeine = crate::caffeine::level();
 
     // Backlight, straight from sysfs.
-    if let Ok(mut dir) = std::fs::read_dir("/sys/class/backlight") {
-        if let Some(Ok(d)) = dir.next() {
-            let read = |f: &str| std::fs::read_to_string(d.path().join(f)).ok().and_then(|s| s.trim().parse::<f32>().ok());
-            if let (Some(b), Some(m)) = (read("brightness"), read("max_brightness")) {
-                if m > 0. {
-                    st.brightness = Some((b / m).clamp(0., 1.));
-                }
-            }
+    if let Some(dir) = crate::sources::backlight() {
+        let now = std::fs::read_to_string(dir.join("brightness")).ok().and_then(|s| s.trim().parse::<f32>().ok());
+        if let (Some(b), Some(top)) = (now, crate::sources::backlight_top(&dir)) {
+            st.brightness = Some((b / top).clamp(0., 1.));
         }
     }
 

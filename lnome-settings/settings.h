@@ -118,6 +118,7 @@ void extras_effect_kdl(GKeyFile *kf, GString *out); // into niri's animations se
 // [idle] and [power] → swayidle's argv (NULL-terminated, g_strfreev it).
 char **idle_argv(GKeyFile *kf);
 int idle_run(void); // becomes swayidle (in place of the session's running one); returns on failure
+long backlight(const char *file);
 void idle_dim(void);
 void idle_undim(void);
 void idle_suspend(void);

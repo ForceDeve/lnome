@@ -2,6 +2,7 @@
 // src/dbus/mutter_display_config.rs). Nothing happens until Apply; then the new layout is tried
 // out, and goes back after 15 seconds unless kept. Kept layouts are saved by niri
 // (~/.config/lnome/monitors.xml, per set of connected monitors).
+#include "settings.h"
 #include "ui.h"
 
 #include <math.h>
@@ -419,17 +420,6 @@ static guint count_desks(void) {
 	return n;
 }
 
-static char *backlight(const char *file) {
-	g_autoptr(GDir) dir = g_dir_open("/sys/class/backlight", 0, NULL);
-	const char *name = dir ? g_dir_read_name(dir) : NULL;
-	char *text = NULL;
-	if (name) {
-		g_autofree char *path = g_build_filename("/sys/class/backlight", name, file, NULL);
-		g_file_get_contents(path, &text, NULL, NULL);
-	}
-	return text;
-}
-
 // The widgets, from the picked monitor's state.
 static void fill(void) {
 	if (!d.mons || !d.mons->len)
@@ -476,8 +466,8 @@ static void fill(void) {
 	gtk_widget_set_visible(d.scale_row, usable && is_desk(m));
 	gtk_widget_set_visible(d.turn_row, usable && is_desk(m));
 	gtk_widget_set_visible(d.vrr_row, usable && m->has_vrr);
-	g_autofree char *light = backlight("brightness"), *max = backlight("max_brightness");
-	gtk_widget_set_visible(d.light_row, m->now.on && m->builtin && light && max);
+	long light = backlight("brightness"), max = backlight("max_brightness");
+	gtk_widget_set_visible(d.light_row, m->now.on && m->builtin && light >= 0 && max > 0);
 
 	if (usable) {
 		g_array_set_size(d.res_modes, 0);
@@ -542,8 +532,8 @@ static void fill(void) {
 		gtk_drop_down_set_selected(GTK_DROP_DOWN(d.turn), m->now.transform & 3);
 		gtk_switch_set_active(GTK_SWITCH(d.vrr), m->now.vrr);
 	}
-	if (light && max && atof(max) > 0)
-		gtk_range_set_value(GTK_RANGE(d.light), 100 * atof(light) / atof(max));
+	if (light >= 0 && max > 0)
+		gtk_range_set_value(GTK_RANGE(d.light), 100.0 * light / max);
 
 	gboolean edited = FALSE;
 	for (guint i = 0; i < d.mons->len; i++)
@@ -727,7 +717,7 @@ static void on_vrr(GObject *sw, GParamSpec *ps, gpointer _) {
 static gboolean set_light(gpointer _) {
 	d.light_timer = 0;
 	g_autofree char *arg = g_strdup_printf("%d%%", (int)round(gtk_range_get_value(GTK_RANGE(d.light))));
-	const char *argv[] = {"brightnessctl", "-q", "set", arg, NULL};
+	const char *argv[] = {"lnome-brightness", "set", arg, NULL};
 	spawn_detached(argv);
 	return G_SOURCE_REMOVE;
 }

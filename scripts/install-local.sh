@@ -31,7 +31,7 @@ for f in niri lnome-shell; do
 done
 # Now, so that the next login doesn't wait for the GPU driver's compiler.
 "$BIN/niri" warm-shaders || true
-for f in lnome-session lnome-lock lnome-shell-run; do
+for f in lnome-session lnome-lock lnome-shell-run lnome-brightness; do
     install -m755 "$REPO/resources/$f" "$BIN/$f"
 done
 
